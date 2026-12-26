@@ -5593,14 +5593,14 @@ open class MainActivity : Activity() {
                     AlertDialog.Builder(this,
                         AppTheme.dialogTheme(this@MainActivity))
                         .setTitle("Update available")
-                        .setMessage("MyDesk Plus $name download " +
-                            "karke install karein?")
+                        .setMessage("Download and install MyDesk Plus $name now? " +
+                            "The app will restart after installing.")
                         .setPositiveButton("Download & Install") { _, _ ->
                             downloadUpdateWithProgress(name, assetName)
                         }
                         .setNegativeButton("Cancel") { _, _ ->
-                            updateTv?.text = "Update cancel kar " +
-                                "diya — kuch download nahi hua."
+                            updateTv?.text = "Update cancelled — " +
+                                "nothing was downloaded."
                         }
                         .show()
                 } else updateTv?.text =
@@ -5717,7 +5717,7 @@ open class MainActivity : Activity() {
                 AlertDialog.Builder(this,
                     AppTheme.dialogTheme(this@MainActivity))
                     .setTitle("Update available")
-                    .setMessage("MyDesk Plus $name download karke install karein?")
+                    .setMessage("Download and install MyDesk Plus $name now? The app will restart after installing.")
                     .setPositiveButton("Download & Install") { _, _ ->
                         updateTv?.text = "Downloading update $name…"
                         updateProgressBar?.apply {
@@ -5739,7 +5739,7 @@ open class MainActivity : Activity() {
                     }
                     .setNegativeButton("Cancel") { _, _ ->
                         updateTv?.text =
-                            "Update cancel kar diya — kuch download nahi hua."
+                            "Update cancelled — nothing was downloaded."
                     }
                     .show()
             } else updateTv?.text =

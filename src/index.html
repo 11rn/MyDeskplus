@@ -15,9 +15,11 @@
        hissa khaali; MyDesk title exact centre mein. -->
   <header id="appTitleBar" aria-label="MyDesk Plus title bar">
     <span class="titlebar-side" aria-hidden="true"></span>
-    <span class="titlebar-title"><img class="titlebar-logo"
-      src="logo.svg" alt="" aria-hidden="true"><span class="titlebar-name">MYDESK PLUS</span></span>
-    <span class="titlebar-badges"><span class="titlebar-badge">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge">1 Phone + 1 PC</span></span>
+    <!-- rn (27 Dec 2026): End-to-End Encrypted pill ke
+         bagal logo; title bar ka text (MYDESK PLUS)
+         beech me, sirf ek hi jagah — duplicate nahi. -->
+    <span class="titlebar-title"><span class="titlebar-name">MYDESK PLUS</span></span>
+    <span class="titlebar-badges"><span class="titlebar-badge">🔒 End-to-End Encrypted</span><img class="titlebar-logo" src="logo.svg" alt="MyDesk Plus"><span class="titlebar-badge" id="titlebarDeviceBadge">1 Phone + 1 PC</span></span>
   </header>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
        Sirf Phone + PC cards, beech mein link symbol — Mac
@@ -87,25 +89,13 @@
             <span class="dash-chip">Offline</span>
             <span class="dash-chip">Not connected</span></div>
         </div>
-        <div class="dash-card">
-          <div class="dash-cliprow"><span class="dash-clip-ic">📋</span>
-            <div><div class="dash-clip-nm">Auto Clipboard Sync</div>
-            <div class="dash-clip-mt">Phone ⇄ Mac ⇄ PC</div></div>
-            <button type="button" class="dash-toggle"
-              id="dashClipToggle" role="switch"
-              aria-checked="true"
-              aria-label="Auto Clipboard Sync"></button></div>
-        </div>
-        <div class="dash-card">
+        <!-- rn (27 Dec 2026): Auto Clipboard Sync side
+             panel se gaya, sirf Settings mein hai.
+             Task Manager left panel se
+             gaya; Live Activity bottom-attached. -->
+        <div class="dash-card dash-liveactivity">
           <div class="dash-sec">Live Activity</div>
           <div class="dash-tm-note" id="dashLiveActivity">Waiting for activity…</div>
-        </div>
-        <div class="dash-card dash-tm">
-          <div class="dash-sec"><span id="dashTmTitle">Task Manager</span>
-            <span class="dash-sec-ok" id="dashTmState"></span></div>
-          <div class="dash-bars" id="dashTmBars"></div>
-          <div id="dashTmProcs"></div>
-          <div class="dash-tm-note" id="dashTmNote"></div>
         </div>
       </aside>
       <section class="dash-panel">
@@ -633,6 +623,19 @@
           <button class="btn" id="openActionsBtn">Download &amp; Install Update</button>
 </div>
           <div class="muted pad">Check for Updates only checks. Download &amp; Install Update asks for confirmation, shows live progress and installs. Updates are applied only from Settings.</div>
+          <!-- Update confirmation (rn, 27 Dec 2026): window.confirm
+               Tauri WebView mein dikhta nahi, isliye app ke andar
+               ka dialog. OK ke bina download/install shuru nahi. -->
+          <div class="dash-overlay hidden" id="updateConfirmOverlay" role="alertdialog" aria-label="Confirm update">
+            <div class="dash-sheet">
+              <div class="dash-sheet-head"><h2>Install update?</h2></div>
+              <div class="dash-sheet-sub" id="updateConfirmText">Download and install the update now? The app will restart after installing.</div>
+              <div class="dash-sheet-btns">
+                <button type="button" class="dash-btn" id="updateConfirmCancel">Cancel</button>
+                <button type="button" class="dash-btn primary" id="updateConfirmOk">OK — Download &amp; Install</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

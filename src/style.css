@@ -3547,3 +3547,12 @@ body.light #storageCloseBtn{
 *{scrollbar-width:none!important}
 *::-webkit-scrollbar{display:none!important;
   width:0!important;height:0!important}
+
+/* rn (27 Dec 2026): left panel me Task Manager nahi;
+   Live Activity bottom-attached. */
+.dash-side .dash-liveactivity{margin-top:auto}
+
+/* rn (27 Dec 2026): title bar — E2E pill ke bagal logo
+   dikhe, MYDESK PLUS text beech me ek hi jagah. */
+.titlebar-badges .titlebar-logo{display:block;width:20px;height:20px}
+.titlebar-title{position:absolute;left:50%;transform:translateX(-50%)}

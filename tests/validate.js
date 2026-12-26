@@ -31,19 +31,23 @@ for (const f of ['package.json', 'src-tauri/tauri.conf.json',
 const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
 check('productName is MyDesk Plus', conf.productName === 'MyDesk Plus');
 check('frontendDist points at ../src', conf.build.frontendDist === '../src');
-check('window title is MyDesk Plus',
-  conf.app.windows[0].title === 'MyDesk Plus');
+// rn (27 Dec 2026): naam sirf ek jagah — title bar ke
+// centre me MYDESK PLUS. Native window title khaali,
+// warna traffic lights ke bagal duplicate dikhta hai.
+// macOS menu bar wala naam system ka hai, woh rahega.
+check('native window title empty (no duplicate name)',
+  conf.app.windows[0].title === '');
 // Old bundle id on purpose: existing pairing/settings survive.
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.5', conf.version === '1.0.5');
+check('version is 1.0.6', conf.version === '1.0.6');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.5)',
-  read('android/app/build.gradle').includes("versionName '1.0.5'"));
-check('cargo version matches (1.0.5)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.5"'));
+check('android versionName matches (1.0.6)',
+  read('android/app/build.gradle').includes("versionName '1.0.6'"));
+check('cargo version matches (1.0.6)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.6"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -174,6 +178,43 @@ check('Title MYDESK PLUS uppercase (rn v1.0.5)',
 check('No device pairing-code entry UI',
   !/id="[^"]*[Pp]airing[Cc]ode/.test(html) &&
   !html.includes('Enter pairing code'));
+
+// rn (27 Dec 2026) v1.0.5 Mac bug: Update from File hataya
+// lekin #updatePick handler bacha tha — null par .onchange
+// se poora dashboard script ruk gaya, tiles gayab.
+// Regression: app.js jin ids ko $('#...') se leta hai woh
+// HTML me hon ya JS me bante hon (allowlist).
+check('No dead updatePick handler',
+  !appJs.includes("$('#updatePick')"));
+{
+  // Sirf seedha dereference khatarnak hai: $('#id').onclick
+  // bina null-check ke. Guarded optional ids theek hain.
+  const htmlIds = new Set([...html.matchAll(/id="([^"]+)"/g)]
+    .map((m) => m[1]));
+  const dynamic = new Set(['dashTmRefresh', 'dashTmMacBtn',
+    'addShortcutBtn']);
+  const missing = [...new Set(
+    [...appJs.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)\./g)]
+      .map((m) => m[1]))]
+    .filter((id) => !htmlIds.has(id) && !dynamic.has(id) &&
+      !appJs.includes('id="' + id + '"'));
+  check('All direct $(#id). derefs exist in HTML (missing: ' +
+    (missing.join(',') || 'none') + ')', missing.length === 0);
+}
+// Update confirmation: window.confirm Tauri WebView me
+// dikhta nahi — app ke andar OK/Cancel dialog hona chahiye.
+check('Update confirm in-page dialog (no window.confirm)',
+  html.includes('updateConfirmOverlay') &&
+  appJs.includes('askUpdateConfirm') &&
+  !appJs.includes('window.confirm(\n    `Update'));
+check('Window fixed size, not resizable (rn)',
+  conf.app.windows[0].resizable === false);
+check('Left panel: no Task Manager, Live Activity bottom',
+  !html.includes('id="dashTmBars"') &&
+  html.includes('dash-liveactivity'));
+check('Mac volume/Bluetooth handlers in Rust',
+  read('src-tauri/src/server.rs').includes('"mac_volume"') &&
+  read('src-tauri/src/server.rs').includes('"mac_bluetooth"'));
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);

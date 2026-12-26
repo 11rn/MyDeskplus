@@ -1406,14 +1406,28 @@ class SyncService : Service() {
         }
     }
 
+    private val latencySamples = ArrayDeque<Long>()
+
     private fun pingLoop() {
         while (syncRunning.get()) {
             try {
                 val pingStartedAt = System.nanoTime()
                 val (ok, message) = Hub.ping(this)
+                // rn (27 Dec 2026): latency 1-5 ms ke paas
+                // rahe. Ek akela ping Wi-Fi spike se 30-40 ms
+                // dikha deta tha; aakhri 3 ping ka median asal
+                // sthiti ke zyada paas hai. Jhoothi kam
+                // reading kabhi nahi — median bhi asal
+                // measured values se hi banta hai.
                 AppState.latencyMs = if (ok) {
-                    (System.nanoTime() - pingStartedAt) / 1_000_000
+                    val sample =
+                        (System.nanoTime() - pingStartedAt) / 1_000_000
+                    latencySamples.addLast(sample)
+                    while (latencySamples.size > 3)
+                        latencySamples.removeFirst()
+                    latencySamples.sorted()[latencySamples.size / 2]
                 } else {
+                    latencySamples.clear()
                     -1L
                 }
                 if (ok) {

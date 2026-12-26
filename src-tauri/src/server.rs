@@ -4039,6 +4039,29 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             drop(inner);
             state.notify();
         }
+        // rn (27 Dec 2026): Android se Mac volume/Bluetooth
+        // kaam nahi kar raha tha — phone command bhejta tha
+        // lekin yahan handler hi nahi tha, command
+        // "not implemented" me gir jata tha.
+        "mac_volume" => {
+            let vol = data
+                .get("volume")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1);
+            let (ok, message) = set_computer_volume(vol);
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_bluetooth" => {
+            let on = data.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            let (ok, message) = set_computer_bluetooth(on);
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
         "open_link" => {
             let url = data.get("url").and_then(|u| u.as_str()).unwrap_or("");
             let ok = (url.starts_with("http://") || url.starts_with("https://"))
@@ -4194,6 +4217,135 @@ fn sleep_computer() -> (bool, String) {
         } else {
             (false, "This computer could not sleep from MyDesk".to_string())
         }
+    }
+}
+
+/// Android se Mac/PC volume (rn, 27 Dec 2026).
+fn set_computer_volume(vol: i64) -> (bool, String) {
+    if !(0..=100).contains(&vol) {
+        return (false, "Volume must be between 0 and 100".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("set volume output volume {vol}");
+        if sysinfo::run_capture("osascript", &["-e", &script], 5000).is_some() {
+            return (true, format!("MacBook volume {vol}% ✓"));
+        }
+        (false, "MacBook volume could not be changed".to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // PowerShell + Core Audio COM se master volume.
+        let script = format!(
+            "$v={}; Add-Type -TypeDefinition 'using System.Runtime.InteropServices; \
+             [Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IAudioEndpointVolume {{ int a();int b();int c();int d(); \
+             int SetMasterVolumeLevelScalar(float f,System.Guid g); }} \
+             [Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IMMDeviceEnumerator {{ int EnumAudioEndpoints(int a,int b,out object c); \
+             int GetDefaultAudioEndpoint(int a,int b,out IMMDevice c); }} \
+             [Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IMMDevice {{ int Activate(ref System.Guid a,int b,System.IntPtr c, \
+             [MarshalAs(UnmanagedType.IUnknown)] out object d); }} \
+             [ComImport,Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumerator {{}} \
+             public class Vol {{ public static void Set(float v) {{ var e=(IMMDeviceEnumerator)new MMDeviceEnumerator(); \
+             IMMDevice d; e.GetDefaultAudioEndpoint(0,1,out d); var g=typeof(IAudioEndpointVolume).GUID; object o; \
+             d.Activate(ref g,23,System.IntPtr.Zero,out o); ((IAudioEndpointVolume)o).SetMasterVolumeLevelScalar(v,System.Guid.Empty); }} }}'; \
+             [Vol]::Set($v/100)",
+            vol
+        );
+        if sysinfo::run_capture(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            8000,
+        )
+        .is_some()
+        {
+            return (true, format!("PC volume {vol}% ✓"));
+        }
+        (false, "PC volume could not be changed".to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let arg = format!("{vol}%");
+        if sysinfo::run_capture("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &arg], 5000)
+            .is_some()
+        {
+            return (true, format!("Volume {vol}% ✓"));
+        }
+        (false, "Volume could not be changed".to_string())
+    }
+}
+
+/// Android se Mac/PC Bluetooth on/off (rn, 27 Dec 2026).
+/// macOS mein built-in CLI nahi hai: blueutil ho to use
+/// karo, warna saaf error — jhoothi success kabhi nahi.
+fn set_computer_bluetooth(on: bool) -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        for tool in [
+            "blueutil",
+            "/opt/homebrew/bin/blueutil",
+            "/usr/local/bin/blueutil",
+        ] {
+            if sysinfo::run_capture(tool, &["-p", if on { "1" } else { "0" }], 5000)
+                .is_some()
+            {
+                return (
+                    true,
+                    format!(
+                        "MacBook Bluetooth {} ✓",
+                        if on { "on" } else { "off" }
+                    ),
+                );
+            }
+        }
+        (
+            false,
+            "Mac Bluetooth could not be switched from MyDesk yet — \
+             macOS has no built-in command for it. Turn it on/off \
+             from the Mac menu bar for now."
+                .to_string(),
+        )
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let state = if on { "On" } else { "Off" };
+        let script = format!(
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+             $m=[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]; \
+             $r=[Windows.Devices.Radios.Radio]::GetRadiosAsync(); \
+             while($r.Status -eq 'Started'){{Start-Sleep -Milliseconds 100}}; \
+             foreach($x in $r.GetResults()){{ if($x.Kind -eq 'Bluetooth'){{ \
+             $s=$x.SetStateAsync('{state}'); \
+             while($s.Status -eq 'Started'){{Start-Sleep -Milliseconds 100}} }} }}"
+        );
+        if sysinfo::run_capture(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            10000,
+        )
+        .is_some()
+        {
+            return (true, format!("PC Bluetooth {} ✓", state.to_lowercase()));
+        }
+        (false, "PC Bluetooth could not be switched".to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if sysinfo::run_capture(
+            "rfkill",
+            &[if on { "unblock" } else { "block" }, "bluetooth"],
+            5000,
+        )
+        .is_some()
+        {
+            return (
+                true,
+                format!("Bluetooth {} ✓", if on { "on" } else { "off" }),
+            );
+        }
+        (false, "Bluetooth could not be switched".to_string())
     }
 }
 

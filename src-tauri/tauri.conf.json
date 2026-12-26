@@ -9,12 +9,11 @@
         "fullscreen": false,
         "height": 800,
         "label": "main",
-        "minHeight": 600,
-        "minWidth": 860,
-        "resizable": true,
-        "title": "MyDesk Plus",
+        "resizable": false,
+        "title": "",
         "width": 1180,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "maximizable": false
       }
     ],
     "withGlobalTauri": true
@@ -46,5 +45,5 @@
   },
   "identifier": "com.rn.twindesk",
   "productName": "MyDesk Plus",
-  "version": "1.0.5"
+  "version": "1.0.6"
 }

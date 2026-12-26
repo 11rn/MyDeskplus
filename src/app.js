@@ -2340,6 +2340,33 @@ async function checkUpdateOnly() {
     setUpdateInfo('⚠ Update check failed: ' + e.message);
   }
 }
+// App ke andar ka confirmation dialog (OK/Cancel).
+// Dialog na mile to false — bina confirmation kabhi aage nahi.
+function askUpdateConfirm(versionName) {
+  return new Promise((resolve) => {
+    const overlay = $('#updateConfirmOverlay');
+    const okBtn = $('#updateConfirmOk');
+    const cancelBtn = $('#updateConfirmCancel');
+    const text = $('#updateConfirmText');
+    if (!overlay || !okBtn || !cancelBtn) {
+      resolve(false); return;
+    }
+    if (text) text.textContent =
+      `Update ${versionName} is available. Download and ` +
+      'install it now? The app will restart after installing.';
+    const done = (v) => {
+      overlay.classList.add('hidden');
+      okBtn.onclick = null; cancelBtn.onclick = null;
+      overlay.onclick = null;
+      resolve(v);
+    };
+    okBtn.onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+    overlay.onclick = (e) => { if (e.target === overlay) done(false); };
+    overlay.classList.remove('hidden');
+    cancelBtn.focus();
+  });
+}
 async function downloadInstallUpdate() {
   setUpdateInfo('Checking for updates…');
   let d;
@@ -2359,8 +2386,15 @@ async function downloadInstallUpdate() {
       `Update ${d.versionName} is published, but this platform's file is not in the release yet.`));
     return;
   }
-  if (!window.confirm(
-    `Update ${d.versionName} available. Download and install it now?`)) {
+  // rn (27 Dec 2026): Install dabate hi bina confirmation
+  // install shuru ho gaya aur app band ho gaya. Wajah:
+  // window.confirm Tauri ke WebView (Mac/Windows) mein
+  // dialog dikhata hi nahi, seedha aage badh jata hai.
+  // Isliye app ke andar ka OK/Cancel dialog — OK ke bina
+  // download/install bilkul shuru nahi, Cancel par kuch
+  // nahi hota.
+  const confirmed = await askUpdateConfirm(d.versionName);
+  if (!confirmed) {
     setUpdateInfo('Update cancelled — nothing was downloaded.');
     return;
   }
@@ -2409,17 +2443,15 @@ async function downloadInstallUpdate() {
 $('#updateCheckBtn').onclick = checkUpdateOnly;
 const openActionsBtn = document.querySelector('#openActionsBtn');
 if (openActionsBtn) openActionsBtn.onclick = downloadInstallUpdate;
-// v3.84: asal handler index.html ke alag script mein hai
-// (app.js error par bhi Update dead na ho, disconnected par
-// bhi chale). Yahan sirf fallback, double-bind nahi.
-if (!window.__mydeskUpdateBound) {
-  $('#updatePick').onchange = (e) => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (f && window.__mydeskApplyUpdate)
-      window.__mydeskApplyUpdate(f);
-  };
-}
+// v1.0.5 ke baad ka fix (rn, 27 Dec 2026): Update from
+// File option hataya gaya tha, lekin yahan uske
+// #updatePick input ka onchange handler bacha reh gaya.
+// Input HTML mein hai hi nahi, isliye ye line TypeError
+// phenkti thi aur iske baad ka poora script (dashboard
+// tiles, Task Manager, Connect handler, pollState)
+// chalta hi nahi tha — Mac par sirf khaali panel dikhta
+// tha. Dead handler hata diya; koi bhi optional element
+// bina null-check ke bind mat karo.
 pollState();
 
 // --- Phone volume bar: asal % phone se aata hai, drag = exact set ---
@@ -3687,6 +3719,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   // sirf 'Mac Task Manager' button se, device reselect
   // karte hi wapas usi device ka TM.
   let dashTmView = 'device';      // 'device' | 'mac'
+  let dashTmAutoMac = false;      // disconnected par auto Mac TM
   let dashTmData = null;
   let dashTmAt = 0;
   let dashSig = '';
@@ -4169,6 +4202,10 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     const procs = $('#dashTmProcs');
     const note = $('#dashTmNote');
     const stateEl = $('#dashTmState');
+    // rn (27 Dec 2026): Task Manager left panel se hata
+    // diya — card na ho to chupchaap wapas, error nahi
+    // (missing element par girna hi v1.0.5 wala bug tha).
+    if (!title || !bars || !procs || !note || !stateEl) return;
     const bar = (label, v) => {
       const ok = Number.isFinite(v) && v >= 0;
       return `<div><div class="dash-bar-l"><span>${label}` +
@@ -4214,6 +4251,17 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         : 'Windows PC is not connected — no live data, ' +
           'nothing stale or mock.');
       return;
+    }
+    // Phone connected na ho to Task Manager khaali/offline
+    // bars na dikhaye — Mac ke asal live values dikhen
+    // (rn, 27 Dec 2026). Phone connect hote hi Phone TM
+    // wapas aa jata hai; Mac button se kabhi bhi Mac TM.
+    if (dashTmView !== 'mac' && dashDevice === 'phone' &&
+        !(state && state.connected)) {
+      dashTmView = 'mac'; dashTmAutoMac = true;
+      dashLoadTm();
+    } else if (dashTmAutoMac && state && state.connected) {
+      dashTmView = 'device'; dashTmAutoMac = false;
     }
     if (dashTmView !== 'mac') {
       const ph = (state && state.phone) || {};

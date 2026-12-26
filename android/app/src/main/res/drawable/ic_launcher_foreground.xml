@@ -7,6 +7,8 @@
          Safe zone 18-90 ke andar, white bold stroke taaki
          Android par logo saaf visible ho (v4.22 fix:
          pehle background/foreground same file thi). -->
+    <group android:scaleX="0.72" android:scaleY="0.72"
+        android:pivotX="54" android:pivotY="54">
     <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
         android:fillColor="#4C5FD5" android:strokeLineCap="round"
         android:pathData="M24,36 h34 a4,4 0 0 1 4,4 v20 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-20 a4,4 0 0 1 4,-4 z"/>
@@ -31,4 +33,5 @@
     <path android:strokeColor="#191E2D" android:strokeWidth="4.5"
         android:strokeLineCap="round"
         android:pathData="M88,82 v12 M82,88 h12"/>
+    </group>
 </vector>
