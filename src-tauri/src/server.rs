@@ -199,6 +199,10 @@ impl ServerState {
         })
     }
 
+    pub fn any_connected(&self) -> bool {
+        self.lock().any_connected()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -574,6 +578,10 @@ impl Inner {
         }
         self.phone_long_polls > 0
             || (self.last_phone_seen > 0 && now_ms() - self.last_phone_seen < 15_000)
+    }
+
+    pub fn any_connected(&self) -> bool {
+        self.phone_connected() || self.pc_connected()
     }
 
     fn pc_connected(&self) -> bool {
@@ -2872,6 +2880,24 @@ fn hub_route(
                     .parse::<u64>()
                     .unwrap_or(0)
                     .min(25_000);
+                // v1.0.5 (rn): phone ko Mac ka live version
+                // (About) — mac_status har ~5s, coalesced.
+                if target == "phone" && auth == Auth::Phone {
+                    static LAST_MAC_STATUS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let now = now_ms();
+                    let last = LAST_MAC_STATUS.load(
+                        std::sync::atomic::Ordering::Relaxed);
+                    if now.saturating_sub(last) > 5_000 {
+                        LAST_MAC_STATUS.store(now,
+                            std::sync::atomic::Ordering::Relaxed);
+                        let _ = queue_command(state, "mac_status",
+                            json!({
+                                "name": sysinfo::hostname(),
+                                "appVersion": app_version(),
+                            }), "phone");
+                    }
+                }
                 wait_for_queue(state, &target, wait, auth == Auth::Phone);
                 let cmds: Vec<String> = {
                     let mut inner = state.lock();
@@ -5829,15 +5855,11 @@ fn local_route2(
                     .map(|v| !v)
                     .unwrap_or(false)
             };
-            if !connected {
-                return ok_json(json!({
-                    "ok": false, "connected": false, "files": [],
-                    "path": req_path,
-                    "needsAllFilesAccess": needs_access,
-                    "error": "Phone is not connected. Keep MyDesk open on \
-                              the phone on the same Wi-Fi, then try again.",
-                }));
-            }
+            // v1.0.5 (rn): phone app band ho tab bhi Phone
+            // Storage load ho — turant error nahi, request
+            // queue karke background service ke jawab ka
+            // intezaar karo (neeche retry loop).
+            let _ = connected;
             // Ask the phone, wait for its phone_files reply (retry a
             // few times like server.js; Bluetooth can be slow).
             for attempt in 0..3 {
@@ -5902,8 +5924,9 @@ fn local_route2(
                 "ok": false, "connected": true, "files": [],
                 "path": req_path,
                 "needsAllFilesAccess": needs_access,
-                "error": "Phone did not send its storage list. Open MyDesk \
-                          on the phone, then try again.",
+                "error": "Phone did not send its storage list. Keep \
+                          phone and this computer on the same Wi-Fi, \
+                          then try again.",
             }));
         }
         ("POST", "/api/local/device-file-save") => {

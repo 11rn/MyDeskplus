@@ -224,7 +224,7 @@ class SyncService : Service() {
                 // 2.6g bahut sakht tha. 2.1g par do peak,
                 // beech mein kam se kam 120ms (ek hi jhatka
                 // do baar na gine), 800ms ke andar.
-                if (g < 2.1) return
+                if (g < 1.8) return
                 if (now - dropShakePeakAt < 120) return
                 // Double shake open, single shake close
                 // (rn v5.63): Drop band ho to do peak
@@ -239,13 +239,15 @@ class SyncService : Service() {
                     dropShakePeakAt = now
                     return
                 }
-                if (now - dropShakePeakAt > 800)
+                if (now - dropShakePeakAt > 1400)
                     dropShakePeaks = 0
                 dropShakePeakAt = now
                 dropShakePeaks++
+                // v1.0.5 (rn): teen shake = Drop open,
+                // do shake = Drop close.
                 val requiredPeaks =
                     if (MainActivity.isDropOverlayShowing())
-                        1 else 2
+                        2 else 3
                 if (dropShakePeaks >= requiredPeaks) {
                     dropShakePeaks = 0
                     dropShakeOpenedAt = now
@@ -273,7 +275,7 @@ class SyncService : Service() {
                             "drop_overlay_permissions",
                             "Allow Drop on home & other apps",
                             "Tap to allow Display over other " +
-                            "apps, then double-shake — Drop will " +
+                            "apps, then triple-shake — Drop will " +
                             "open on the home screen and in " +
                             "every app.")
                         return
@@ -483,6 +485,20 @@ class SyncService : Service() {
         } catch (_: Exception) {}
         dropShakeSensor = null
         dropShakeRegistered = false
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // v1.0.5 (rn): device connect ho to app band karne
+        // par bhi background me chale (Phone Storage load
+        // ho); connect na ho to background gate band karega.
+        if (AppState.connected || AppState.pcConnected ||
+                Hub.hasValidPin(this)) {
+            try {
+                startForegroundService(
+                    Intent(this, SyncService::class.java))
+            } catch (_: Exception) {}
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -3118,6 +3134,8 @@ class SyncService : Service() {
         if (json == null) return
         // Mac battery/storage/internet, live every second from Mac.
         if (json.has("name")) AppState.macName = json.optString("name")
+        if (json.has("appVersion"))
+            AppState.macVersion = json.optString("appVersion")
         if (!json.isNull("battery"))
             AppState.macBattery = json.optInt("battery", -1)
         if (!json.isNull("locked"))

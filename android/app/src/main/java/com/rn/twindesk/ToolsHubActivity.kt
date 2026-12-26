@@ -109,12 +109,22 @@ class ToolsHubActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
         }
-        root.addView(ScrollView(this).apply {
+        // v1.0.5 (rn): upar wala section slide hokar aaye,
+        // neeche Dashboard/Tools fixed rahe (hile nahi).
+        val contentScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
             setBackgroundColor(bg); addView(col)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        root.addView(contentScroll,
+            LinearLayout.LayoutParams(-1, 0, 1f))
+        contentScroll.post {
+            contentScroll.translationX =
+                contentScroll.width.toFloat()
+            contentScroll.animate().translationX(0f)
+                .setDuration(220).start()
+        }
         root.addView(BottomNav.build(this, "tools",
             onDashboard = {
                 startActivity(Intent(this,
@@ -122,6 +132,8 @@ class ToolsHubActivity : Activity() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
             },
             onTools = { }))
         setContentView(root)

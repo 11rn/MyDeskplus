@@ -363,8 +363,14 @@ open class MainActivity : Activity() {
         // hamesha neeche. Tools ke andar PDF/Image Tool.
         bottomNavView = BottomNav.build(this, "dashboard",
             onDashboard = { showPage(0) },
-            onTools = { startActivity(Intent(this,
-                ToolsHubActivity::class.java)) })
+            onTools = {
+                // v1.0.5 (rn): neeche Dashboard/Tools fixed,
+                // upar wala section slide ho.
+                startActivity(Intent(this,
+                    ToolsHubActivity::class.java))
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            })
         root.addView(bottomNavView)
         setContentView(root)
         // Theme badalne par recreate ke baad Settings
@@ -437,8 +443,16 @@ open class MainActivity : Activity() {
         val target = i.coerceIn(0, pages.size - 1)
         if (target != pageIdx && pageIdx != 1)
             prevPageIdx = pageIdx
+        val prevIdx = pageIdx
         pageIdx = target
         pages.forEachIndexed { j, p -> p.visibility = if (j == pageIdx) View.VISIBLE else View.GONE }
+        if (target != prevIdx) {
+            val page = pages[pageIdx]
+            val dir = if (target > prevIdx) 1f else -1f
+            page.translationX = dir * page.width.coerceAtLeast(1)
+            page.animate().translationX(0f).setDuration(220)
+                .start()
+        }
         // Settings khuli ho to Dashboard/Tools bottom nav
         // hide (rn) — sirf Settings dikhe, upar Settings
         // symbol toggle ke liye dikhta rahe, back/close
@@ -467,6 +481,9 @@ open class MainActivity : Activity() {
     }
 
     private fun pageScroll(content: LinearLayout, pad: Int = 16) = ScrollView(this).apply {
+        // v1.0.5 (rn): scroll chale, scrollbar na dikhe.
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
         setBackgroundColor(BG); isFillViewport = true
         // Upar heading cut na ho (rn screenshot): padding
         // clip nahi, content ko saans ki jagah.
@@ -597,12 +614,16 @@ open class MainActivity : Activity() {
         // wahi purana disconnect()/disconnectPc() chalta hai.
         fun disconnectButton(click: () -> Unit) =
             smallBtn("Disconnect", click).apply {
+                // v1.0.5 (rn): Disconnect chhota, Storage
+                // bar jitna size.
+                textSize = 10f; minHeight = 0
+                minimumHeight = 0
                 setTextColor(
                     AppTheme.dangerInk(this@MainActivity))
                 background = rounded(
                     AppTheme.dangerBg(this@MainActivity), 16,
                     AppTheme.dangerStroke(this@MainActivity))
-                setPadding(dp(8), dp(4), dp(8), dp(4))
+                setPadding(dp(8), dp(3), dp(8), dp(3))
                 visibility = View.GONE
                 layoutParams =
                     LinearLayout.LayoutParams(-2, -2)
@@ -770,7 +791,7 @@ open class MainActivity : Activity() {
         // v6.08 (rn): naam sirf "Send Files"; click =
         // seedha multi-file picker, beech mein koi
         // option-choice step bilkul nahi.
-        sendFilesBtn = smallBtn("Send Files") {
+        sendFilesBtn = smallBtn("📁 Send Files") {
             when {
                 selectedDevice == "pc" -> toast(
                     "Send Files is not available for PC yet — " +
@@ -782,7 +803,7 @@ open class MainActivity : Activity() {
         }
         // Camera + Gallery ek hi option (v6.09):
         // "Send Photo" tap par Camera/Gallery choice.
-        sendPhotoBtn = smallBtn("Send Photo") {
+        sendPhotoBtn = smallBtn("📷 Send Photo") {
             when {
                 selectedDevice == "pc" -> toast(
                     "Send Photo is not available for PC yet")
@@ -1121,7 +1142,7 @@ open class MainActivity : Activity() {
             else -> "Connected on Wi-Fi"
         }
         topControlRow.visibility = View.VISIBLE
-        sendFilesBtn.text = "Send Files"
+        sendFilesBtn.text = "📁 Send Files"
         val featAlpha = if (connected) 1f else 0.45f
         for (b in listOf(sendFilesBtn, sendPhotoBtn)) {
             b.alpha = featAlpha
@@ -1621,6 +1642,24 @@ open class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-2, -2)
                 .apply { topMargin = dp(6) }
         })
+        fun liveVer(connectedNow: Boolean, ver: String): String =
+            when {
+                !connectedNow -> "not connected"
+                ver.isBlank() -> "version unknown"
+                ver.startsWith("v") -> ver
+                else -> "v$ver"
+            }
+        host.addView(label(
+            "This phone: v${currentVersionName()} · " +
+                "Mac: " + liveVer(AppState.connected,
+                    AppState.macVersion) + " · " +
+                "PC: " + liveVer(AppState.pcConnected,
+                    AppState.pcVersion),
+            13f, MUTED).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(6) }
+        })
         aboutStatusTv = label("", 13f, TEAL).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -1644,12 +1683,6 @@ open class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(12) }
         })
-        host.addView(btn("Update from File") {
-            pickUpdateFile()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(50))
-                .apply { topMargin = dp(8) }
-        })
         host.addView(btn("Download & Install Update") {
             // Confirmation -> progress bar ke saath download.
             checkUpdate(onlyCheck = false)
@@ -1658,9 +1691,9 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(8) }
         })
         host.addView(label(
-            "Choose an update file (.zip) or APK file — " +
-                "the app verifies the version and " +
-                "signature first, then asks to install.",
+            "Check for Updates only checks. Download & " +
+                "Install Update asks for confirmation, " +
+                "shows live progress and installs.",
             12f, MUTED).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -1935,6 +1968,9 @@ open class MainActivity : Activity() {
                                             false)
                                     AppState.pcStorage =
                                         d.optString("storage")
+                                    if (d.has("appVersion"))
+                                        AppState.pcVersion =
+                                            d.optString("appVersion")
                                     if (!d.isNull("locked"))
                                         AppState.pcLocked =
                                             d.optBoolean("locked")
@@ -2059,17 +2095,25 @@ open class MainActivity : Activity() {
         }
         // Clear + Close TOP par (rn): header row mein title
         // ke bagal, list ke neeche nahi.
+        // v1.0.5 (rn): title ek line me pura, buttons
+        // neeche barabar — title akshar-akshar nahi tutega.
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(8), dp(4))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(4))
         }
-        header.addView(label("Clipboard History", 18f, INK, true),
-            LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(label("Clipboard History", 18f, INK, true)
+            .apply { maxLines = 1 },
+            LinearLayout.LayoutParams(-1, -2))
+        val headerBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(8) }
+        }
+        header.addView(headerBtns)
         // Send to Mac TOP par (rn Change 22): neeche wala
         // dialog button hata; click par sirf latest history
         // item (items.first) Mac ko jata hai, poori history nahi.
-        header.addView(smallBtn("Send to Mac") {
+        headerBtns.addView(smallBtn("Send to Mac") {
             val latest = AppState.clipboardHistory(this)
                 .firstOrNull()
             if (latest.isNullOrBlank()) {
@@ -2078,8 +2122,10 @@ open class MainActivity : Activity() {
                 sendClipboardTextToMac(latest)
                 dlg.dismiss()
             }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
-        header.addView(smallBtn("Clear") {
+        headerBtns.addView(smallBtn("Clear") {
             val cm = getSystemService(CLIPBOARD_SERVICE)
                 as ClipboardManager
             val current = cm.primaryClip
@@ -2089,9 +2135,13 @@ open class MainActivity : Activity() {
             AppState.clearClipboardHistory(this, current)
             list.removeAllViews()
             toast("History cleared")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { leftMargin = dp(8) }
         })
-        header.addView(smallBtn("Close") { dlg.dismiss() }.apply {
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
+        headerBtns.addView(smallBtn("✕") { dlg.dismiss() }.apply {
+            contentDescription = "Close"
+            layoutParams = LinearLayout.LayoutParams(dp(44), -2)
                 .apply { leftMargin = dp(8) }
         })
         val body = LinearLayout(this).apply {
@@ -5981,14 +6031,29 @@ open class MainActivity : Activity() {
         // green dot connected, red dot not. refreshUi har
         // 250 ms chalta hai — dot turant badalta hai.
         val pcConn = AppState.pcConnected
-        connPill.text = when {
-            connected && pcConn -> "● Mac + PC connected"
-            connected -> "● 1 Mac · PC offline"
-            pcConn -> "● 1 PC · Mac offline"
-            else -> "○ 1 Mac + 1 PC"
+        // v1.0.5 (rn): online green, offline red — alag rang.
+        val pillText = when {
+            connected && pcConn -> "● Mac online · PC online"
+            connected -> "● Mac online · PC offline"
+            pcConn -> "● PC online · Mac offline"
+            else -> "○ Mac offline · PC offline"
         }
-        connPill.setTextColor(if (connected || pcConn)
-            AppTheme.greenInk(this@MainActivity) else MUTED)
+        val span = android.text.SpannableString(pillText)
+        val green = AppTheme.greenInk(this@MainActivity)
+        val red = android.graphics.Color.rgb(248, 113, 113)
+        fun paintPart(part: String, color: Int) {
+            val i = pillText.indexOf(part)
+            if (i >= 0) span.setSpan(
+                android.text.style.ForegroundColorSpan(color),
+                i, i + part.length,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        paintPart("Mac online", green)
+        paintPart("PC online", green)
+        paintPart("Mac offline", red)
+        paintPart("PC offline", red)
+        connPill.text = span
+        connPill.setTextColor(MUTED)
         connPill.background = rounded(
             if (connected || pcConn)
                 AppTheme.greenBg(this@MainActivity)

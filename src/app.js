@@ -1311,6 +1311,8 @@ function paintLive(title, sub, ok, filePath) {
         title + (sub ? ' — ' + sub : '');
     }
   }
+  const la = document.querySelector('#dashLiveActivity');
+  if (la) la.textContent = title + (sub ? ' — ' + sub : '');
   if (isTransfer) return;
   const toast = document.querySelector('#dashToast');
   if (toast) {
@@ -2411,7 +2413,6 @@ if (openActionsBtn) openActionsBtn.onclick = downloadInstallUpdate;
 // (app.js error par bhi Update dead na ho, disconnected par
 // bhi chale). Yahan sirf fallback, double-bind nahi.
 if (!window.__mydeskUpdateBound) {
-  $('#updateFileBtn').onclick = () => $('#updatePick').click();
   $('#updatePick').onchange = (e) => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -2616,7 +2617,7 @@ function fmtSize(n) {
   if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + ' MB';
   return (n / 1024 ** 3).toFixed(2) + ' GB';
 }
-async function openStorage(path, fromHistory) {
+async function openStorage(path, fromHistory, attempt) {
   const modal = $('#storageModal');
   if (!modal) return;
   modal.classList.remove('hidden');
@@ -2647,6 +2648,19 @@ async function openStorage(path, fromHistory) {
     // band, kuch folder dikh rahe hon) to list dikhao, wajah
     // upar likho — khaali screen par atka na rahe (rn).
     if (d.error && !(d.files || []).length) {
+      // v1.0.5 (rn): phone app band ho to background
+      // service jaagne tak khud retry — Loading par
+      // atka na rahe, file apne aap load ho.
+      const modalNow = $('#storageModal');
+      if ((attempt || 0) < 5 && modalNow &&
+          !modalNow.classList.contains('hidden') &&
+          storageCurPath === String(path || '')) {
+        $('#storageStatus').textContent =
+          'Waking phone… loading phone storage…';
+        setTimeout(() => openStorage(path, true,
+          (attempt || 0) + 1), 3000);
+        return;
+      }
       $('#storageStatus').textContent = d.error;
       return;
     }
@@ -3771,6 +3785,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
 
   // ---- Auto Clipboard Sync toggle: Settings mein (rn
   // v4.33), wahi clipboardSync setting/gate ----
+  const dashClipBtn = $('#dashClipToggle');
+  if (dashClipBtn) dashClipBtn.onclick = () =>
+    $('#setClipToggle').click();
   $('#setClipToggle').onclick = () => {
     const on = !(settings && settings.clipboardSync);
     saveSettings({ clipboardSync: on });
@@ -3811,6 +3828,22 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         .querySelector('#' + b.dataset.dashClose)
         ?.classList.add('hidden');
     });
+  // v1.0.5 (rn): har window/sheet me close button.
+  const allowClose = $('#dashAllowClose');
+  if (allowClose) allowClose.onclick = () =>
+    $('#dashAllowDenyBtn')?.click();
+  const notifClose = $('#notifCardCloseBtn');
+  if (notifClose) notifClose.onclick = () =>
+    $('#notifCard')?.classList.add('hidden');
+  const smClose = $('#secondMonitorHelpClose');
+  if (smClose) smClose.onclick = () =>
+    $('#secondMonitorHelp')?.classList.add('hidden');
+  const browserClose = $('#browserCloseBtn');
+  if (browserClose) browserClose.onclick = () =>
+    showPage('home');
+  const settingsClose = $('#settingsCloseBtn');
+  if (settingsClose) settingsClose.onclick = () =>
+    showPage('home');
 
   // ---- Notifications click = notification history ----
   function dashOpenNotifications() {
@@ -4264,7 +4297,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // v4.33 (rn): Phone Screen entry Mac dashboard se
       // gaya. Desktop Mode / second monitor isse alag hai,
       // woh band nahi hua.
-      { i: '🗂️', l: 'Storage', dis: off, fn: () => {
+      { i: '📁', l: 'Phone Storage', dis: off, fn: () => {
           if (needPhone()) return;
           closePhonePanels(); openStorage(''); } },
       // Change 23 (rn): Desktop Mode mobile wale option
@@ -4276,6 +4309,25 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
       // apne sahi context mein rehte hain.
     ];
+  }
+
+  // v1.0.5 (rn): logo click = Dashboard/home wapas.
+  const logoHome = $('#dashLogoHome');
+  if (logoHome) {
+    const goHome = () => {
+      const t = $('#dashTabDash'); if (t) t.click();
+      const g = $('#dashSettingsBtn');
+      if (g && g.getAttribute('aria-pressed') === 'true')
+        g.click();
+      closePhonePanels();
+      document.querySelector('#storageModal')
+        ?.classList.add('hidden');
+      setDialMode('home');
+    };
+    logoHome.onclick = goHome;
+    logoHome.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); goHome(); } };
   }
 
   // Ek hi toggle: disconnected = green Connect,
@@ -4379,6 +4431,11 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (setClip) {
       setClip.classList.toggle('off', !clipOn);
       setClip.setAttribute('aria-checked', String(clipOn));
+    }
+    const dashClip = $('#dashClipToggle');
+    if (dashClip) {
+      dashClip.classList.toggle('off', !clipOn);
+      dashClip.setAttribute('aria-checked', String(clipOn));
     }
 
 

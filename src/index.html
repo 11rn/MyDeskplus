@@ -16,7 +16,7 @@
   <header id="appTitleBar" aria-label="MyDesk Plus title bar">
     <span class="titlebar-side" aria-hidden="true"></span>
     <span class="titlebar-title"><img class="titlebar-logo"
-      src="logo.svg" alt="" aria-hidden="true"><span class="titlebar-name">MyDesk Plus<small class="titlebar-tag">Phone + Computer + PC, One Desk</small></span></span>
+      src="logo.svg" alt="" aria-hidden="true"><span class="titlebar-name">MYDESK PLUS</span></span>
     <span class="titlebar-badges"><span class="titlebar-badge">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge">1 Phone + 1 PC</span></span>
   </header>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
@@ -27,10 +27,9 @@
        media, storage, Drop, browser wahin). -->
   <section id="dash" aria-label="MyDesk Plus dashboard">
     <div class="dash-head">
-      <img class="dash-logo" src="logo.svg" alt=""
-        aria-hidden="true">
-      <div class="dash-head-name">MyDesk Plus
-        <small>Phone + Computer + PC, One Desk</small></div>
+      <img class="dash-logo" id="dashLogoHome" src="logo.svg"
+        alt="MyDesk Plus" role="button" tabindex="0"
+        title="Dashboard" aria-label="Go to Dashboard">
       <span class="dash-spacer"></span>
       <div class="dash-fmt dash-fmt-head hidden" id="dashFmtHead">
         <button type="button" id="dashToolPdfBtn"
@@ -87,6 +86,19 @@
           <div class="dash-chips" id="dashPcChips">
             <span class="dash-chip">Offline</span>
             <span class="dash-chip">Not connected</span></div>
+        </div>
+        <div class="dash-card">
+          <div class="dash-cliprow"><span class="dash-clip-ic">📋</span>
+            <div><div class="dash-clip-nm">Auto Clipboard Sync</div>
+            <div class="dash-clip-mt">Phone ⇄ Mac ⇄ PC</div></div>
+            <button type="button" class="dash-toggle"
+              id="dashClipToggle" role="switch"
+              aria-checked="true"
+              aria-label="Auto Clipboard Sync"></button></div>
+        </div>
+        <div class="dash-card">
+          <div class="dash-sec">Live Activity</div>
+          <div class="dash-tm-note" id="dashLiveActivity">Waiting for activity…</div>
         </div>
         <div class="dash-card dash-tm">
           <div class="dash-sec"><span id="dashTmTitle">Task Manager</span>
@@ -207,7 +219,10 @@
     </div>
     <div class="dash-overlay hidden" id="dashAllowOverlay" role="alertdialog" aria-label="Connect request">
       <div class="dash-sheet dash-allow-sheet">
-        <div class="dash-sheet-head"><h2>Connect request</h2></div>
+        <div class="dash-sheet-head"><h2>Connect request</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            id="dashAllowClose" aria-label="Close">✕</button></div>
         <div class="dash-sheet-sub" id="dashAllowText">A device wants to connect to this Mac.</div>
         <div class="dash-sheet-btns">
           <button type="button" class="dash-btn dash-allow-deny" id="dashAllowDenyBtn">Deny</button>
@@ -391,7 +406,7 @@
     </div>
 <div id="storageModal" class="dash-overlay hidden">
   <div class="storage-box dash-sheet">
-    <div class="storage-head dash-sheet-head"><h2>🗂️ Storage</h2>
+    <div class="storage-head dash-sheet-head"><h2>📁 Phone Storage</h2>
       <button class="btn storage-nav-btn" id="storageUndoBtn" type="button" title="Back" aria-label="Back">←</button>
       <button class="btn storage-nav-btn" id="storageRedoBtn" type="button" title="Forward" aria-label="Forward">→</button>
       <span class="storage-head-spacer"></span>
@@ -453,6 +468,9 @@
             title="Notification history (24 hours)">History</button>
           <button class="btn" id="notifClearAll" type="button"
             title="Clear all notifications">Clear all</button>
+          <button class="btn panel-close-btn" id="notifCardCloseBtn"
+            type="button" title="Close"
+            aria-label="Close notifications">✕</button>
         </div>
         <div class="media-perm hidden" id="notifPerm">
           <span id="notifPermText">Allow Notification Access on
@@ -471,6 +489,8 @@
       <span id="secondMonitorHelpText"></span>
       <button class="btn primary" id="secondMonitorAllowBtn"
         type="button">Allow on phone</button>
+      <button class="btn panel-close-btn" id="secondMonitorHelpClose"
+        type="button" title="Close" aria-label="Close">✕</button>
     </div>
 <div class="muted pad hidden" id="homeStatus" role="status"></div>
 <input type="file" id="filePick" class="hidden" multiple>
@@ -484,6 +504,8 @@
         <span class="dash-spacer"></span>
         <button type="button" class="dash-btn" id="browserHomeBtn"
           title="Back to dashboard">⌂ Home</button>
+        <button type="button" class="dash-gear" id="browserCloseBtn"
+          title="Close" aria-label="Close browser">✕</button>
       </div>
       <div class="browser-bar">
         <select id="engines" class="browser-engine-select"
@@ -540,7 +562,7 @@
   <!-- SETTINGS -->
   <section class="page hidden" id="page-settings">
     <div class="card">
-      <div class="settings-head"><div class="card-title">Settings</div><span class="settings-head-btns"><button class="btn settings-home-btn" id="settingsHomeBtn" type="button" title="Back to Dashboard">Dashboard</button></span></div>
+      <div class="settings-head"><div class="card-title">Settings</div><span class="settings-head-btns"><button class="btn settings-home-btn" id="settingsHomeBtn" type="button" title="Back to Dashboard">Dashboard</button><button class="btn panel-close-btn" id="settingsCloseBtn" type="button" title="Close" aria-label="Close settings">✕</button></span></div>
       <!-- v4.30 (rn): Account section poori tarah gaya.
            Settings rows:
            PC abhi connected nahi, E2EE hamesha ON.
@@ -608,10 +630,9 @@
             <div class="muted pad" id="updateProgressText"></div>
           </div>
           <div class="row gap pad"><button class="btn" id="updateCheckBtn">Check for Updates</button>
-          <button class="btn" id="updateFileBtn">Update from File…</button>
           <button class="btn" id="openActionsBtn">Download &amp; Install Update</button>
-          <input type="file" id="updatePick" class="hidden" accept=".dmg,.zip,.apk"></div>
-          <div class="muted pad">Update from file works even when the phone is not connected: choose a .dmg for this computer or a .apk for your phone here in Settings. Updates are applied only from Settings.</div>
+</div>
+          <div class="muted pad">Check for Updates only checks. Download &amp; Install Update asks for confirmation, shows live progress and installs. Updates are applied only from Settings.</div>
         </div>
       </div>
     </div>
@@ -620,55 +641,10 @@
 
 <script src="api-base.js"></script>
 <script>
-// v3.84 (rn): Update from File disconnected par bhi chale.
-// Ye chhota handler app.js se ALAG hai — app.js mein koi
-// error aa jaye to bhi Update button kabhi dead nahi hoga,
-// aur phone connected ho ya na ho, update lagega.
-(function () {
-  if (window.__mydeskUpdateBound) return;
-  window.__mydeskUpdateBound = true;
-  var busy = false;
-  function info(t) {
-    var el = document.getElementById('updateInfo');
-    if (el) el.textContent = t;
-  }
-  window.__mydeskApplyUpdate = function (f) {
-    if (!f || busy) return;
-    // rn shart: bina confirmation update install nahi hoga.
-    if (!window.confirm('Update lagayein? MyDesk Plus band hokar nayi version ke saath dobara khulegi.'))
-      { info('Update cancel kar diya — kuch install nahi hua.'); return; }
-    busy = true;
-    info('Applying update file…');
-    fetch('/api/local/update-file', { method: 'POST',
-      headers: { 'x-file-name': encodeURIComponent(f.name) },
-      body: f })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        busy = false;
-        info(d.message || d.error || 'Done');
-        if (d.restarting)
-          setTimeout(function () { location.reload(); }, 2500);
-      })
-      .catch(function (e) {
-        busy = false;
-        info('Update failed: ' + e.message +
-          ' — Settings se Update from File dobara try karo.');
-      });
-  };
-  var btn = document.getElementById('updateFileBtn');
-  var pick = document.getElementById('updatePick');
-  if (btn && pick) {
-    btn.addEventListener('click', function () { pick.click(); });
-    pick.addEventListener('change', function () {
-      var f = pick.files && pick.files[0];
-      pick.value = '';
-      window.__mydeskApplyUpdate(f);
-    });
-  }
-  // v3.99 (rn): home screen par file drag-drop karne se
-  // update NAHI lagega. Update sirf Settings > Update
-  // from File se hoga. File drop par page navigate bhi
-  // na ho, isliye sirf default roka jata hai.
+// v1.0.5 (rn): Update from File option gaya.
+// v3.99 (rn): home screen par file drag-drop karne se
+  // update NAHI lagega. File drop par page navigate
+  // bhi na ho, isliye sirf default roka jata hai.
   document.addEventListener('dragover', function (e) {
     if (e.dataTransfer &&
         Array.prototype.indexOf.call(
@@ -680,7 +656,6 @@
         e.dataTransfer.files.length)
       e.preventDefault();
   });
-})();
 </script>
 <script src="app.js"></script>
 </body>

@@ -20,6 +20,8 @@ object AppState {
     @Volatile var uiVisible: Boolean = false
     @Volatile var uiHiddenAt: Long = 0L
     @Volatile var macName: String = ""
+    @Volatile var macVersion: String = ""  // live, mac_status se
+    @Volatile var pcVersion: String = ""   // live, PC status se
     @Volatile var macBattery: Int = -1          // percent, -1 = unknown
     @Volatile var macCharging: Boolean = false
     @Volatile var macMuted: Boolean? = null      // null = unknown yet

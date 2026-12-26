@@ -234,6 +234,20 @@ pub fn run() {
     // first /api/local/state poll already answers.
     server::start(state());
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            // v1.0.5 (rn): device connect ho to app
+            // background me chale (window band = hide,
+            // hub chalta rahe); connect na ho to band.
+            if let tauri::WindowEvent::CloseRequested { api, .. } =
+                event
+            {
+                let connected = state().any_connected();
+                if connected {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             app_info,

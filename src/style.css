@@ -3426,3 +3426,124 @@ body.light .dash-toggle.off{background:rgba(23,32,58,.18)}
   border:1px solid rgba(52,211,153,.45);
   background:rgba(16,185,129,.12);padding:3px 9px;
   border-radius:999px}
+
+/* ===== v1.0.5 (rn, final design preview approved) ===== */
+/* 15: titlebar naam uppercase, beech me, size utna hi */
+#appTitleBar{position:relative}
+.titlebar-title{position:absolute;left:50%;transform:translateX(-50%);
+  justify-content:center;text-transform:uppercase}
+.titlebar-name{flex-direction:row;text-transform:uppercase;
+  letter-spacing:.04em}
+/* 14/16: logo left top, click = Dashboard */
+.dash-logo{cursor:pointer}
+.dash-logo:focus-visible{outline:2px solid #818CF8;
+  outline-offset:2px}
+/* 3/17: left panel final design jaisa, fixed chaudaai */
+.dash-main{grid-template-columns:292px minmax(0,1fr)!important}
+.dash-side{width:292px;max-width:292px}
+.dash-dev.sel{border-color:rgba(52,211,153,.75);
+  background:linear-gradient(135deg,rgba(16,185,129,.20),
+  rgba(16,185,129,.06))}
+.dash-dev.sel-offline{border-color:rgba(239,68,68,.7);
+  background:linear-gradient(135deg,rgba(239,68,68,.16),
+  rgba(239,68,68,.05))}
+body.light .dash-dev.sel{border-color:rgba(5,150,105,.7);
+  background:linear-gradient(135deg,rgba(16,185,129,.14),
+  rgba(16,185,129,.05))}
+/* 4: Dashboard 8 option fixed size, apne aap chhote-bade nahi */
+.dash-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important;
+  grid-auto-rows:96px}
+.dash-ctl{height:96px;min-height:96px;max-height:96px;
+  box-sizing:border-box;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;overflow:hidden}
+.dash-ctl .i{font-size:26px;line-height:1;margin-bottom:8px}
+.dash-ctl .l{font-size:12.5px;white-space:normal;
+  text-align:center;line-height:1.15}
+/* 7: Calls dial pad phone-size, close option ke saath */
+#dashCallOverlay{align-items:flex-end;justify-content:center}
+#dashCallOverlay .dash-dial-sheet{width:360px;max-width:92vw;
+  height:min(720px,92vh);max-height:92vh;overflow:auto;
+  border-radius:28px 28px 0 0;position:relative}
+#dashCallOverlay .dash-sheet-head{position:sticky;top:0;
+  z-index:3;background:inherit;padding-bottom:6px}
+/* 8/8b: live status bottom attach, right side,
+   side panel ke upar layer me */
+.dash-toast{left:auto;right:18px;bottom:0;
+  transform:none;z-index:120;border-radius:14px 14px 0 0;
+  max-width:min(420px,92vw)}
+/* 9/10/11/12/13: PDF/Image tool sahi size, full preview,
+   dark mode me text/box saaf */
+#dash #toolsPanel,#dash #imageToolPanel{
+  width:min(760px,100%);max-width:760px;margin-left:auto;
+  margin-right:auto;box-sizing:border-box;
+  color:#F8FAFC}
+#dash .tools-preview{height:min(58dvh,560px);min-height:320px;
+  background:#1B2742;border:1px solid rgba(255,255,255,.14);
+  border-radius:14px;overflow:hidden}
+#dash .tools-preview iframe{width:100%;height:100%;
+  border:0;display:block;background:#fff}
+#dash .tools-preview img{width:100%;height:100%;
+  object-fit:contain;display:block}
+#dash #toolsPanel label,#dash #imageToolPanel label,
+#dash #toolsPanel .muted,#dash #imageToolPanel .muted{
+  color:#CBD5E1}
+#dash #toolsPanel input,#dash #imageToolPanel input,
+#dash #toolsPanel select,#dash #imageToolPanel select{
+  background:#1B2742;border:1px solid rgba(255,255,255,.22);
+  color:#F8FAFC;border-radius:10px}
+body.light #dash #toolsPanel,body.light #dash #imageToolPanel{
+  color:#17203A}
+body.light #dash .tools-preview{background:#EEF2FB;
+  border-color:rgba(23,32,58,.16)}
+body.light #dash #toolsPanel label,
+body.light #dash #imageToolPanel label,
+body.light #dash #toolsPanel .muted,
+body.light #dash #imageToolPanel .muted{color:#33415E}
+body.light #dash #toolsPanel input,
+body.light #dash #imageToolPanel input,
+body.light #dash #toolsPanel select,
+body.light #dash #imageToolPanel select{
+  background:#fff;border-color:#B9C6E2;color:#17203A}
+@media (max-width:900px){
+  .dash-main{grid-template-columns:minmax(0,1fr)!important}
+  .dash-side{width:auto;max-width:none}
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+}
+
+/* v1.0.5 (rn): close sirf chhota ✕ symbol, har window
+   ke right top corner me — "Close" text nahi */
+.dash-sheet,#toolsPanel,#imageToolPanel,#mediaSection,
+#notifCard,.preview-box{position:relative}
+.dash-sheet .dash-gear[data-dash-close],
+#dashAllowClose,#dashCamClose,
+#toolsPanel .panel-close-btn,
+#imageToolPanel .panel-close-btn,
+#mediaSection .panel-close-btn,
+#notifCard .panel-close-btn,
+#secondMonitorHelp .panel-close-btn,
+#browserCloseBtn,#settingsCloseBtn,
+#storageCloseBtn,.preview-box #previewCloseBtn{
+  position:absolute;top:10px;right:10px;z-index:5;
+  width:28px;height:28px;min-width:28px;padding:0;
+  display:flex;align-items:center;justify-content:center;
+  font-size:13px;line-height:1;border-radius:50%;
+  background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.14);color:#E2E8F0;
+  cursor:pointer}
+body.light .dash-sheet .dash-gear[data-dash-close],
+body.light #dashAllowClose,body.light #dashCamClose,
+body.light #toolsPanel .panel-close-btn,
+body.light #imageToolPanel .panel-close-btn,
+body.light #mediaSection .panel-close-btn,
+body.light #notifCard .panel-close-btn,
+body.light #browserCloseBtn,body.light #settingsCloseBtn,
+body.light #storageCloseBtn{
+  background:rgba(23,32,58,.06);
+  border-color:rgba(23,32,58,.16);color:#17203A}
+/* header text close symbol ke neeche na ghuse */
+.dash-sheet-head{padding-right:36px}
+
+/* v1.0.5 (rn): scroll chale, scrollbar na dikhe */
+*{scrollbar-width:none!important}
+*::-webkit-scrollbar{display:none!important;
+  width:0!important;height:0!important}
