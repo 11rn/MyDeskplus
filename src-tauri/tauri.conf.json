@@ -32,7 +32,10 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "infoPlist": "Info.plist",
+      "entitlements": "entitlements.plist",
+      "hardenedRuntime": true
     },
     "targets": "all",
     "windows": {
@@ -43,5 +46,5 @@
   },
   "identifier": "com.rn.twindesk",
   "productName": "MyDesk Plus",
-  "version": "5.0.5"
+  "version": "5.0.6"
 }

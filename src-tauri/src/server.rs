@@ -1858,16 +1858,10 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
             }
         }
     }
-    if ip.is_empty() {
-        return json!({"ok": false, "status": "denied", "detected": false,
-            "error": if device == "pc" {
-                "No Windows PC found yet. Keep MyDesk Plus open on the PC \
-                 on the same Wi-Fi, then tap Connect again."
-            } else {
-                "No phone found yet. Keep MyDesk Plus open on your phone \
-                 on the same Wi-Fi, then tap Connect again."
-            }});
-    }
+    // Hotspot case: UDP discovery often hears nothing when the
+    // phone itself is the gateway, so ip may stay empty here.
+    // Do not give up — connect_candidates() below still tries the
+    // last known IP and every subnet gateway .1 directly.
     if port == 0 {
         port = PORT;
     }
@@ -1912,7 +1906,8 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         })
         .to_string();
         if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-            let _ = sock.send_to(payload.as_bytes(), format!("{ip}:8767"));
+            let udp_ip = if ip.is_empty() { connect_candidates(state, device, "").into_iter().next().unwrap_or_default() } else { ip.clone() };
+            let _ = sock.send_to(payload.as_bytes(), format!("{udp_ip}:8767"));
         }
         let mut inner = state.lock();
         inner.outgoing_connect.insert(

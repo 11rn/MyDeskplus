@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>MyDesk Plus uses the camera so you can take a photo and send it to your phone.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MyDesk Plus uses the microphone for calls through your phone.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MyDesk Plus connects to your phone and PC on your local Wi-Fi network.</string>
+</dict>
+</plist>

@@ -3927,7 +3927,8 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
 
   async function dashCamera() {
     if (dashDevice === 'pc') { pcOffline(); return; }
-    if (needPhone()) return;
+    // Camera khulna phone connection par nirbhar nahi hona
+    // chahiye; photo bhejte samay connection check hoga.
     if (!navigator.mediaDevices ||
         !navigator.mediaDevices.getUserMedia) {
       dashToast('Camera is not available in this window — ' +
