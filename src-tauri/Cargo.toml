@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "MyDesk Plus — Phone + Computer + PC, One Desk (Tauri prototype)"
 authors = ["rn"]
 edition = "2021"
+default-run = "mydesk-plus"
 
 [lib]
 name = "mydesk_plus_lib"

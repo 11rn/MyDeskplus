@@ -21,4 +21,7 @@ for src in found:
         print(f"not a PNG after decode: {src}", file=sys.stderr)
         sys.exit(1)
     dst.write_bytes(data)
+    # Remove the .b64 source: Android resource merging rejects any
+    # file in res/drawable* that does not end in .xml/.png.
+    src.unlink()
     print(f"restored {dst.relative_to(ROOT)} ({len(data)} bytes)")
