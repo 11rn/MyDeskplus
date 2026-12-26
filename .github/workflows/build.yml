@@ -5,7 +5,7 @@ name: Build MyDesk Plus
 # "Check for Updates" se latest release ki file confirmation
 # ke baad apne aap download + install kar sakti hai.
 # Release asset naam app code se match karte hain — mat badlo:
-#   MyDesk-Plus-Mac-App.zip
+#   MyDesk-Plus-Mac.dmg       (sirf DMG — auto-update bhi isi se)
 #   MyDesk-Plus-Windows-Setup.exe
 #   MyDesk-Plus-Android.apk
 #   version.json
@@ -78,8 +78,17 @@ jobs:
           APP=$(find src-tauri/target -path '*release/bundle/macos/*.app' -maxdepth 8 | head -1)
           echo "app: $APP"
           test -n "$APP"
-          ditto -c -k --keepParent "$APP" "MyDesk-Plus-Mac-App.zip"
-          ls -lh MyDesk-Plus-Mac-App.zip
+          # DMG: Tauri ne banaya ho to wahi, warna app se khud banao
+          DMG=$(find src-tauri/target -path '*release/bundle/dmg/*.dmg' -maxdepth 8 | head -1)
+          if [ -n "$DMG" ]; then
+            cp "$DMG" "MyDesk-Plus-Mac.dmg"
+          else
+            mkdir -p dmg-staging
+            cp -R "$APP" dmg-staging/
+            ln -s /Applications dmg-staging/Applications
+            hdiutil create -volname "MyDesk Plus" -srcfolder dmg-staging -ov -format UDZO "MyDesk-Plus-Mac.dmg"
+          fi
+          ls -lh MyDesk-Plus-Mac.dmg
 
       - name: Prepare Windows release file
         if: matrix.platform == 'windows-latest'
@@ -99,7 +108,7 @@ jobs:
         with:
           name: mydesk-plus-${{ matrix.platform }}
           path: |
-            MyDesk-Plus-Mac-App.zip
+            MyDesk-Plus-Mac.dmg
             MyDesk-Plus-Windows-Setup.exe
           if-no-files-found: ignore
 
@@ -109,7 +118,7 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: MyDesk Plus v${{ steps.ver.outputs.version }}
           files: |
-            MyDesk-Plus-Mac-App.zip
+            MyDesk-Plus-Mac.dmg
             MyDesk-Plus-Windows-Setup.exe
           fail_on_unmatched_files: false
 
