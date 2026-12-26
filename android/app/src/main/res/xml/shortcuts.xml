@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Direct share (rn): Send to Drop aur Send to Mac share
+     sheet mein alag-alag option, MyDesk ke andar submenu nahi. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="com.rn.twindesk.MainActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="com.rn.twindesk.category.DROP" />
+    </share-target>
+    <share-target android:targetClass="com.rn.twindesk.MainActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="com.rn.twindesk.category.MAC" />
+    </share-target>
+</shortcuts>

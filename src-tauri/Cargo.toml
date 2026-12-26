@@ -1,0 +1,45 @@
+[package]
+name = "mydesk-plus"
+version = "0.1.0"
+description = "MyDesk Plus — Phone + Computer + PC, One Desk (Tauri prototype)"
+authors = ["rn"]
+edition = "2021"
+
+[lib]
+name = "mydesk_plus_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Backend (std TcpListener HTTP server in src/server.rs). The crypto
+# crates implement the exact wire format the existing Android/Windows
+# apps already speak (see mydesk-rebuild/crypto.js): PBKDF2-HMAC-SHA256
+# -> AES-256-GCM, base64(nonce || ciphertext || tag).
+aes-gcm = "0.10"
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+pbkdf2 = "0.12"
+rand = "0.8"
+# Image tool: decode/encode + resize for exact Custom KB output.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+# PDF tool: stream recompression when Ghostscript/qpdf are absent.
+lopdf = "0.34"
+# Folder transfer: phone sends <folder>.mydesk-folder.zip, Mac extracts
+# it into Downloads (and relays the zip to the PC for Change 28).
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Release profile tuned for small binary size (roadmap target:
+# Mac app under 60 MB, Windows installer under 40 MB).
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

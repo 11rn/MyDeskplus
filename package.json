@@ -1,0 +1,15 @@
+{
+  "description": "MyDesk Plus Tauri + Rust prototype (Phase 2 shell)",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  },
+  "name": "mydesk-plus-tauri",
+  "private": true,
+  "scripts": {
+    "build": "tauri build",
+    "dev": "tauri dev",
+    "tauri": "tauri",
+    "validate": "node tests/validate.js"
+  },
+  "version": "5.0.0"
+}

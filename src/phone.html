@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyDesk — Phone screen</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#050a18;color:#eef3ff;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    overflow:hidden;scrollbar-width:none}
+  ::-webkit-scrollbar{display:none}
+  #wrap{display:flex;flex-direction:column;height:100vh;height:100dvh}
+  #bar{display:flex;align-items:center;gap:8px;padding:8px 10px;
+    background:#0b1530;border-bottom:1px solid #1e2b4d;flex:0 0 auto}
+  #dot{color:#f59e0b;font-weight:800;font-size:13px;white-space:nowrap}
+  #dot.live{color:#34d399}
+  #status{flex:1;min-width:0;font-size:12.5px;color:#9fb0cf;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  button{background:#16244a;color:#eef3ff;border:1px solid #2b3d6e;
+    border-radius:9px;padding:6px 12px;font-size:13px;font-weight:700;
+    cursor:pointer}
+  button:hover{border-color:#2dd4bf}
+  button:disabled{opacity:.38;cursor:not-allowed;
+    border-color:#24335c;color:#93a4c4}
+  button:disabled:hover{border-color:#24335c}
+  /* Phone screen fills whatever size the window is dragged to;
+     the image scales with it and control coordinates are computed
+     from the displayed image rect on every event, so tap/swipe
+     stay correct at any window size or position. */
+  #box{flex:1;position:relative;outline:none;cursor:pointer;
+    background:#000;min-height:0}
+  #box:focus{box-shadow:inset 0 0 0 2px #2dd4bf}
+  /* Image khud drag na ho: pehle screen par drag karte hi
+     browser image-drag shuru kar deta tha, swipe phone tak
+     jaata hi nahi tha aur drop overlay aa jata tha. */
+  #img{width:100%;height:100%;object-fit:contain;display:block;
+    -webkit-user-drag:none;user-select:none;-webkit-user-select:none;
+    touch-action:none}
+  #box{touch-action:none;user-select:none;-webkit-user-select:none}
+  #ph{position:absolute;inset:0;display:flex;flex-direction:column;
+    gap:10px;align-items:center;justify-content:center;text-align:center;
+    color:#cbd5e1;padding:24px;font-size:16px;line-height:1.6}
+  #ph small{color:#8ea3c4}
+  .hidden{display:none!important}
+  #keys{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;
+    padding:8px 10px;background:#0b1530;border-top:1px solid #1e2b4d;
+    flex:0 0 auto}
+  #keys button{padding:10px 6px;font-size:14px}
+  #drop{position:absolute;inset:0;display:none;align-items:center;
+    justify-content:center;background:rgba(20,60,120,.75);color:#fff;
+    font-size:20px;font-weight:800;text-align:center;padding:24px;
+    pointer-events:none;z-index:5}
+  #box.dragover #drop{display:flex}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <span id="dot">● Connecting</span>
+    <span id="status">Starting phone screen…</span>
+    <button id="zoomOutBtn" type="button" title="Zoom out">−</button>
+    <span id="zoomLabel" title="Zoom">100%</span>
+    <button id="zoomInBtn" type="button" title="Zoom in">+</button>
+    <button id="startBtn" type="button">Start</button>
+    <button id="stopBtn" type="button">Stop</button>
+  </div>
+  <div id="box" tabindex="0" title="Live phone screen — click, hold, scroll and type">
+    <img id="img" class="hidden" alt="Live phone screen" draggable="false">
+    <div id="ph">Your phone screen will appear here.<br>
+      <small>If the Allow prompt does not appear on your phone,
+      the slower preview will still show.<br>
+      Mouse: click, hold = long-press, scroll, Ctrl+scroll = pinch.<br>
+      Keyboard: type, Backspace, Enter, arrows, paste.<br>
+      Drag this window anywhere; resize it from any edge.<br>
+      Drop a file or folder here — it will go to your phone
+      Downloads.</small></div>
+    <div id="drop">Drop here — sending to phone Downloads</div>
+  </div>
+  <div id="keys">
+    <button type="button" data-key="back">‹ Back</button>
+    <button type="button" data-key="home">⌂ Home</button>
+    <button type="button" data-key="recents">▦ Recent</button>
+    <button type="button" data-key="notifications">🔔 Notifications</button>
+  </div>
+</div>
+<script src="api-base.js"></script>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const box = $('#box'), img = $('#img'), ph = $('#ph');
+const statusEl = $('#status'), dot = $('#dot');
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(body || {}) });
+  return r.json().catch(() => ({}));
+}
+function setStatus(t, live) {
+  statusEl.textContent = t;
+  dot.textContent = live ? '● LIVE' : '● Phone';
+  dot.classList.toggle('live', !!live);
+}
+async function mirrorAction(body) {
+  const d = await post('/api/local/mirror', body);
+  if (d && d.ok === false) throw new Error(d.error || 'Phone screen failed');
+  return d;
+}
+// --- live preview polling (seq-based, timeout so it never sticks) ---
+let since = 0, polling = false;
+// Stop ke baad poll purani image/state dobara na dikhaye, aur
+// window band hone par mirroring bhi band ho (rn).
+let stoppedLocal = false, stopSent = false;
+// Single-app mirror (rn v3.74): sirf Back active; Home,
+// Recent aur Notifications disabled. Full-screen mirror
+// mein chaaron phir se active ho jate hain.
+let singleAppMirror = false;
+function syncMirrorKeys(single) {
+  singleAppMirror = !!single;
+  document.querySelectorAll('[data-key]').forEach((b) => {
+    const blocked = singleAppMirror && b.dataset.key !== 'back';
+    b.disabled = blocked;
+    b.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+    b.title = blocked
+      ? 'Available in full-screen mirror only' : '';
+  });
+}
+function showStopped(text) {
+  syncMirrorKeys(false);
+  img.classList.add('hidden'); img.removeAttribute('src');
+  delete img.dataset.src;
+  ph.classList.remove('hidden');
+  ph.innerHTML = 'Phone screen stopped.<br>' +
+    '<small>Tap Start to show the phone screen again.</small>';
+  setStatus(text || 'Stopped', false);
+}
+function sendStopBeacon() {
+  if (stopSent) return; stopSent = true;
+  try {
+    const body = JSON.stringify({ action: 'stop' });
+    if (navigator.sendBeacon &&
+        navigator.sendBeacon('/api/local/mirror',
+          new Blob([body], { type: 'application/json' }))) return;
+    fetch('/api/local/mirror', { method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body })
+      .catch(() => {});
+  } catch {}
+}
+// Window band (red button / Cmd+W) = mirroring band.
+window.addEventListener('pagehide', sendStopBeacon);
+window.addEventListener('beforeunload', sendStopBeacon);
+let retryCount = 0, lastStartAt = Date.now();
+let startInFlightUntil = 0;
+async function poll() {
+  if (polling || stoppedLocal) return;
+  polling = true;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 2000);
+    let d;
+    try {
+      d = await (await fetch('/api/local/mirror?since=' + since,
+        { signal: ctl.signal })).json();
+    } finally { clearTimeout(timer); }
+    if (stoppedLocal) return;
+    if (typeof d.singleApp === 'boolean')
+      syncMirrorKeys(d.singleApp);
+    // A 'stopped' from BEFORE this window's Start (previous
+    // session / server restart) must not kill the preview:
+    // ignore it while Start is in flight or just sent. This
+    // stale reply used to freeze polling forever.
+    if (d.state === 'stopped' &&
+        Date.now() > startInFlightUntil) {
+      showStopped('Stopped'); return;
+    }
+    if (d.image) {
+      const src = 'data:image/jpeg;base64,' + d.image;
+      if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+      img.classList.remove('hidden');
+      ph.classList.add('hidden');
+    }
+    if (d.frameSeq) since = d.frameSeq;
+    const waited = d.waitingMs > 3000
+      ? ` (${Math.round(d.waitingMs / 1000)}s)` : '';
+    const frameInfo = d.frameAgeMs >= 0
+      ? ` · frame ${Math.max(0, Math.round(d.frameAgeMs / 1000))}s ago` +
+        (d.framesReceived ? ` · ${d.framesReceived} frames` : '')
+      : ' · no frame yet';
+    const diagHint = d.diag && d.diag.notificationsEnabled === false
+      ? ' MyDesk notifications are OFF on the phone, so the ' +
+        'Allow prompt may not show; the slower preview will still appear.'
+      : '';
+    if (!d.connected)
+      setStatus('Phone is not connected — open MyDesk on the ' +
+        'phone and keep both on the same Wi-Fi', false);
+    else if (d.state === 'error' && d.message)
+      setStatus(d.message, false);
+    else if (d.state === 'denied')
+      setStatus((d.message ||
+        'Allow was not tapped on the phone — tap Start here ' +
+        'to ask again') + frameInfo, false);
+    else if (d.state === 'fallback')
+      setStatus('LIVE preview via Accessibility (slower)' +
+        frameInfo + ' — tap Allow on the phone for a faster preview', true);
+    else if (d.state === 'command_received')
+      setStatus('Command reached the phone' + waited +
+        ' — tap Allow on the phone for a faster preview.' +
+        diagHint +
+        frameInfo, false);
+    else if (d.state === 'waiting_allow' || d.state === 'waiting')
+      setStatus((d.message ||
+        'Tap Allow on the phone for a faster preview') + waited + diagHint +
+        frameInfo, false);
+    else if (d.state === 'started' && d.frameAgeMs > 4000)
+      setStatus('Preview frames stopped' + frameInfo +
+        ' — tap Start to retry', false);
+    else if (d.state === 'started')
+      setStatus('LIVE preview' + frameInfo +
+        ' — click, hold, scroll, type', true);
+    else if (d.state === 'stopped')
+      showStopped('Stopped — tap Start');
+    // Auto-retry: frame na aaye / phone connected na dikhe to
+    // Start dobara bhejo (stuck state saaf karke), taaki
+    // wallpaper click ke baad preview khaali na atke.
+    const noFrame = !(d.frameAgeMs >= 0 && d.frameAgeMs < 4000);
+    if (!noFrame) retryCount = 0;
+    if (!stoppedLocal && noFrame && retryCount < 6 &&
+        Date.now() - lastStartAt > 15000) {
+      retryCount++; lastStartAt = Date.now();
+      startInFlightUntil = Date.now() + 10000;
+      setStatus('No preview yet — retrying (' + retryCount +
+        ')… tap Allow on the phone if it appears', false);
+      mirrorAction({ action: 'start',
+        force: retryCount >= 3 }).catch(() => {});
+    }
+  } catch { /* next poll retries */ }
+  finally { polling = false; }
+}
+setInterval(poll, 250);
+poll();
+async function start() {
+  stoppedLocal = false; stopSent = false;
+  polling = false;
+  retryCount = 0; lastStartAt = Date.now();
+  startInFlightUntil = Date.now() + 10000;
+  try {
+    setStatus('Starting phone screen… tap Allow on your phone', false);
+    await mirrorAction({ action: 'start' });
+    poll();
+  } catch (err) { setStatus(err.message, false); }
+}
+window.mydeskStart = start;
+$('#startBtn').onclick = start;
+$('#stopBtn').onclick = async () => {
+  // Stop dabate hi preview band + poori window band (rn).
+  stoppedLocal = true; stopSent = true;
+  showStopped('Stopping…');
+  try {
+    await Promise.race([mirrorAction({ action: 'stop' }),
+      new Promise((r) => setTimeout(r, 1500))]);
+  } catch {}
+  window.close();
+  // Window band na ho (seedha browser tab) to band state dikhao;
+  // Start se phir shuru ho sakta hai.
+  setTimeout(() => showStopped(
+    'Stopped — tap Start to show the phone screen again'), 350);
+};
+start();
+box.focus();
+
+// --- full control: tap, long-press, drag swipe, wheel scroll,
+// Ctrl+wheel zoom, typing + editing keys, paste. Coordinates are
+// fractions of the DISPLAYED image (letterbox-aware), recomputed
+// from the current window size on every event. ---
+// Window zoom (rn): Ctrl/Cmd + wheel or trackpad pinch zooms
+// this view; Alt+drag pans; double-click resets. frac() undoes
+// the transform so control lands right at any zoom.
+let viewZoom = 1, viewPanX = 0, viewPanY = 0;
+function applyViewZoom() {
+  img.style.transform =
+    `translate(${viewPanX}px, ${viewPanY}px) scale(${viewZoom})`;
+  const zl = $('#zoomLabel');
+  if (zl) zl.textContent = Math.round(viewZoom * 100) + '%';
+}
+// Zoom in/out control (rn): pehle sirf Ctrl+scroll tha,
+// button tha hi nahi isliye zoom kaam nahi lagta tha.
+function stepZoom(factor) {
+  viewZoom = Math.min(4, Math.max(1, viewZoom * factor));
+  if (viewZoom <= 1.01) { viewZoom = 1; viewPanX = 0; viewPanY = 0; }
+  applyViewZoom();
+}
+$('#zoomInBtn').onclick = () => stepZoom(1.25);
+$('#zoomOutBtn').onclick = () => stepZoom(0.8);
+$('#zoomLabel').onclick = () => {
+  viewZoom = 1; viewPanX = 0; viewPanY = 0; applyViewZoom();
+};
+function frac(e) {
+  const r = box.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const ux = cx + (e.clientX - viewPanX - cx) / viewZoom;
+  const uy = cy + (e.clientY - viewPanY - cy) / viewZoom;
+  e = { clientX: ux, clientY: uy };
+  let w = r.width, h = r.height, ox = 0, oy = 0;
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  if (nw > 0 && nh > 0) {
+    const scale = Math.min(r.width / nw, r.height / nh);
+    w = nw * scale; h = nh * scale;
+    ox = (r.width - w) / 2; oy = (r.height - h) / 2;
+  }
+  return {
+    x: Math.min(1, Math.max(0, (e.clientX - r.left - ox) / w)),
+    y: Math.min(1, Math.max(0, (e.clientY - r.top - oy) / h)),
+  };
+}
+const send = (body) =>
+  mirrorAction(body).catch(err => setStatus(err.message, false));
+let downAt = null;
+box.addEventListener('contextmenu', (e) => {
+  e.preventDefault(); box.focus();
+  const c = frac(e);
+  send({ action: 'input', type: 'long_press', x: c.x, y: c.y, durationMs: 650 });
+});
+box.addEventListener('pointerdown', (e) => {
+  box.focus();
+  if (e.button === 2) return;
+  if (e.altKey && viewZoom > 1) {
+    panDrag = { x: e.clientX, y: e.clientY }; downAt = null; return;
+  }
+  downAt = { ...frac(e), t: Date.now() };
+  try { box.setPointerCapture(e.pointerId); } catch {}
+});
+box.addEventListener('pointerup', (e) => {
+  if (panDrag) { panDrag = null; return; }
+  if (!downAt) return;
+  const up = frac(e);
+  const dist = Math.hypot(up.x - downAt.x, up.y - downAt.y);
+  const dur = Date.now() - downAt.t;
+  if (dist < 0.02 && dur >= 450)
+    send({ action: 'input', type: 'long_press', x: up.x, y: up.y,
+      durationMs: Math.min(1500, dur) });
+  else if (dist < 0.02)
+    send({ action: 'input', type: 'tap', x: up.x, y: up.y });
+  else
+    send({ action: 'input', type: 'swipe', x: downAt.x, y: downAt.y,
+      x2: up.x, y2: up.y, durationMs: Math.max(90, Math.min(650, dur)) });
+  downAt = null;
+});
+box.addEventListener('pointercancel', () => { downAt = null; });
+let panDrag = null;
+box.addEventListener('pointermove', (e) => {
+  if (!panDrag) return;
+  viewPanX += e.clientX - panDrag.x;
+  viewPanY += e.clientY - panDrag.y;
+  panDrag = { x: e.clientX, y: e.clientY };
+  applyViewZoom();
+});
+box.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (!(e.ctrlKey || e.metaKey) && Date.now() - wheelAt < 160) return;
+  wheelAt = Date.now();
+  const c = frac(e);
+  if (e.ctrlKey || e.metaKey) {
+    stepZoom(e.deltaY < 0 ? 1.12 : 0.89);
+    return;
+  }
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    const dx = e.deltaX > 0 ? -0.35 : 0.35;
+    send({ action: 'input', type: 'swipe',
+      x: Math.min(0.95, Math.max(0.05, c.x)), y: c.y,
+      x2: Math.min(0.95, Math.max(0.05, c.x + dx)), y2: c.y,
+      durationMs: 220 });
+    return;
+  }
+  const dy = e.deltaY > 0 ? -0.35 : 0.35;
+  // Upar kinare par neeche scroll = notification shade:
+  // swipe bilkul y=0 se shuru hoga tabhi shade khulta hai.
+  if (c.y < 0.04 && dy > 0 && !singleAppMirror) {
+    send({ action: 'input', type: 'swipe',
+      x: c.x, y: 0, x2: c.x, y2: 0.55, durationMs: 380 });
+    return;
+  }
+  send({ action: 'input', type: 'swipe',
+    x: c.x, y: Math.min(0.95, Math.max(0.05, c.y)),
+    x2: c.x, y2: Math.min(0.95, Math.max(0.05, c.y + dy)),
+    durationMs: 220 });
+}, { passive: false });
+box.addEventListener('paste', (e) => {
+  const text = (e.clipboardData || window.clipboardData)?.getData('text');
+  if (text) { e.preventDefault(); send({ action: 'input', type: 'text', text }); }
+});
+box.addEventListener('keydown', (e) => {
+  const key = (k) => { e.preventDefault();
+    send({ action: 'input', type: 'key', key: k }); };
+  if ((e.metaKey || e.ctrlKey) && e.key.length === 1) {
+    const k = e.key.toLowerCase();
+    if (k === 'a') return key('select_all');
+    if (k === 'c') return key('copy');
+    if (k === 'x') return key('cut');
+    if (k === 'v') return; // paste event sends the text
+    return;
+  }
+  switch (e.key) {
+    case 'Backspace': return key('backspace');
+    case 'Delete': return key('delete');
+    case 'Enter': return key('enter');
+    case 'Tab': return key('tab');
+    case 'Escape': return key('back');
+    case 'ArrowLeft': return key('left');
+    case 'ArrowRight': return key('right');
+    case 'ArrowUp': return key('up');
+    case 'ArrowDown': return key('down');
+    case 'Home': return key('home_cursor');
+    case 'End': return key('end_cursor');
+    default:
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        send({ action: 'input', type: 'text', text: e.key });
+      }
+  }
+});
+// --- Drag & drop: Mac se file/folder is window par chhodo to
+// phone Downloads mein jaye (folder = subfolder samet, har file
+// relative path ke saath streaming, progress status bar mein). ---
+async function collectDrop(dt) {
+  const items = [];
+  const walkEntry = (entry, prefix) => new Promise((resolve) => {
+    if (!entry) return resolve();
+    if (entry.isFile) {
+      entry.file((f) => {
+        items.push({ file: f, path: prefix ? prefix + '/' + f.name : f.name });
+        resolve();
+      }, () => resolve());
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const readAll = () => reader.readEntries(async (entries) => {
+        if (!entries.length) return resolve();
+        for (const e of entries)
+          await walkEntry(e, prefix ? prefix + '/' + entry.name : entry.name);
+        readAll();
+      }, () => resolve());
+      readAll();
+    } else resolve();
+  });
+  const entries = [...(dt.items || [])]
+    .filter((i) => i.kind === 'file')
+    .map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry())
+    .filter(Boolean);
+  if (entries.length) {
+    for (const e of entries) await walkEntry(e, '');
+  } else {
+    for (const f of dt.files || [])
+      items.push({ file: f, path: f.webkitRelativePath || f.name });
+  }
+  return items;
+}
+let dropDepth = 0;
+// Sirf asal file/folder drag par overlay: window ke andar ka
+// koi drag (image/text) drop nahi maana jayega.
+const isFileDrag = (e) =>
+  [...(e.dataTransfer?.types || [])].includes('Files');
+box.addEventListener('dragstart', (e) => e.preventDefault());
+box.addEventListener('dragenter', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault(); dropDepth++; box.classList.add('dragover');
+});
+box.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+box.addEventListener('dragleave', () => {
+  if (--dropDepth <= 0) { dropDepth = 0; box.classList.remove('dragover'); }
+});
+// Drag window se bahar chala jaye / cancel ho to overlay atke nahi.
+window.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) {
+    dropDepth = 0; box.classList.remove('dragover');
+  }
+});
+window.addEventListener('drop', () => {
+  dropDepth = 0; box.classList.remove('dragover');
+});
+box.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  downAt = null; // drop ke baad purana tap/swipe na jaye
+  dropDepth = 0; box.classList.remove('dragover');
+  const items = await collectDrop(e.dataTransfer);
+  if (!items.length) {
+    setStatus('No file or folder found — drag again', false);
+    return;
+  }
+  const totalBytes = items.reduce((a, i) => a + (i.file.size || 0), 0);
+  let doneBytes = 0;
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const { file, path: rel } = items[i];
+      const pct = totalBytes > 0
+        ? Math.round(doneBytes * 100 / totalBytes) : 0;
+      setStatus(`Sending ${i + 1}/${items.length}: ${rel} (${pct}%)`,
+        false);
+      const r = await fetch('/api/local/upload', { method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent(file.name),
+          'x-file-path': encodeURIComponent(rel) }, body: file });
+      if (!r.ok) throw new Error(
+        (await r.json().catch(() => ({}))).error ||
+        `Could not send ${rel}`);
+      doneBytes += file.size || 0;
+    }
+    setStatus(`Done — ${items.length} file(s) saved in phone ` +
+      'Downloads ✓', true);
+  } catch (err) {
+    setStatus('Drag-and-drop send failed: ' + err.message, false);
+  }
+});
+document.querySelectorAll('[data-key]').forEach(b =>
+  b.onclick = () => {
+    if (b.disabled ||
+        (singleAppMirror && b.dataset.key !== 'back')) return;
+    send({ action: 'input', type: 'key', key: b.dataset.key });
+    box.focus();
+  });
+syncMirrorKeys(false);
+</script>
+</body>
+</html>

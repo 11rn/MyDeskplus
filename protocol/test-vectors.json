@@ -1,0 +1,57 @@
+{
+  "protocol_version": 1,
+  "x25519_rfc7748": {
+    "alice_private": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    "alice_public": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+    "note": "RFC 7748 section 6.1: alice_private x bob_public must equal shared_secret",
+    "bob_public": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    "shared_secret": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+  },
+  "hkdf_sha256_rfc5869_case1": {
+    "ikm": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "salt": "000102030405060708090a0b0c",
+    "info": "f0f1f2f3f4f5f6f7f8f9",
+    "length": 42,
+    "okm": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+  },
+  "aes256_gcm_nist": {
+    "key": "0000000000000000000000000000000000000000000000000000000000000000",
+    "nonce": "000000000000000000000000",
+    "plaintext": "00000000000000000000000000000000",
+    "aad": "",
+    "ciphertext": "cea7403d4d606b6e074ec5d3baf39d18",
+    "tag": "d0d1c8a799996bf0265b98b5d48ab919"
+  },
+  "sha256": {
+    "input_utf8": "MyDesk Plus",
+    "digest": "eb3a10d2d41c8f8ef4264871bc05351c0186dc4fa67836c7f2e7810747e4e1a5"
+  },
+  "file_chunk": {
+    "description": "1024 bytes: 0x00..0xff repeated 4 times",
+    "size": 1024,
+    "sha256": "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9"
+  },
+  "frame_encoding": {
+    "description": "Control frame: u32 big-endian length + UTF-8 JSON",
+    "json": "{\"type\":\"ping\",\"seq\":1}",
+    "frame_hex": "000000177b2274797065223a2270696e67222c22736571223a317d"
+  },
+  "wrong_device_case": {
+    "selected_device_id": "11111111-1111-4111-8111-111111111111",
+    "selected_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "responder_device_id": "22222222-2222-4222-8222-222222222222",
+    "responder_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "expected_error": "WRONG_DEVICE",
+    "expected_behaviour": "Close immediately, show no Allow prompt, send no data"
+  },
+  "version_mismatch_case": {
+    "initiator_versions": [
+      2
+    ],
+    "responder_versions": [
+      1
+    ],
+    "expected_error": "VERSION_MISMATCH",
+    "expected_behaviour": "Reply error and close; UI shows update-required state"
+  }
+}

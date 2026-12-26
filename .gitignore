@@ -1,0 +1,17 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+dist/
+*.log
+.DS_Store
+.env
+.env.*
+*.keystore
+*.pem
+*.key
+android/.gradle/
+android/app/build/
+android/local.properties
+*.apk
+*.idsig
+keystore.properties

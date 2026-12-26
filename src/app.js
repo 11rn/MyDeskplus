@@ -1,0 +1,4573 @@
+// MyDesk rebuilt UI logic. Settings come from the local API (SQLite)
+// and every change is saved back immediately — Settings controls all.
+'use strict';
+let settings = {};
+// v3.83: state pehle declare — setDialMode() script ke
+// beech mein paintRecentContacts() chalata hai; state baad
+// mein declare tha to TDZ error se poora script ruk jata
+// tha, poll kabhi chalta hi nahi tha (rn photo: dialpad
+// upar).
+let state = null;
+const $ = (s) => document.querySelector(s);
+// Jad (rn photo 25 Dec 02:35): escHtml define hi nahi tha —
+// storage/contacts/notification/log sab "Can't find
+// variable: escHtml" par girte the. Sabse upar define karo.
+const escHtml = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+async function loadSettings() {
+  settings = await (await fetch('/api/settings')).json();
+  applySettings();
+  renderSettings();
+  renderEngines();
+}
+async function saveSettings(patch) {
+  const before = { ...settings };
+  settings = { ...settings, ...patch };          // turant UI badlo
+  applySettings(); renderSettings(); renderEngines();
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!r.ok) throw new Error('Settings could not be saved');
+    settings = await r.json();
+  } catch (e) {
+    settings = before;
+    const el = document.querySelector('#homeStatus');
+    if (el) {
+      el.textContent = e.message;
+      el.classList.remove('hidden');
+    }
+  }
+  applySettings(); renderSettings(); renderEngines();
+}
+function applySettings() {
+  const dark = settings.appearance !== 'light';
+  document.body.classList.toggle('dark', dark);
+  document.body.classList.toggle('light', !dark);
+  if (settings.mediaControlOnHome === false)
+    document.querySelector('#mediaSection')?.classList.add('hidden');
+  // Notifications section hamesha dikhe (rn): purani setting
+  // band ho to poora section + Allow wala message chhup jaata
+  // tha, aur notification na aane ki wajah kahin dikhti nahi thi.
+  const notifCard = $('#notifCard');
+  if (notifCard) notifCard.style.display = ''; // panel hidden class se band rehta hai
+}
+
+// --- Navigation (rn, 25 Dec 2026): Home tab gaya — MyDesk
+// Settings MyDesk menu se hai. Browser Settings ke left
+// side hai. Neeche bottom bar nahi hai.
+let currentPage = 'home';
+function showPage(page) {
+  currentPage = page;
+  document.querySelectorAll('[data-page]').forEach((x) =>
+    x.classList.toggle('active', x.dataset.page === page));
+  const sb = $('#settingsBtn');
+  if (sb) sb.classList.toggle('active', page === 'settings');
+  document.querySelectorAll('.page').forEach((p) =>
+    p.classList.add('hidden'));
+  // Purana phone visual gaya (rn): home matlab naya
+  // dashboard hi hai. Browser khule to dashboard chhup
+  // jaata hai. v4.26 (rn): Settings khule to sirf Settings
+  // page dikhe — Dashboard/Tools tabs aur dashboard/tools
+  // views hide, lekin Settings gear dikhta rahe taaki
+  // dusra click Settings band kar sake (toggle).
+  const inSettings = page === 'settings';
+  const dash = document.querySelector('#dash');
+  if (dash) {
+    dash.classList.toggle('hidden',
+      page !== 'home' && !inSettings);
+    dash.classList.toggle('settings-open', inSettings);
+  }
+  document.body.classList.toggle('settings-open', inSettings);
+  const gear = $('#dashSettingsBtn');
+  if (gear) {
+    gear.classList.toggle('on', inSettings);
+    gear.setAttribute('aria-pressed', String(inSettings));
+    gear.title = inSettings ? 'Close Settings' : 'Settings';
+  }
+  const pg = document.querySelector('#page-' + page);
+  if (pg) pg.classList.remove('hidden');
+  if (typeof showPanel === 'function') showPanel(null);
+}
+document.querySelectorAll('[data-page]').forEach((b) => {
+  b.onclick = () => showPage(b.dataset.page);
+});
+// v3.99 (rn): bottom logo gaya. Settings Apple logo ke
+// bagal wale MyDesk menu se khulegi; native menu ye
+// bridge call karta hai.
+window.__mydeskOpenSettings = () => showPage('settings');
+window.__mydeskToggleSettings = () =>
+  showPage(currentPage === 'settings' ? 'home' : 'settings');
+// v4.00 (rn): Settings se home screen jaane ka option
+// saaf dikhe — upar Home + ✕ Close dono, dono home le jaate hain.
+['settingsHomeBtn'].forEach((id)=>{
+  const b=document.getElementById(id);
+  if(b) b.onclick=()=>showPage('home');
+});
+document.addEventListener('keydown',(e)=>{
+  if(e.key==='Escape'&&currentPage==='settings') showPage('home');
+});
+const settingsBtn = $('#settingsBtn');
+if (settingsBtn) settingsBtn.onclick = () =>
+  showPage(currentPage === 'settings' ? 'home' : 'settings');
+
+// v4.03 (rn correction): window sirf title bar
+// click/drag se move hogi, kahin aur pakadne se move
+// nahi hogi. Ye v3.99 wale khaali/background drag ko
+// supersede karta hai. Title bar phone ke upar wali
+// khaali jagah mein hai; traffic lights native overlay
+// apna kaam karenge, unpar web drag nahi chalega.
+(() => {
+  const bridge = () =>
+    window.webkit?.messageHandlers?.mydeskWindowDrag;
+  let drag = null, suppressClick = false;
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.pointerType !== 'mouse' ||
+        !bridge() || !e.target?.closest?.('#appTitleBar'))
+      return;
+    drag = { x: e.screenX, y: e.screenY, moved: false,
+      id: e.pointerId, target: e.target };
+  }, true);
+  document.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.screenX - drag.x, dy = e.screenY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      try { drag.target.setPointerCapture?.(drag.id); } catch (_) {}
+      bridge()?.postMessage({ type: 'start' });
+    }
+    bridge()?.postMessage({ type: 'move', dx, dy });
+    e.preventDefault();
+  }, true);
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (drag.moved) {
+      suppressClick = true;
+      bridge()?.postMessage({ type: 'end' });
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+    drag = null;
+  };
+  document.addEventListener('pointerup', endDrag, true);
+  document.addEventListener('pointercancel', endDrag, true);
+  document.addEventListener('dblclick', (e) => {
+    if (!bridge() || !e.target?.closest?.('#appTitleBar'))
+      return;
+    bridge()?.postMessage({ type: 'toggleMaximize' });
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+})();
+
+// --- Browser search engine: dropdown, search ke left mein (rn) ---
+const ENGINES = [['duckduckgo', 'DuckDuckGo'], ['google', 'Google'],
+                 ['bing', 'Bing'], ['brave', 'Brave']];
+function renderEngines() {
+  const sel = $('#engines');
+  sel.innerHTML = ENGINES.map(([id, name]) =>
+    `<option value="${id}">${name}</option>`).join('');
+  sel.value = settings.browserSearchEngine || 'duckduckgo';
+  sel.onchange = () =>
+    saveSettings({ browserSearchEngine: sel.value });
+}
+
+// --- Settings page: every feature, controlled by rn ---
+// v4.33 (rn): Dark mode Settings ke sabse upar ek hi row
+// hai; yahan duplicate nahi. settingsList mein sirf
+// Open MyDesk Plus shortcut rehta hai (About se pehle).
+const ROWS = [];
+
+// v4.03 (rn): app open karne ke liye custom shortcut.
+// Settings mein record karo; Mac par global shortcut
+// MyDesk ko saamne layega (minimize/background se bhi).
+// Kam se kam ek modifier (⌘/⌥/⌃) zaroori hai taaki
+// aam typing se app na khule. Conflict native side
+// pakad kar status yahin dikhayega, purana shortcut
+// tab tak chalta rahega.
+let recordingOpenShortcut = false;
+const MAC_KEYCODES = {KeyA:0,KeyS:1,KeyD:2,KeyF:3,KeyH:4,KeyG:5,
+  KeyZ:6,KeyX:7,KeyC:8,KeyV:9,KeyB:11,KeyQ:12,KeyW:13,KeyE:14,
+  KeyR:15,KeyY:16,KeyT:17,Digit1:18,Digit2:19,Digit3:20,Digit4:21,
+  Digit6:22,Digit5:23,Equal:24,Digit9:25,Digit7:26,Minus:27,
+  Digit8:28,Digit0:29,BracketRight:30,KeyO:31,KeyU:32,
+  BracketLeft:33,KeyI:34,KeyP:35,Enter:36,KeyL:37,KeyJ:38,
+  Quote:39,KeyK:40,Semicolon:41,Backslash:42,Comma:43,Slash:44,
+  KeyN:45,KeyM:46,Period:47,Tab:48,Space:49,Backquote:50,
+  Escape:53,F1:122,F2:120,F3:99,F4:118,F5:96,F6:97,F7:98,F8:100,
+  F9:101,F10:109,F11:103,F12:111,ArrowLeft:123,ArrowRight:124,
+  ArrowDown:125,ArrowUp:126,Home:115,End:119,PageUp:116,
+  PageDown:121,Delete:117};
+function openShortcutLabel(sc) {
+  if (!sc || typeof sc.keyCode !== 'number') return 'Not set';
+  return `${sc.ctrl ? '⌃' : ''}${sc.alt ? '⌥' : ''}` +
+    `${sc.shift ? '⇧' : ''}${sc.meta ? '⌘' : ''}${sc.key || ''}`;
+}
+function openShortcutRowHtml() {
+  const sc = settings.openShortcut;
+  const status = settings.openShortcutStatus || '';
+  return `<div class="setrow"><span>Open MyDesk Plus shortcut ` +
+    `<small class="muted">(works anywhere on this Mac)</small></span>` +
+    `<span class="shortcut-controls">` +
+    `<button class="btn shortcut-record" id="openShortcutBtn" ` +
+    `type="button">${recordingOpenShortcut ? 'Press keys…' :
+      escHtml(openShortcutLabel(sc))}</button>` +
+    (sc ? `<button class="btn" id="openShortcutClear" ` +
+      `type="button">Clear</button>` : '') +
+    `</span></div>` +
+    (status ? `<div class="muted shortcut-status">` +
+      `${escHtml(status)}</div>` : '');
+}
+function wireOpenShortcutRow() {
+  const btn = document.querySelector('#openShortcutBtn');
+  if (btn) btn.onclick = () => {
+    recordingOpenShortcut = true;
+    renderSettings();
+    const onKey = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (['Meta','Alt','Control','Shift'].includes(e.key)) return;
+      document.removeEventListener('keydown', onKey, true);
+      recordingOpenShortcut = false;
+      if (e.key === 'Escape') { renderSettings(); return; }
+      const keyCode = MAC_KEYCODES[e.code];
+      if (keyCode === undefined ||
+          !(e.metaKey || e.altKey || e.ctrlKey)) {
+        settings = { ...settings, openShortcutStatus:
+          'Use ⌘, ⌥ or ⌃ with a key — shortcut not changed.' };
+        renderSettings(); return;
+      }
+      const key = e.code === 'Space' ? 'Space' :
+        ((e.key || '').length === 1 ?
+          e.key.toUpperCase() : (e.key || e.code));
+      saveSettings({ openShortcut: { keyCode, key,
+        meta: !!e.metaKey, alt: !!e.altKey,
+        ctrl: !!e.ctrlKey, shift: !!e.shiftKey },
+        openShortcutStatus: '' });
+    };
+    document.addEventListener('keydown', onKey, true);
+  };
+  const clear = document.querySelector('#openShortcutClear');
+  if (clear) clear.onclick = () =>
+    saveSettings({ openShortcut: null, openShortcutStatus: '' });
+}
+function renderSettings() {
+  $('#settingsList').innerHTML = ROWS.map(([key, label, kind]) => {
+    if (kind === 'bool' || kind === 'toggle') {
+      const on = key === 'appearance'
+        ? settings.appearance !== 'light' : !!settings[key];
+      return `<div class="setrow"><span>${label}</span>
+        <button class="switch ${on ? 'on' : ''}" data-set="${key}" aria-label="${label}"></button></div>`;
+    }
+    const opts = kind.map((v) =>
+      `<option value="${v}" ${String(settings[key]) === String(v) ? 'selected' : ''}>${v}</option>`).join('');
+    return `<div class="setrow"><span>${label}</span>
+      <select data-set="${key}">${opts}</select></div>`;
+  }).join('') + openShortcutRowHtml();
+  wireOpenShortcutRow();
+  document.querySelectorAll('[data-set]').forEach((el) => {
+    // Select par sirf onchange: click par save karne se dropdown
+    // khulte hi DOM dobara ban jata tha aur choice kabhi save nahi hoti thi.
+    const handler = () => {
+      const key = el.dataset.set;
+      const row = ROWS.find((r) => r[0] === key);
+      let val;
+      if (key === 'appearance')
+        val = settings.appearance === 'light' ? 'dark' : 'light';
+      else if (row[2] === 'bool' || row[2] === 'toggle')
+        val = !settings[key];
+      else val = isNaN(Number(el.value)) ? el.value : Number(el.value);
+      saveSettings({ [key]: val });
+    };
+    if (el.tagName === 'SELECT') el.onchange = handler;
+    else el.onclick = handler;
+  });
+}
+loadSettings();
+
+// ===== Home / Browser / Settings wiring (Music comes in an update) =====
+const post = (u, body) => fetch(u, { method:'POST',
+  headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{}) })
+  .then(async r => { const d = await r.json().catch(()=>({}));
+    if (!r.ok) throw new Error(d.error || 'Something went wrong'); return d; });
+// v4.31 (rn photo): status text bottom par Task Manager
+// ke text ke upar overlap + window bottom se clip ho raha
+// tha. Ab ye ek solid toast hai — wrap hota hai, poora
+// window ke andar rehta hai, aur 7 second baad khud hide
+// ho jata hai taaki neeche ka content hamesha ke liye
+// dhaka na rahe. Progress updates timer reset karte hain.
+let statusTimer = null;
+const status = (m) => {
+  const el = $('#homeStatus');
+  if (!el) return;
+  el.textContent = m || '';
+  el.classList.toggle('hidden', !m);
+  clearTimeout(statusTimer); statusTimer = null;
+  if (m) statusTimer = setTimeout(() => {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }, 7000);
+};
+const cmd = (action, data) => post('/api/local/command', {action, data})
+  .then(()=>status('Sent to phone')).catch(e=>status(e.message));
+const TOGGLES = {}; // DND option removed (rn) — no feature turns DND on
+const mediaPermBtn = document.querySelector('#mediaPermBtn');
+if (mediaPermBtn) mediaPermBtn.onclick = () => {
+  status('Opening Notification Access settings on your phone…');
+  cmd('open_notif_access');
+};
+const notifPermBtn = document.querySelector('#notifPermBtn');
+if (notifPermBtn) notifPermBtn.onclick = () => {
+  status('Opening Notification Access settings on your phone…');
+  cmd('open_notif_access');
+};
+// v3.98 (rn): Ring/Mute feature removed.
+const toggleState = {};
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => {
+  const c = b.dataset.cmd;
+  if (TOGGLES[c]) {
+    // Phone ki asal halat se ulta bhejo — pehle hamesha on jaata tha,
+    // isliye off kabhi hota hi nahi tha.
+    const cur = toggleState[TOGGLES[c]] ?? state?.phone?.[TOGGLES[c]] ?? false;
+    toggleState[TOGGLES[c]] = !cur;
+    b.style.opacity = !cur ? '1' : '.45';
+    status(`${b.title}: turning ${!cur ? 'on' : 'off'} on phone…`);
+    cmd(c, { on: !cur });
+    return;
+  }
+  if (c === 'media_play') b.textContent = b.textContent === '▶' ? '⏸' : '▶';
+  cmd(c === 'media_play' && b.textContent === '▶' ? 'media_pause' : c);
+});
+// Connected-only action row (Ring Phone / Stop Ringing / Disconnect).
+const phoneAction = async (action, title, sub) => {
+  try {
+    await post('/api/local/command', { action, data: {} });
+    status(title + (sub ? ' — ' + sub : ''));
+    showLiveEvent(title, sub, action !== 'disconnect');
+    if (action === 'disconnect') {
+      disconnectNoticeUntil = Date.now() + 60000;
+      pollState();   // connect interface comes back
+    }
+  } catch (e) {
+    status(e.message);
+    showLiveEvent('That did not work', e.message, false);
+  }
+};
+// v4.33 (rn): lower Connect section gaya. Selected device
+// ke naam ke bagal ek hi toggle hai: disconnected par
+// green Connect, connected par Disconnect. Connect hamesha
+// usi selected device ko jaata hai jo click ke pal select
+// hai — alag dashConnectDevice variable hi woh jad tha
+// jisse Windows tab par phone wala purana message/request
+// dikh sakta tha.
+window.__mydeskConnectDevice = async (device, btn) => {
+  const target = device === 'pc' ? 'pc' : 'phone';
+  if (btn) btn.disabled = true;
+  status(target === 'pc'
+    ? 'Searching for your Windows PC on this Wi-Fi…'
+    : 'Searching for your phone on this Wi-Fi…');
+  try {
+    const d = await post('/api/local/connect-device',
+      { device: target });
+    const text = d.message || 'Connect request sent';
+    status(text);
+    showLiveEvent('Connect request sent',
+      target === 'pc'
+        ? 'Tap Allow on your Windows PC to connect'
+        : 'Tap Allow on your phone to connect');
+    pollState();
+  } catch (e) {
+    status(e.message);
+    showLiveEvent('Could not connect', e.message, false);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+// Allow/Deny prompt: phone/PC wants to connect to this Mac.
+let dashAllowShownFor = '';
+function paintDashAllowPrompt(st) {
+  const overlay = document.querySelector('#dashAllowOverlay');
+  if (!overlay) return;
+  const req = st && st.connectRequest;
+  if (!req || !req.deviceId) {
+    overlay.classList.add('hidden');
+    dashAllowShownFor = '';
+    return;
+  }
+  const key = req.deviceId + '|' + req.at;
+  if (key !== dashAllowShownFor) {
+    dashAllowShownFor = key;
+    const kind = /^(pc|windows|win32)$/i
+      .test(String(req.platform || ''))
+      ? 'Windows PC' : 'phone';
+    document.querySelector('#dashAllowText').textContent =
+      `${req.name || 'A device'} (${kind}) wants to connect ` +
+      'to this Mac. Allow it to connect automatically on ' +
+      'this Wi-Fi?';
+    overlay.dataset.deviceId = req.deviceId;
+  }
+  overlay.classList.remove('hidden');
+}
+async function respondDashAllow(allow) {
+  const overlay = document.querySelector('#dashAllowOverlay');
+  const deviceId = overlay && overlay.dataset.deviceId;
+  if (!deviceId) return;
+  overlay.classList.add('hidden');
+  dashAllowShownFor = '';
+  try {
+    const r = await post('/api/local/connect-request/respond',
+      { deviceId, allow });
+    showLiveEvent(allow ? 'Device allowed' : 'Connection denied',
+      allow ? 'It will connect automatically on this Wi-Fi'
+        : 'Tap Connect on the other device to ask again',
+      allow);
+    status(r.message || (allow ? 'Allowed' : 'Denied'));
+  } catch (e) {
+    showLiveEvent('That did not work', e.message, false);
+  }
+  pollState();
+}
+document.querySelector('#dashAllowBtn')
+  ?.addEventListener('click', () => respondDashAllow(true));
+document.querySelector('#dashAllowDenyBtn')
+  ?.addEventListener('click', () => respondDashAllow(false));
+// v3.98 (rn): Ring Phone bell feature removed.
+window.__mydeskDisconnect = () => phoneAction('disconnect',
+  'Phone disconnected',
+  'Tap Connect and Allow on your phone to reconnect');
+document.querySelectorAll('[data-call]').forEach(b => b.onclick = () => {
+  const action = b.dataset.call;
+  // v4.02 (rn repeat): command kabhi Mac mic permission ke
+  // peeche nahi atkega. Pehle wahi await hota tha, isliye
+  // Speaker/Answer phone tak pahuncha hi nahi aur controllers
+  // kaam nahi kar rahe the. Audio gesture mein shuru karo,
+  // command usi pal alag se bhejo.
+  // Speaker = phone ka loudspeaker. Mac voice alag Mac/Phone
+  // toggle se hai — dono ek button mein ghule hue the.
+  if (action === 'answer') startMacCallAudio(action, true);
+  if (action === 'mute') callAudio.muted = true;
+  if (action === 'unmute') callAudio.muted = false;
+  if (action === 'speaker_on' || action === 'speaker_off') {
+    b.dataset.call = action === 'speaker_on'
+      ? 'speaker_off' : 'speaker_on';
+    b.classList.toggle('is-on', action === 'speaker_on');
+    b.classList.toggle('is-off', action !== 'speaker_on');
+  }
+  post('/api/local/call-command', {action}).then(() => {
+    status(action === 'speaker_on'
+      ? 'Phone speaker on'
+      : action === 'speaker_off'
+        ? 'Phone speaker off — voice on the phone'
+        : action === 'answer'
+          ? 'Answering — call voice on this Mac'
+          : 'Call command sent to phone');
+    if (action === 'end' || action === 'reject' ||
+        action === 'speaker_off')
+      stopMacCallAudio(false);
+  }).catch((e) => status(e.message))
+    .finally(() => pollState());
+});
+// Voice toggle (rn v3.77): ek hi button. Phone par ho to
+// pehli baar dabane se voice Mac mein, dobara dabane se
+// voice wapas phone mein. Button par woh naam dikhta hai
+// jahan dabane se voice jayegi.
+let voiceRouteOverride = null;
+const voiceRouteBtn = document.querySelector('#voiceRouteBtn');
+if (voiceRouteBtn) voiceRouteBtn.onclick = async () => {
+  const toMac = voiceRouteBtn.dataset.nextRoute !== 'phone';
+  // Turant flip, taaki pollState se pehle dobara dabane par
+  // doosri baar phone wala action hi jaye.
+  voiceRouteOverride = { route: toMac ? 'mac' : 'phone',
+    at: Date.now() };
+  paintVoiceRoute(toMac);
+  // v4.02: Mac route alag action hai; Speaker button phone
+  // loudspeaker hi rahega. Command mic permission se pehle.
+  if (toMac) startMacCallAudio('voice-mac', true);
+  try {
+    await post('/api/local/call-command',
+      { action: toMac ? 'audio_mac_on' : 'audio_mac_off' });
+    status(toMac
+      ? 'Call voice on this Mac — Mac microphone and speaker'
+      : 'Call voice on the phone');
+  } catch (e) { status(e.message); }
+  if (!toMac) stopMacCallAudio(false);
+  pollState();
+};
+function paintVoiceRoute(onMac) {
+  const b = document.querySelector('#voiceRouteBtn');
+  if (!b) return;
+  b.dataset.nextRoute = onMac ? 'phone' : 'mac';
+  b.textContent = onMac ? 'Phone' : 'Mac';
+  b.classList.toggle('on', onMac);
+  b.title = onMac
+    ? 'Call voice on this Mac — tap for phone'
+    : 'Call voice on phone — tap for Mac';
+  b.setAttribute('aria-label', b.title);
+  b.setAttribute('aria-pressed', onMac ? 'true' : 'false');
+}
+const callPermBtn = document.querySelector('#callPermBtn');
+if (callPermBtn) callPermBtn.onclick = () => {
+  status('Opening call permissions on your phone…');
+  cmd('open_call_permissions');
+};
+// Mac se dial (rn v3.81: Calls/Contacts section nahi).
+
+// Call symbol haalat (rn): Speaker on = bhara rang, off =
+// kata nishaan; Mute on = bhara rang + kata, off = saaf mic.
+function paintCallSymbols(call) {
+  for (const id of ['#liveSpeakerBtn']) {
+    const b = $(id); if (!b) continue;
+    b.dataset.call = call.speaker ? 'speaker_off' : 'speaker_on';
+    b.classList.toggle('is-on', !!call.speaker);
+    b.classList.toggle('is-off', !call.speaker);
+    b.title = call.speaker
+      ? 'Phone speaker on — tap to turn phone speaker off'
+      : 'Phone speaker off — tap for phone speaker';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', call.speaker ? 'true' : 'false');
+  }
+  const onMacRoute = call.audioRoute === 'mac';
+  const muteShown = onMacRoute ? !!call.macMuted : !!call.muted;
+  for (const id of ['#liveMuteBtn']) {
+    const b = $(id); if (!b) continue;
+    b.dataset.call = muteShown ? 'unmute' : 'mute';
+    b.classList.toggle('is-on', muteShown);
+    b.classList.toggle('is-off', !muteShown);
+    b.title = muteShown
+      ? 'Microphone muted — tap to unmute'
+      : 'Microphone on — tap to mute';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', muteShown ? 'true' : 'false');
+  }
+  let onMac = onMacRoute;
+  if (voiceRouteOverride) {
+    if ((voiceRouteOverride.route === 'mac') === onMac ||
+        Date.now() - voiceRouteOverride.at > 8000)
+      voiceRouteOverride = null;
+    else onMac = voiceRouteOverride.route === 'mac';
+  }
+  paintVoiceRoute(onMac);
+}
+
+
+
+// Mac microphone + Mac speaker call audio (rn v3.73).
+// 16 kHz PCM16, echo cancellation on, phone tak encrypted route.
+const callAudio = { active: false, starting: false, ctx: null,
+  stream: null, source: null, processor: null, gain: null,
+  samples: [], sendQueue: [], sending: false, phoneSeq: 0,
+  nextPlayAt: 0, muted: false, error: '', errorAt: 0,
+  session: 0, chunksReceived: 0, lastChunkAt: 0,
+  lastLevel: 0, compressor: null };
+async function sendMacMicChunks() {
+  if (callAudio.sending) return;
+  callAudio.sending = true;
+  try {
+    while (callAudio.active && callAudio.sendQueue.length) {
+      const pcm = callAudio.sendQueue.shift();
+      await fetch('/api/local/call-audio/mic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: pcm,
+      });
+    }
+  } catch (_) {
+    // Agla chunk phir koshish karega; call control nahi rukega.
+  } finally { callAudio.sending = false; }
+}
+function queueMacMic(floatSamples, inputRate) {
+  const ratio = inputRate / 16000;
+  const outLen = Math.floor(floatSamples.length / ratio);
+  for (let i = 0; i < outLen; i++) {
+    const at = Math.floor(i * ratio);
+    callAudio.samples.push(floatSamples[at] || 0);
+  }
+  while (callAudio.samples.length >= 960) {
+    const frame = callAudio.samples.splice(0, 960);
+    const pcm = new Int16Array(960);
+    if (!callAudio.muted) {
+      for (let i = 0; i < frame.length; i++) {
+        const v = Math.max(-1, Math.min(1, frame[i] * 1.7));
+        pcm[i] = v < 0 ? v * 32768 : v * 32767;
+      }
+    }
+    callAudio.sendQueue.push(pcm.buffer);
+    if (callAudio.sendQueue.length > 12)
+      callAudio.sendQueue.splice(0,
+        callAudio.sendQueue.length - 12);
+  }
+  sendMacMicChunks();
+}
+async function pollPhoneCallAudio() {
+  while (callAudio.active) {
+    try {
+      const d = await (await fetch(
+        '/api/local/call-audio/phone?since=' +
+        callAudio.phoneSeq)).json();
+      if (!callAudio.active) break;
+      if (d && d.active === false) break;
+      const chunks = Array.isArray(d.chunks) ? d.chunks : [];
+      if (callAudio.ctx && callAudio.ctx.state === 'suspended')
+        callAudio.ctx.resume().catch(() => {});
+      for (const chunk of chunks) {
+        callAudio.phoneSeq = Math.max(callAudio.phoneSeq,
+          Number(chunk.seq) || 0);
+        const raw = atob(String(chunk.pcm || ''));
+        if (!raw.length || !callAudio.ctx) continue;
+        const pcm = new Int16Array(raw.length / 2);
+        for (let i = 0; i < pcm.length; i++) {
+          let v = raw.charCodeAt(i * 2) |
+            (raw.charCodeAt(i * 2 + 1) << 8);
+          if (v > 32767) v -= 65536;
+          pcm[i] = v;
+        }
+        const ctx = callAudio.ctx;
+        let sum = 0, peak = 0;
+        for (let i = 0; i < pcm.length; i++) {
+          const v = pcm[i] / 32768; sum += v * v;
+          peak = Math.max(peak, Math.abs(v));
+        }
+        const rms = pcm.length ? Math.sqrt(sum / pcm.length) : 0;
+        callAudio.chunksReceived += 1;
+        callAudio.lastChunkAt = Date.now();
+        callAudio.lastLevel = rms;
+        // Halki awaaz ko sunai dene layak karo (rn repeat):
+        // adaptive gain, compressor clipping rokega.
+        const gain = Math.max(1.9, Math.min(9,
+          rms > 0.001 ? 0.16 / rms : 1.9));
+        const buffer = ctx.createBuffer(1, pcm.length, 16000);
+        const channel = buffer.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++)
+          channel[i] = Math.max(-1, Math.min(1,
+            pcm[i] / 32768 * gain));
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(callAudio.compressor || ctx.destination);
+        const now = ctx.currentTime;
+        if (!callAudio.nextPlayAt ||
+            callAudio.nextPlayAt < now + 0.03 ||
+            callAudio.nextPlayAt > now + 0.65)
+          callAudio.nextPlayAt = now + 0.12;
+        src.start(callAudio.nextPlayAt);
+        callAudio.nextPlayAt += buffer.duration;
+      }
+      if (!chunks.length)
+        await new Promise((r) => setTimeout(r, 80));
+    } catch (_) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+async function startMacCallAudio(reason = 'call', force = false) {
+  if (callAudio.active || callAudio.starting) {
+    if (callAudio.ctx && callAudio.ctx.state === 'suspended')
+      callAudio.ctx.resume().catch(() => {});
+    return true;
+  }
+  if (!force && callAudio.errorAt &&
+      Date.now() - callAudio.errorAt < 30000) return false;
+  callAudio.starting = true;
+  try {
+    const started = await post('/api/local/call-audio/start',
+      { source: reason });
+    callAudio.session = started.session || 0;
+    // Speaker playback pehle (rn repeat jad): Mac mic permission
+    // fail ho jaye tab bhi saamne wale ki voice Mac speaker par
+    // aani chahiye; pehle getUserMedia fail = playback bhi band.
+    const AudioCtx = window.AudioContext ||
+      window.webkitAudioContext;
+    if (!AudioCtx) throw new Error(
+      'Mac speaker audio is not available in MyDesk.');
+    // v4.02: WKWebView mein 16 kHz context kabhi suspended/
+    // silent reh jata tha; default rate par 16 kHz buffer
+    // WebAudio khud resample karega, Mac speaker chalega.
+    callAudio.ctx = new AudioCtx();
+    // Resume par atakna nahi (rn repeat v3.79): bina gesture
+    // ke resume() kabhi pura hi nahi hota tha, starting
+    // hamesha true reh jata tha aur toggle bhi mar jata tha.
+    // Thoda intezaar karke aage badho; poll har chunk par
+    // phir resume try karega, click par bhi hoga.
+    await Promise.race([
+      callAudio.ctx.resume().catch(() => {}),
+      new Promise((r) => setTimeout(r, 800)),
+    ]);
+    try {
+      callAudio.compressor =
+        callAudio.ctx.createDynamicsCompressor();
+      callAudio.compressor.threshold.value = -24;
+      callAudio.compressor.ratio.value = 8;
+      callAudio.compressor.connect(callAudio.ctx.destination);
+    } catch (_) { callAudio.compressor = null; }
+    callAudio.active = true;
+    callAudio.error = ''; callAudio.errorAt = 0;
+    callAudio.phoneSeq = 0; callAudio.nextPlayAt = 0;
+    callAudio.chunksReceived = 0; callAudio.lastChunkAt = 0;
+    callAudio.lastLevel = 0;
+    pollPhoneCallAudio();
+    // Mac mic alag koshish: fail ho to sirf mic error, speaker
+    // playback chalta rahega.
+    try {
+      if (!navigator.mediaDevices?.getUserMedia)
+        throw new Error('Mac microphone is not available in MyDesk.');
+      callAudio.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true,
+          autoGainControl: true, channelCount: 1 },
+        video: false,
+      });
+      if (!callAudio.active) {
+        callAudio.stream?.getTracks().forEach((t) => t.stop());
+        return true;
+      }
+      if (callAudio.ctx.state === 'suspended')
+        await Promise.race([
+          callAudio.ctx.resume().catch(() => {}),
+          new Promise((r) => setTimeout(r, 800)),
+        ]);
+      callAudio.source =
+        callAudio.ctx.createMediaStreamSource(callAudio.stream);
+      callAudio.processor =
+        callAudio.ctx.createScriptProcessor(1024, 1, 1);
+      callAudio.gain = callAudio.ctx.createGain();
+      callAudio.gain.gain.value = 0;
+      callAudio.processor.onaudioprocess = (e) => {
+        if (!callAudio.active) return;
+        queueMacMic(e.inputBuffer.getChannelData(0),
+          e.inputBuffer.sampleRate);
+      };
+      callAudio.source.connect(callAudio.processor);
+      callAudio.processor.connect(callAudio.gain);
+      callAudio.gain.connect(callAudio.ctx.destination);
+      status('Call audio on this Mac — Mac microphone and speaker');
+    } catch (micError) {
+      callAudio.error = /denied|notallowed/i.test(
+        `${micError.name || ''} ${micError.message || ''}`)
+        ? 'Mac speaker is on. Allow Microphone for MyDesk in ' +
+          'Mac Settings so your voice also goes from this Mac.'
+        : 'Mac speaker is on. ' +
+          (micError.message || 'Mac microphone could not start.');
+      status(callAudio.error);
+    }
+    return true;
+  } catch (e) {
+    callAudio.error = e.message || 'Mac call audio could not start.';
+    callAudio.errorAt = Date.now();
+    status(callAudio.error);
+    await stopMacCallAudio(true);
+    return false;
+  } finally { callAudio.starting = false; }
+}
+async function stopMacCallAudio(tellServer = true) {
+  const wasActive = callAudio.active || callAudio.starting;
+  callAudio.active = false;
+  callAudio.samples = []; callAudio.sendQueue = [];
+  try { callAudio.processor?.disconnect(); } catch (_) {}
+  try { callAudio.source?.disconnect(); } catch (_) {}
+  try { callAudio.gain?.disconnect(); } catch (_) {}
+  try {
+    callAudio.stream?.getTracks().forEach((t) => t.stop());
+  } catch (_) {}
+  try { await callAudio.ctx?.close(); } catch (_) {}
+  callAudio.ctx = null; callAudio.stream = null;
+  callAudio.source = null; callAudio.processor = null;
+  callAudio.gain = null; callAudio.compressor = null;
+  callAudio.nextPlayAt = 0;
+  if (tellServer && wasActive) {
+    try { await post('/api/local/call-audio/stop', {}); }
+    catch (_) {}
+  }
+}
+// Kahin bhi click ho to suspended Mac speaker jag jaye
+// (rn repeat v3.79).
+document.addEventListener('pointerdown', () => {
+  if (callAudio.active && callAudio.ctx &&
+      callAudio.ctx.state === 'suspended')
+    callAudio.ctx.resume().catch(() => {});
+}, true);
+window.startMacCallAudio = startMacCallAudio;
+window.stopMacCallAudio = stopMacCallAudio;
+window.setMacCallMuted = (muted) => { callAudio.muted = !!muted; };
+function callAudioDiagText(audioState) {
+  const a = audioState || {};
+  if (!a.active && !callAudio.active)
+    return 'Call voice on phone — tap Mac for Mac speaker';
+  const age = a.lastPhoneAt
+    ? Math.max(0, Math.round((Date.now() - a.lastPhoneAt) / 1000))
+    : null;
+  const level = Math.round(Math.max(
+    Number(a.phoneLevel) || 0, callAudio.lastLevel || 0) * 100);
+  const chunks = Number(a.phoneChunksReceived) ||
+    callAudio.chunksReceived || 0;
+  if (callAudio.ctx && callAudio.ctx.state === 'suspended')
+    return 'Mac speaker is paused — tap anywhere in MyDesk ' +
+      'to start call voice on this Mac';
+  if (!chunks)
+    return 'Mac voice starting — waiting for phone audio…';
+  if (age !== null && age > 4)
+    return `Mac voice: no phone audio for ${age}s · ${a.route || ''}`;
+  if (level <= 0)
+    return `Mac voice: phone sending silence · ${a.route || ''} · ` +
+      'speak on the other side to test';
+  return `Mac voice on · phone audio ${level}% · ${a.route || ''}`;
+}
+function syncMacCallAudio(call, audioState) {
+  const ongoing = call && (call.state === 'ongoing' ||
+    call.state === 'offhook');
+  if (!ongoing) {
+    if (callAudio.active) stopMacCallAudio(false);
+    return;
+  }
+  callAudio.muted = !!call.macMuted;
+  // Sirf tab auto-start jab Mac route asal mein chuna gaya
+  // ho (dial/answer/toggle). Har chalti call par khud
+  // start hone se toggle ka pehla-Mac order bigadta tha
+  // aur bina gesture ke speaker atak jata tha (rn v3.79).
+  if (audioState && audioState.active &&
+      audioState.desired && !callAudio.active)
+    startMacCallAudio('ongoing-call', false);
+  if (audioState && audioState.desired === false &&
+      callAudio.active)
+    stopMacCallAudio(false);
+}
+
+// Android template class path asal text nahi hai (rn):
+// purani History mein pada ho to bhi kabhi na dikhe.
+function cleanNotifText(value) {
+  return String(value || '')
+    .replace(/\b(?:[a-z][\w]*\.)+[A-Za-z][\w]*\$[A-Za-z][\w]*\b/gi, '')
+    .split(/\r?\n/).map((line) => line.trim())
+    .filter(Boolean).join('\n').trim();
+}
+// Notification app theme rang (rn): phone se aaya asal rang,
+// na ho to jaane-pehchane app ka rang, warna MyDesk accent.
+function notifColor(n) {
+  const c = Number(n.color) >>> 0;
+  if (c && (c & 0xffffff) !== 0)
+    return '#' + (c & 0xffffff).toString(16).padStart(6, '0');
+  const app = String(n.app || '').toLowerCase();
+  const known = [
+    ['whatsapp', '#25d366'], ['telegram', '#229ed9'],
+    ['instagram', '#e1306c'], ['facebook', '#1877f2'],
+    ['messenger', '#0084ff'], ['youtube', '#ff0033'],
+    ['gmail', '#ea4335'], ['messages', '#1a73e8'],
+    ['phone', '#34a853'], ['chrome', '#f9ab00'],
+    ['spotify', '#1db954'], ['twitter', '#1d9bf0'],
+    ['x', '#e7e9ea'], ['snapchat', '#f7c948'],
+    ['signal', '#3a76f0'], ['paytm', '#00b9f1'],
+    ['phonepe', '#5f259f'], ['gpay', '#4285f4'],
+    ['google pay', '#4285f4']];
+  for (const [name, hex] of known)
+    if (app.includes(name)) return hex;
+  return 'var(--accent2,#7dd3fc)';
+}
+// Mac se reply (rn): box khule, draft poll par na ude,
+// Send asal notification action se phone se jaye.
+let openReplyKey = '';
+const replyDrafts = {};
+function wireNotifReply(list) {
+  list.querySelectorAll('[data-reply-key]').forEach((b) => {
+    b.onclick = () => {
+      const key = b.dataset.replyKey;
+      openReplyKey = openReplyKey === key ? '' : key;
+      list.dataset.sig = '';
+      pollState();
+      setTimeout(() => {
+        const input = list.querySelector(
+          '.notif-reply-input');
+        if (input) input.focus();
+      }, 350);
+    };
+  });
+  const input = list.querySelector('.notif-reply-input');
+  if (input) {
+    input.oninput = () => {
+      replyDrafts[openReplyKey] = input.value;
+    };
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        const send = list.querySelector(
+          '[data-reply-send]');
+        if (send) send.click();
+      }
+    };
+  }
+  list.querySelectorAll('[data-reply-send]').forEach((b) => {
+    b.onclick = () => {
+      const key = b.dataset.replySend;
+      const box = list.querySelector('.notif-reply-input');
+      const text = (box?.value || '').trim();
+      if (!text) { status('Write a reply first'); return; }
+      b.disabled = true; b.textContent = 'Sending…';
+      post('/api/local/notification-reply', { key, text })
+        .then((d) => {
+          if (d.ok) {
+            status('Reply sent from this Mac');
+            delete replyDrafts[key];
+            openReplyKey = '';
+            list.dataset.sig = '';
+          } else {
+            status(d.error ||
+              'Reply could not be sent');
+            b.disabled = false; b.textContent = 'Send';
+          }
+          pollState();
+        })
+        .catch((e) => {
+          status(e.message);
+          b.disabled = false; b.textContent = 'Send';
+        });
+    };
+  });
+}
+
+// Slide ya double-tap karke notification remove (rn):
+// dono tareeke — list se turant hate, phone par bhi
+// dismiss ho, sweep se wapas na aaye (server tombstone).
+function wireNotifSwipe(list) {
+  const dismiss = (el, dir = 1) => {
+    el.style.transition = 'transform .18s,opacity .18s';
+    el.style.transform = `translateX(${dir > 0 ? 420 : -420}px)`;
+    el.style.opacity = '0';
+    const body = { key: el.dataset.notifKey || '',
+      app: el.dataset.notifApp || '',
+      title: el.dataset.notifTitle || '',
+      text: el.dataset.notifText || '' };
+    setTimeout(() => el.remove(), 190);
+    post('/api/local/notification-dismiss', body)
+      .then(() => { status('Notification removed');
+        list.dataset.sig = ''; pollState(); })
+      .catch((err) => status(err.message));
+  };
+  list.querySelectorAll('.notif-item').forEach((el) => {
+    el.ondblclick = (e) => {
+      if (e.target.closest('button,input')) return;
+      dismiss(el);
+    };
+    el.onpointerdown = (e) => {
+      if (e.target.closest('button,input')) return;
+      const startX = e.clientX, startY = e.clientY;
+      let dx = 0, dragging = false;
+      el.setPointerCapture(e.pointerId);
+      el.onpointermove = (ev) => {
+        dx = ev.clientX - startX;
+        if (!dragging && Math.abs(dx) > 8 &&
+            Math.abs(dx) > Math.abs(ev.clientY - startY))
+          dragging = true;
+        if (dragging) {
+          el.style.transform = `translateX(${dx}px)`;
+          el.style.opacity =
+            String(Math.max(0.25, 1 - Math.abs(dx) / 220));
+        }
+      };
+      el.onpointerup = el.onpointercancel = () => {
+        el.onpointermove = null;
+        if (dragging && Math.abs(dx) > 90) {
+          dismiss(el, dx > 0 ? 1 : -1);
+        } else {
+          el.style.transition = 'transform .15s,opacity .15s';
+          el.style.transform = ''; el.style.opacity = '';
+          setTimeout(() => { el.style.transition = ''; }, 160);
+        }
+      };
+    };
+  });
+}
+
+
+async function dialNumber(number) {
+  const n = String(number || '').trim();
+  if (!n) { status('Enter a number first'); return; }
+  status(`Calling ${n}…`);
+  await startMacCallAudio('dial', true);
+  post('/api/local/call-dial', { number: n })
+    .then((d) => {
+      status(d.ok ? `Calling ${n} — Mac microphone and ` +
+        'Mac speaker will be used'
+        : (d.error || 'Call could not be dialled'));
+      pollState();
+    })
+    .catch((e) => status(e.message));
+}
+// Dial kiya poora number ek saath dikhe (rn): input poori
+// chaudaai par hai, lamba number ho to font khud chhota ho.
+function fitDialNumber() {
+  const input = $('#dialNumber');
+  if (!input) return;
+  const len = input.value.length;
+  input.style.fontSize = (len <= 13 ? 15 :
+    len <= 16 ? 13 : len <= 19 ? 12 : 11) + 'px';
+  input.title = input.value;
+}
+
+// Dial digits se matching contacts (rn v3.63): number dabate
+// hi jinke number mein woh digits aayein woh contact dikhein;
+// click par seedha call lag jaye (rn v3.67).
+function dialFieldValue() {
+  return String($('#dialNumber')?.value || '').trim();
+}
+// v4.08 (rn): dial pad me max 10 digit; 10 pure na hon
+// tab tak Call blur/off disabled, 10 pure par enable.
+const DIAL_MAX_DIGITS = 10;
+function dialDigitCount(v) {
+  return String(v || '').replace(/\D/g, '').length;
+}
+function capDialValue(v) {
+  let digits = 0, out = '';
+  for (const ch of String(v || '')) {
+    if (/\d/.test(ch)) {
+      if (digits >= DIAL_MAX_DIGITS) continue;
+      digits++;
+    }
+    out += ch;
+  }
+  return out;
+}
+function syncDialCallBtn() {
+  const btn = document.querySelector('#dialCallBtn');
+  if (!btn) return;
+  const ready = dialDigitCount(dialFieldValue()) ===
+    DIAL_MAX_DIGITS;
+  btn.disabled = !ready;
+  btn.classList.toggle('dial-call-off', !ready);
+  btn.setAttribute('aria-disabled', String(!ready));
+}
+document.querySelectorAll('[data-digit]').forEach((b) => {
+  b.onclick = () => {
+    const input = $('#dialNumber');
+    if (!input) return;
+    if (dialDigitCount(input.value) >= DIAL_MAX_DIGITS)
+      return;
+    input.value = capDialValue(input.value + b.dataset.digit);
+    refreshDialField();
+  };
+});
+const dialBackBtn = document.querySelector('#dialBackBtn');
+if (dialBackBtn) {
+  // Single click: one digit. Quick double press only: clear all.
+  // Slow repeated clicks keep deleting one digit at a time (rn).
+  let lastDialBackAt = 0;
+  dialBackBtn.onclick = () => {
+    const input = $('#dialNumber');
+    if (!input) return;
+    const now = Date.now();
+    if (now - lastDialBackAt < 350) {
+      input.value = '';
+      lastDialBackAt = 0;
+    } else {
+      input.value = input.value.slice(0, -1);
+      lastDialBackAt = now;
+    }
+    refreshDialField();
+  };
+}
+const dialCallBtn = document.querySelector('#dialCallBtn');
+if (dialCallBtn) dialCallBtn.onclick = () => {
+  if (dialDigitCount(dialFieldValue()) !== DIAL_MAX_DIGITS)
+    return;
+  dialNumber($('#dialNumber')?.value);
+};
+syncDialCallBtn();
+// Dialpad open par 4 recent contacts (rn): sirf naam,
+// number bilkul nahi dikhega. Naam click = seedha call.
+// Naam phone ke recent call history (CallLog CACHED_NAME)
+// se aate hain — Contacts permission bilkul nahi (rn).
+// v3.85 jad: pehle ek hi baar manga jata tha aur woh bhi
+// app load par disconnected haalat mein; server ok:false
+// deta tha (error nahi), isliye latch kabhi reset nahi
+// hota tha aur connect ke baad recents kabhi aate hi nahi
+// the. Ab: sirf connected par mango, khaali/error par
+// throttled retry, dialpad khulne par refresh.
+let recentContactsAskedAt = 0;
+let recentContactsInFlight = false;
+let recentContactsSig = '';
+function paintRecentContacts() {
+  const box = document.querySelector('#recentContacts');
+  if (!box) return;
+  const rows = (state?.recents?.recents || []);
+  const seen = new Set(); const top = [];
+  for (const r of rows) {
+    const name = String(r?.name || '').trim();
+    const number = String(r?.number || '').trim();
+    if (!name || !number) continue;
+    // Naam ki jagah sirf number ho to woh naam nahi hai.
+    const nameDigits = name.replace(/\D/g, '');
+    const numberDigits = number.replace(/\D/g, '');
+    if (name === number ||
+        (nameDigits && nameDigits === numberDigits) ||
+        nameDigits.length >= name.replace(/[\s+()-]/g, '').length)
+      continue;
+    const key = numberDigits.slice(-10);
+    if (seen.has(key)) continue;
+    seen.add(key); top.push({ name, number });
+    if (top.length >= 4) break;
+  }
+  const typedValue = dialFieldValue();
+  const typed = !!typedValue;
+  const needsPerm = !!state?.recents?.needsCallLogPermission;
+  // v4.33: digits type karte hi matching recent contacts
+  // neeche dikhein, matched digits blue. Bina type kiye
+  // sirf naam (purana rule waisa hi).
+  const typedDigits = typedValue.replace(/\D/g, '');
+  const matches = typed && typedDigits
+    ? top.filter((r) =>
+        r.number.replace(/\D/g, '').includes(typedDigits))
+    : [];
+  const show = dialModeNow() === 'dial' &&
+    (typed ? matches.length > 0
+      : (top.length > 0 || needsPerm));
+  // Har 300 ms poll par innerHTML dobara banane se click
+  // beech mein kho jata tha; sirf badlaav par repaint.
+  const shown = typed ? matches : top;
+  const sig = show
+    ? shown.map((r) => r.name + '|' + r.number).join('~') +
+      '|' + typedDigits +
+      (needsPerm && !top.length ? '|perm' : '')
+    : '';
+  if (sig === recentContactsSig) return;
+  recentContactsSig = sig;
+  box.classList.toggle('hidden', !show);
+  if (!show) { box.innerHTML = ''; return; }
+  if (!top.length) {
+    box.innerHTML = '<div class="recent-contact-hint">' +
+      'Allow Call Control on your phone to see recent ' +
+      'names here.</div>';
+    return;
+  }
+  const highlight = (number) => {
+    if (!typedDigits) return '';
+    const digits = number.replace(/\D/g, '');
+    const at = digits.indexOf(typedDigits);
+    if (at < 0) return escHtml(number);
+    return escHtml(digits.slice(0, at)) +
+      '<mark class="dial-match">' +
+      escHtml(digits.slice(at, at + typedDigits.length)) +
+      '</mark>' + escHtml(digits.slice(at + typedDigits.length));
+  };
+  box.innerHTML = shown.map((r, i) =>
+    `<button type="button" class="recent-contact" ` +
+    `data-recent="${i}">${escHtml(r.name)}` +
+    (typed ? `<small class="recent-number">` +
+      `${highlight(r.number)}</small>` : '') +
+    `</button>`).join('');
+  box.querySelectorAll('[data-recent]').forEach((b) => {
+    b.onclick = () => dialNumber(shown[+b.dataset.recent].number);
+  });
+}
+function askRecentContacts(force = false) {
+  if (recentContactsInFlight) return;
+  // Disconnected par mangna bekaar hai aur purana latch
+  // yahi phansta tha — connected hote hi poll mangega.
+  if (!state?.connected) return;
+  const now = Date.now();
+  const have = (state?.recents?.recents || []).length > 0;
+  const wait = force ? 5000 : (have ? 60000 : 8000);
+  if (now - recentContactsAskedAt < wait) return;
+  recentContactsAskedAt = now;
+  recentContactsInFlight = true;
+  post('/api/local/recents', {})
+    .then(() => pollState())
+    .catch(() => {})
+    .finally(() => { recentContactsInFlight = false; });
+}
+function setDialMode(mode) {
+  // Dial pad ab dashboard ke Call sheet mein hai (rn:
+  // purana phone visual gaya). 'home' = sheet band.
+  const card = document.querySelector('#callCard');
+  if (!card) return;
+  const home = mode === 'home';
+  card.classList.remove('show-recents', 'show-contacts');
+  card.classList.toggle('show-home', home);
+  const overlay = document.querySelector('#dashCallOverlay');
+  if (overlay) overlay.classList.toggle('hidden', home);
+  if (!home) askRecentContacts(true);
+  paintRecentContacts();
+  syncDialResults();
+}
+function setDialRecents(on) {
+  if (!on && dialModeNow() !== 'home') setDialMode('dial');
+}
+function dialModeNow() {
+  const card = document.querySelector('#callCard');
+  if (card?.classList.contains('show-home'))
+    return 'home';
+  return 'dial';
+}
+// App khulne par dashboard; dial pad Call control se khulega.
+setDialMode('home');
+// Results (rn v3.66): contact results phone ke top se dial
+// pad tak ki jagah lein aur usi area mein scroll hon.
+function syncDialResults() {
+  const card = document.querySelector('#callCard');
+  const panel = document.querySelector('#typedPanel');
+  const display = document.querySelector('#typedNumberDisplay');
+  if (!card) return;
+  const value = dialFieldValue();
+  const typed = !!value && dialModeNow() === 'dial';
+  card.classList.toggle('has-typed-number', typed);
+  card.classList.toggle('has-dial-results', typed);
+  if (panel) panel.classList.toggle('hidden', !typed);
+  if (display) {
+    display.textContent = value;
+    display.style.fontSize = (value.length <= 6 ? 44 :
+      value.length <= 10 ? 36 : value.length <= 13 ? 30 : 24) + 'px';
+  }
+}
+const dialInput = document.querySelector('#dialNumber');
+// Ek hi dial/search field (rn v3.64): naam likho to contact
+// search (dial pad hide, contacts ko jagah), ank likho/dabao
+// to matching contacts pad ke upar. Alag search section nahi.
+function paintDialPadForSearch() {
+  // v3.81: sirf numpad hai, search par bhi hide nahi hoga.
+  document.querySelector('#dialPad')
+    ?.classList.remove('hidden');
+}
+function refreshDialField() {
+  const input = $('#dialNumber');
+  if (input) input.value = capDialValue(input.value);
+  syncDialCallBtn();
+  if (dialFieldValue() && dialModeNow() === 'home')
+    setDialMode('dial');
+  fitDialNumber();
+  paintDialPadForSearch();
+  syncDialResults();
+  paintRecentContacts();
+}
+if (dialInput) {
+  dialInput.addEventListener('input', refreshDialField);
+  dialInput.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    if (dialDigitCount(dialInput.value) !== DIAL_MAX_DIGITS)
+      return;
+    dialNumber(dialInput.value);
+  });
+  fitDialNumber();
+}
+const typedDisplay = document.querySelector('#typedNumberDisplay');
+if (typedDisplay) typedDisplay.onclick = () => dialInput?.focus();
+document.addEventListener('keydown', (e) => {
+  if (dialModeNow() !== 'dial' || e.metaKey || e.ctrlKey || e.altKey)
+    return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' ||
+      t.isContentEditable)) return;
+  if (/^[0-9*#]$/.test(e.key) && dialInput) {
+    if (dialDigitCount(dialInput.value) >= DIAL_MAX_DIGITS)
+      return;
+    dialInput.value = capDialValue(dialInput.value + e.key);
+    refreshDialField();
+  } else if (e.key === 'Backspace' && dialInput && dialInput.value) {
+    dialInput.value = dialInput.value.slice(0, -1);
+    refreshDialField();
+  }
+});
+// Load contacts option gaya (rn): contacts apne aap load hon.
+let contactsAutoTried = false;
+function autoLoadContacts() {
+  // Contacts option + permission band (rn v3.78): phone se
+  // contacts load hi nahi honge.
+  return;
+  if (contactsAutoTried) return;
+  contactsAutoTried = true;
+  post('/api/local/contacts', {})
+    .then(() => {})
+    .catch(() => { contactsAutoTried = false; });
+}
+const contactsAllowBtn =
+  document.querySelector('#contactsAllowBtn');
+if (contactsAllowBtn) contactsAllowBtn.onclick = () => {
+  status('Opening Contacts permission on your phone…');
+  cmd('open_call_permissions');
+  setTimeout(() => {
+    contactsAutoTried = false; autoLoadContacts();
+  }, 8000);
+};
+const smAllowBtn = document.querySelector('#secondMonitorAllowBtn');
+if (smAllowBtn) smAllowBtn.onclick = () => {
+  status('Opening second monitor permissions on your phone…');
+  cmd('open_second_monitor_permissions');
+};
+
+// event notice: recent event for 3 seconds, then back to the
+// waiting / connected message.
+let liveEventAt = 0, liveTimer = null;
+let activeTransferXhr = null, transferCancelled = false;
+// v4.27 (rn): Live section deleted.
+// Event feedback ab chhote toast mein, aur chalti transfer
+// ka progress + Cancel transfer bar mein dikhta hai.
+function paintLive(title, sub, ok, filePath) {
+  const bar = document.querySelector('#transferBar');
+  const isTransfer =
+    /^(Sending|Receiving|Copying)/.test(String(title || ''));
+  if (bar) {
+    bar.classList.toggle('hidden', !isTransfer);
+    if (isTransfer) {
+      const t = document.querySelector('#transferText');
+      if (t) t.textContent =
+        title + (sub ? ' — ' + sub : '');
+    }
+  }
+  if (isTransfer) return;
+  const toast = document.querySelector('#dashToast');
+  if (toast) {
+    const msg = (ok ? '' : '! ') + title + (sub ? ' — ' + sub : '');
+    // Change 21 (rn): phone se aayi file ka popup clickable —
+    // click / "Show in Finder" par Finder mein file reveal.
+    if (filePath) {
+      toast.textContent = '';
+      const span = document.createElement('span');
+      span.textContent = msg + ' ';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-reveal-btn';
+      btn.textContent = 'Show in Finder';
+      const reveal = (e) => {
+        if (e) e.stopPropagation();
+        post('/api/local/reveal-file', { path: filePath })
+          .catch((err) => status(err.message));
+      };
+      btn.onclick = reveal;
+      toast.append(span, btn);
+      toast.onclick = reveal;
+      toast.style.cursor = 'pointer';
+      toast.title = 'Click to show this file in Finder';
+    } else {
+      toast.textContent = msg;
+      toast.onclick = null;
+      toast.style.cursor = '';
+      toast.title = '';
+    }
+    toast.classList.remove('hidden');
+  }
+}
+let disconnectNoticeUntil = 0;
+function defaultLive() {
+  // Event toast 3 second baad hide (v4.27: section deleted).
+  document.querySelector('#dashToast')
+    ?.classList.add('hidden');
+  liveTimer = null;
+}
+function showLiveEvent(text, sub, ok = true, hold = false) {
+  liveEventAt = Date.now();
+  paintLive(text, sub || '', ok);
+  clearTimeout(liveTimer); liveTimer = null;
+  // File transfer progress (rn): 100% tak dikhta rahe,
+  // 3 second mein gayab na ho. Baaki event 3 second.
+  if (!hold) liveTimer = setTimeout(defaultLive, 3000);
+}
+function updateLiveStatus(st) {
+  // Call chal rahi hai to event notice call hi dikhayega,
+  // 3-second wala hide nahi chalega (rn).
+  if (st.call && st.call.state && st.call.state !== 'idle') return;
+  const liveBtns = document.querySelector('#liveCallBtns');
+  if (liveBtns) liveBtns.classList.add('hidden');
+  const ev = st.liveStatus;
+  const liveMs = Number(ev && ev.durationMs) || 3000;
+  if (ev && ev.at && ev.at !== liveEventAt &&
+      (ev.hold || Date.now() - ev.at < liveMs)) {
+    liveEventAt = ev.at;
+    paintLive(ev.text, ev.sub || '', ev.ok !== false, ev.filePath || '');
+    clearTimeout(liveTimer); liveTimer = null;
+    if (!ev.hold) liveTimer = setTimeout(defaultLive,
+      Math.max(0, liveMs - (Date.now() - ev.at)));
+  } else if (!ev || (!ev.hold &&
+      Date.now() - (ev.at || 0) >= 3000)) {
+    if (!liveTimer) document.querySelector('#dashToast')
+      ?.classList.add('hidden');
+  }
+}
+// v4.33 (rn): Connect/Disconnect ek hi toggle selected
+// device ke naam ke bagal (dashboard IIFE paint karta hai).
+let pollInFlight = false;
+let wasPhoneConnected = false;
+async function pollState() {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try { state = await (await fetch('/api/local/state', {cache:'no-store'})).json(); }
+  catch { pollInFlight = false; status('MyDesk Plus is restarting or reconnecting…'); return; }
+  pollInFlight = false;
+  const p = state.phone, c = state.computer;
+  const connected = !!state.connected;
+  // v3.96 (rn): connect hote hi phone visual default home
+  // screen par aaye — dialpad/media/storage/notification
+  // panel khula na rahe, wallpaper + home row dikhe.
+  if (connected && !wasPhoneConnected) {
+    closePhonePanels();
+    document.querySelector('#storageModal')?.classList.add('hidden');
+    setDialMode('home');
+  }
+  wasPhoneConnected = connected;
+  document.body.classList.toggle('phone-connected', connected);
+  // Connect panel device click par khulta hai (rn v4.25).
+  paintDashAllowPrompt(state);
+  if (!connected) {
+    document.querySelector('#dashCallOverlay')
+      ?.classList.add('hidden');
+  }
+  const detected = !connected && state.detectedDevice &&
+    Date.now() - state.detectedDevice.at < 9000
+    ? state.detectedDevice : null;
+  // Connected wali jagah symbol + dot (rn): 📱 phone,
+  // 📶 Wi-Fi, ᛒ Bluetooth — green dot connected, red dot
+  // not connected. Full text nahi; pollState 300 ms par hai
+  // isliye dot turant badalta hai, purana atka nahi rehta.
+  // v4.07 (rn): internet speed + Wi-Fi symbol removed; battery stays.
+  // v3.96 (rn): Android phone heading/paragraph removed.
+  // Camera notch ke neeche green dot + device (Oppo) +
+  // ms + cellular ek chhoti line mein (rn photo).
+  const devName = (connected && p?.name) || detected?.name || '';
+  const devMeta = connected
+    ? [p?.latencyMs > 0 ? Math.round(p.latencyMs) + ' ms' : '',
+       p?.network || ''].filter(Boolean).join(' · ')
+    : detected ? 'Detected' : '';
+  // v4.02 (rn photo): phone ke peeche notch ke neeche hari
+  // blurred patti (green dot + device line) remove.
+  // Connect button connect card mein hamesha (detected ho ya
+  // search Connect dabane par hoga).
+  // Saare status live (rn): phone storage live when connected,
+  // dash (not fake zero / not stale) when not. Internet speed is
+  // this Mac's own live speed, always live.
+  for (const [c2, k] of Object.entries(TOGGLES)) {
+    if (p && p[k] !== undefined) toggleState[k] = !!p[k];
+    const btn = document.querySelector(`[data-cmd="${c2}"]`);
+    if (btn) btn.style.opacity = toggleState[k] ? '1' : '.45';
+  }
+  // Phone volume/ringer error: show the phone's reason in event notice
+  // once per distinct error, so it is clear why nothing changed.
+  if (p?.toggle_error && p.toggle_error !== window._toggleErrorShown) {
+    window._toggleErrorShown = p.toggle_error;
+    status('Phone says: ' + p.toggle_error);
+    showLiveEvent('Phone could not change that', p.toggle_error, false);
+  } else if (!p?.toggle_error) {
+    window._toggleErrorShown = '';
+  }
+  const rawMedia = state.media || {};
+  // Song ka naam sirf tab, jab asal mein play ho raha ho (rn):
+  // paused/stopped session ka purana naam nahi dikhega.
+  const m = rawMedia.playing ? rawMedia
+    : { ...rawMedia, title: '', artist: '', app: '', art: '',
+        thumbnail: '', albumArt: '', artwork: '',
+        position: -1, duration: -1 };
+  // Media control hamesha dikhe (rn): sirf-playing-par
+  // wala rule ulta, jahan remove hua tha wahi wapas.
+  document.body.classList.toggle('media-playing',
+    !!rawMedia.playing);
+  const playBtn = document.querySelector('[data-cmd="media_play"]');
+  if (playBtn) playBtn.textContent = m.playing ? '⏸' : '▶';
+  if (m.error && m.title) status('Phone says: ' + m.error);
+  $('#mediaTitle').textContent = m.title || 'Nothing is playing';
+  $('#mediaArtist').textContent = m.title
+    ? (m.artist || m.app || '') : 'Play a song on your phone';
+  $('#mediaInfo').textContent = m.title
+    ? `${m.title}${m.artist ? ' — ' + m.artist : ''}` : 'Nothing is playing';
+  // Thumbnail cache (rn: thumbnail dikhta nahi tha) — art
+  // kisi report mein na aaye to usi gaane ka purana thumbnail
+  // bana rahe; gaana badle aur art na ho to fallback.
+  const artKey = m.title ? `${m.title}|${m.artist || ''}` : '';
+  let art = m.art || m.thumbnail || m.albumArt || m.artwork || '';
+  if (art && artKey) window._artCache = { key: artKey, art };
+  else if (!art && artKey && window._artCache &&
+      window._artCache.key === artKey) art = window._artCache.art;
+  if (art) {
+    const thumb = $('#mediaThumb');
+    const src = art.startsWith('data:') ? art
+      : 'data:image/jpeg;base64,' + art;
+    if (thumb.dataset.src !== src) { thumb.src = src; thumb.dataset.src = src; }
+    thumb.classList.remove('hidden');
+    $('#mediaThumbFallback').classList.add('hidden');
+  } else {
+    $('#mediaThumb').classList.add('hidden');
+    $('#mediaThumbFallback').classList.remove('hidden');
+  }
+  // Notification Access na ho to phone media session dekh hi nahi
+  // sakta: gaana naam/seek nahi aayega. Saaf English message +
+  // ek-tap route phone par permission kholne ke liye.
+  // Notification Access ki asal haalat phone device report se
+  // (media report purana ho to bhi sahi dikhe).
+  const notifAccess = p && typeof p.notifAccess === 'boolean'
+    ? p.notifAccess : rawMedia.notifAccess;
+  const notifListener = p && typeof p.notifListener === 'boolean'
+    ? p.notifListener : null;
+  const mediaPerm = $('#mediaPerm');
+  if (mediaPerm) mediaPerm.classList.toggle('hidden',
+    !(state.connected && notifAccess === false));
+  const notifPerm = $('#notifPerm');
+  if (notifPerm) {
+    // Allow banner sirf asal permission band ho tab (rn
+    // screenshot: permission already allowed thi, phir bhi
+    // "Allow on phone" dikh raha tha kyunki list khaali thi).
+    // List khaali hona permission band hona nahi hai.
+    const showPerm = state.connected &&
+      (notifAccess === false || notifListener === false);
+    notifPerm.classList.toggle('hidden', !showPerm);
+    const t = $('#notifPermText');
+    const notifSeenAt = p ? Number(p.notifLastSeenAt) || 0 : 0;
+    const notifPostedAt = p ? Number(p.notifLastPostedAt) || 0 : 0;
+    const notifPending = p ? Number(p.notifPending) || 0 : 0;
+    const notifError = p && p.notifLastError
+      ? String(p.notifLastError) : '';
+    if (t) t.textContent = notifAccess === false
+      ? 'Allow Notification Access on your phone so ' +
+        'notifications reach this Mac.'
+      : 'Notification Access is allowed on the phone. ' +
+        'The listener is reconnecting — notifications ' +
+        'will sync automatically.';
+    const b = $('#notifPermBtn');
+    // Permission allowed ho to Allow button kabhi nahi (rn).
+    if (b) b.classList.toggle('hidden',
+      !(state.connected && notifAccess === false));
+  }
+  const notifList = $('#notifList');
+  if (notifList) {
+    // Poori notification (rn photo 25 Dec 02:46): 4 proper,
+    // 5th aadhi kati, neeche bada khaali hissa. Jad: list
+    // ki unchai 300px par atki thi aur har 300 ms poll par
+    // innerHTML dobara banne se scroll upar kud jaata tha —
+    // neeche scroll kar hi nahi paate the. Ab list badle
+    // tabhi dobara banti hai, scroll jagah bani rehti hai,
+    // aur CSS mein list card ki poori height leti hai.
+    // Duplicate safety (rn): server ek entry rakhta hai,
+    // phir bhi ek jaisi do dikhein to yahan ek hi dikhe.
+    const seenNotif = new Set();
+    // History mode (rn): Notifications aur Clear all ke
+    // beech wala History button. Section se 10 second baad
+    // hati notification yahan 24 ghante rehti hai.
+    const histMode = !!window._notifHistoryMode;
+    const histBtn = $('#notifHistoryBtn');
+    if (histBtn) {
+      histBtn.textContent = histMode ? 'Live' : 'History';
+      histBtn.classList.toggle('primary', histMode);
+    }
+    const notifs = ((histMode
+      ? state.notificationHistory : state.notifications) ||
+      []).map((n) => ({ ...n,
+        app: cleanNotifText(n.app),
+        title: cleanNotifText(n.title),
+        text: cleanNotifText(n.text),
+        sender: cleanNotifText(n.sender) }))
+      .filter((n) => {
+      const k = [n.app, n.title,
+        String(n.text || '').replace(/[0-9]+/g, '#')]
+        .join('|').toLowerCase();
+      if (seenNotif.has(k)) return false;
+      seenNotif.add(k); return true;
+    });
+    const sig = notifs.map((n) =>
+      [n.app, n.sender, n.title, n.text, n.ts, n.key,
+       n.color, n.canReply].join('|'))
+      .join('~') + '#' + notifAccess + '#' + notifListener +
+      '#' + state.connected + '#' + openReplyKey +
+      '#' + histMode;
+    if (notifList.dataset.sig !== sig) {
+      const keepScroll = notifList.scrollTop;
+      const fmtTime = (ts) => {
+        const d = new Date(Number(ts) * 1000);
+        return Number(ts) > 0 && !isNaN(d)
+          ? d.toLocaleString([], { day: 'numeric',
+              month: 'short', hour: 'numeric',
+              minute: '2-digit' }) : '';
+      };
+      notifList.innerHTML = notifs.length
+        ? notifs.map((n) => {
+          const who = n.sender && n.sender !== n.title
+            ? n.sender : '';
+          const color = notifColor(n);
+          const key = String(n.key || '');
+          const open = key && key === openReplyKey;
+          // Reply sirf WhatsApp/Instagram/Telegram (rn);
+          // baaki notification par Reply button nahi.
+          const messaging = /whatsapp|instagram|telegram/i
+            .test(String(n.app || '')) ||
+            /whatsapp|instagram|telegram|thunderdog/i
+            .test(String(n.package || ''));
+          return '<div class="notif-item" title="Slide or double-tap to remove" ' +
+            'data-notif-key="' + escHtml(key) + '" ' +
+            'data-notif-app="' + escHtml(n.app || '') + '" ' +
+            'data-notif-title="' + escHtml(n.title || '') + '" ' +
+            'data-notif-text="' + escHtml(n.text || '') + '" ' +
+            'style="--notif-color:' + color + '">' +
+            '<div class="notif-head"><span class="notif-app">' +
+            escHtml(n.app || 'Phone') + '</span>' +
+            '<span class="notif-time">' +
+            escHtml(fmtTime(n.ts)) + '</span></div>' +
+            (n.title ? '<div class="notif-title">' +
+              escHtml(n.title) + '</div>' : '') +
+            (who ? '<div class="notif-sender">' +
+              escHtml(who) + '</div>' : '') +
+            (n.text ? '<div class="notif-text">' +
+              escHtml(n.text) + '</div>' : '') +
+            (messaging && key
+              ? '<div class="notif-reply-row">' +
+                '<button class="btn notif-reply-btn" ' +
+                'type="button" data-reply-key="' +
+                escHtml(key) + '">' +
+                (open ? 'Close reply' : '↩ Reply') +
+                '</button></div>' +
+                (open
+                  ? '<div class="notif-reply-box">' +
+                    '<input class="notif-reply-input" ' +
+                    'placeholder="Reply from this Mac…" ' +
+                    'value="' +
+                    escHtml(replyDrafts[key] || '') + '">' +
+                    '<button class="btn primary ' +
+                    'notif-reply-send" type="button" ' +
+                    'data-reply-send="' + escHtml(key) +
+                    '">Send</button></div>'
+                  : '')
+              : '') +
+            '</div>';
+        }).join('')
+        : `<div class="notif-empty">` +
+          `<div class="notif-empty-title">${histMode
+            ? 'No notification history yet'
+            : 'No notifications yet'}</div>` +
+          `<div class="muted">${histMode
+            ? 'Notifications move here after 10 seconds ' +
+              'and stay for 24 hours.'
+            : state.connected && notifAccess === false
+            ? 'Allow Notification Access on your phone to see them here.'
+            : state.connected && notifListener === false
+            ? 'Listener is reconnecting on your phone…'
+            : 'Phone notifications will appear here.'}</div></div>`;
+      notifList.dataset.sig = sig;
+      notifList.scrollTop = keepScroll;
+      wireNotifReply(notifList);
+      if (!histMode) wireNotifSwipe(notifList);
+    }
+  }
+  const call = state.call || {};
+  const inCall = call.state && call.state !== 'idle';
+  const callOn = !state.settings ||
+    state.settings.callControl !== false;
+  // Phone call section hamesha dikhe (rn: "calling feature
+  // add nahi kiya" — card sirf call ke time dikhta tha).
+  // Dial pad + contacts bhi yahi hain.
+  $('#callCard').classList.toggle('hidden', !callOn);
+  if (state.connected) askRecentContacts();
+  paintRecentContacts();
+  const show = (id, on) => {
+    const el = $(id);
+    if (el) el.classList.toggle('hidden', !on);
+  };
+  const ringing = call.state === 'ringing';
+  if (inCall || call.error) {
+    const label = ringing ? 'Incoming call'
+      : (call.state === 'offhook' || call.state === 'ongoing')
+        ? 'Call in progress' : 'Phone call';
+    const who = call.name || call.number || 'Unknown caller';
+    // Incoming: Answer/End/Mute (rn). Chalti call:
+    // End/Speaker/Mute.
+    const liveBtns = $('#liveCallBtns');
+    if (liveBtns) {
+      liveBtns.classList.toggle('hidden', !inCall);
+      show('#liveAnswerBtn', ringing);
+      show('#liveSpeakerBtn', !ringing);
+      show('#voiceRoute', !ringing);
+      paintCallSymbols(call);
+    }
+    // v4.30 (rn): Call in Progress popup deleted. Call
+    // status + Answer/End/Speaker/Mute sirf Call section
+    // (dial sheet) ke andar dikhte hain, popup kabhi nahi.
+    const csl = $('#callStatusLine');
+    if (csl) {
+      csl.textContent = inCall
+        ? label + ' — ' + who +
+          (ringing ? '' : (call.audioError ||
+            callAudio.error ||
+            callAudioDiagText(state.callAudio)
+            ? ' · ' + (call.audioError || callAudio.error ||
+              callAudioDiagText(state.callAudio)) : ''))
+        : (call.error || '');
+      csl.classList.toggle('hidden', !(inCall || call.error));
+    }
+    paintCallSymbols(call);
+  } else {
+    const liveBtns = $('#liveCallBtns');
+    if (liveBtns) liveBtns.classList.add('hidden');
+    $('#callStatusLine')?.classList.add('hidden');
+  }
+  syncMacCallAudio(call, state.callAudio);
+  // Permission kam ho to wajah + Allow hamesha dikhe, call
+  // aane ka intezaar nahi (rn).
+  const perm = $('#callPerm');
+  if (perm) {
+    const p = state.phone || {};
+    const missing = [];
+    if (p.callReadPhoneState === false)
+      missing.push('Phone');
+    if (p.callAnswerPerm === false) missing.push('Answer calls');
+    if (p.callDialPerm === false) missing.push('Call');
+    if (p.callMicPerm === false) missing.push('Microphone');
+    const needsPerm = state.connected &&
+      (missing.length > 0 ||
+        /permission/i.test(call.error || ''));
+    perm.classList.toggle('hidden', !needsPerm);
+    if (needsPerm) $('#callPermText').textContent =
+      'Allow on the phone: ' +
+      (missing.length ? missing.join(', ') + ' permission(s)' :
+        'the Phone permissions') +
+      ' — then incoming calls, dialling, contacts and ' +
+      'Mac microphone/speaker call audio work from this Mac.';
+  }
+  if (!state.connected) contactsAutoTried = false;
+  else autoLoadContacts();
+  updateSeekFromState(m);
+  updateVolumeFromState(Number(m.volumePercent) >= 0 ? m
+    : { volumePercent: p?.volumePercent });
+  paintSecondMonitor(state.secondMonitor);
+  updateLiveStatus(state);
+  const payload = state.update.phonePayload || {};
+  $('#updateInfo').textContent =
+    `MyDesk Plus ${state.version} · Phone update ready: ` +
+    (state.update.apk
+      ? `v${state.update.phoneVersionName} (code ${state.update.phoneVersionCode})`
+      : 'no APK available') +
+    (payload.state === 'failed'
+      ? ` · ⚠ Phone update v${payload.versionName} install FAILED: ` +
+        `${payload.error} — apply the Mac update file again`
+      : '');
+  // Connect card sirf disconnected state mein (rn);
+  // connected par QR/code kahin nahi dikhega.
+  document.body.classList.toggle('phone-connected', connected);
+}
+// Wallpaper click -> live phone screen NAYI window mein (rn):
+// main window waisi hi rehti hai; nayi window drag karke kahin bhi
+// (left/right) rakho, chhoti-badi karo — screen scale hoti hai aur
+// full control (tap/swipe/long-press/typing/Back/Home/Recents)
+// usi window mein kaam karta hai. Native Mac window mein
+// window.open ko native_window.py nayi NSWindow banata hai.
+let phoneWin = null;
+function openPhoneScreenWindow() {
+  // Wallpaper click hamesha window khole (rn: kabhi kabhi screen
+  // open hi nahi hoti thi). Connected status ek pal ke liye
+  // flicker ho to bhi window kholo — window khud status dikhati
+  // hai aur auto-retry karti hai. Pehle se khuli window sirf
+  // focus hokar band/stuck state mein atki na rahe: use dobara
+  // Start bhejo, na chale to reload karo.
+  if (phoneWin && !phoneWin.closed) {
+    try {
+      phoneWin.focus();
+      if (typeof phoneWin.mydeskStart === 'function') {
+        phoneWin.mydeskStart();
+        return;
+      }
+      phoneWin.location.href = 'phone.html?t=' + Date.now();
+      return;
+    } catch { phoneWin = null; }
+  }
+  const w = window.open('phone.html?t=' + Date.now(), 'mydesk-phone',
+    'width=430,height=880,resizable=yes,scrollbars=no');
+  if (w) { phoneWin = w; try { w.focus(); } catch {} }
+  else status('Phone screen window could not open — ' +
+    'quit MyDesk completely and open it again.');
+  if (!state?.connected)
+    status('Phone does not look connected — the window is ' +
+      'open; open MyDesk on the phone, same Wi-Fi');
+}
+// Phone Screen dashboard ke control se khulta hai (rn:
+// purana notch/phone visual gaya).
+// Dial sheet par click sheet ke andar hi rahe.
+const callCardEl = document.querySelector('#callCard');
+if (callCardEl) {
+  callCardEl.addEventListener('click', (e) => e.stopPropagation());
+  callCardEl.addEventListener('keydown', (e) => e.stopPropagation());
+}
+setInterval(pollState, 300);   // saare status live: 300 ms refresh
+
+// --- Media seek bar: live position, drag to seek on the phone ---
+let seekDragging = false;
+let seekBase = { pos: 0, dur: 0, playing: false, at: 0, title: '' };
+const fmtTime = (ms) => {
+  if (!Number.isFinite(ms) || ms < 0) return '0:00';
+  const t = Math.floor(ms / 1000);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+function seekEstimate() {
+  if (!seekBase.playing) return seekBase.pos;
+  return Math.min(seekBase.dur || Infinity,
+    seekBase.pos + (Date.now() - seekBase.at));
+}
+function paintSeek() {
+  const bar = $('#seekBar'); if (!bar || seekDragging) return;
+  const pos = seekEstimate(), dur = seekBase.dur;
+  bar.max = dur > 0 ? dur : 1000;
+  bar.value = dur > 0 ? Math.min(pos, dur) : 0;
+  bar.disabled = !(dur > 0);
+  $('#seekPos').textContent = fmtTime(dur > 0 ? pos : 0);
+  $('#seekDur').textContent = fmtTime(dur);
+}
+function updateSeekFromState(m) {
+  const pos = Number(m.position), dur = Number(m.duration);
+  const title = m.title || '';
+  if (dur > 0 && pos >= 0) {
+    // Smooth: keep the local estimate if the phone agrees within
+    // 2 seconds (no jumping); snap only on a real seek/song change.
+    const est = seekEstimate();
+    if (title !== seekBase.title || Math.abs(est - pos) > 2000 ||
+        !!m.playing !== seekBase.playing) {
+      seekBase = { pos, dur, playing: !!m.playing, at: Date.now(), title };
+    } else {
+      seekBase.dur = dur;
+    }
+  } else {
+    // Not playing: seek bar bhi clear, purani position nahi.
+    seekBase = { pos: 0, dur: 0, playing: false, at: Date.now(), title };
+  }
+  paintSeek();
+}
+setInterval(paintSeek, 250);
+(() => {
+  const bar = $('#seekBar'); if (!bar) return;
+  bar.addEventListener('pointerdown', () => { seekDragging = true; });
+  bar.addEventListener('input', () => {
+    $('#seekPos').textContent = fmtTime(Number(bar.value));
+  });
+  bar.addEventListener('change', () => {
+    seekDragging = false;
+    const target = Number(bar.value);
+    if (!(seekBase.dur > 0)) return;
+    seekBase.pos = target; seekBase.at = Date.now();
+    status(`Seeking to ${fmtTime(target)}…`);
+    cmd('media_seek', { positionMs: Math.round(target) });
+    paintSeek();
+  });
+})();
+
+// Shortcuts: Send file / Send folder / Clipboard History.
+// Folder: har file relative path ke saath streaming jaati hai,
+// phone par Downloads mein waisa hi folder (subfolder samet) banta
+// hai. Badi file bhi RAM mein nahi aati (fetch body = File stream).
+const pick = () => { const f = $('#filePick'); f.value = ''; f.click(); };
+async function sendFilesToPhone(items) {
+  // items: [{file, path}] path = "Folder/sub/file.txt" ya sirf naam
+  if (!items.length) return;
+  transferCancelled = false;
+  const totalBytes = items.reduce((a, i) => a + (i.file.size || 0), 0);
+  let doneBytes = 0;
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const { file, path: rel } = items[i];
+      const pct = totalBytes > 0
+        ? Math.round(doneBytes * 100 / totalBytes) : 0;
+      status(`Sending ${i + 1}/${items.length}: ${rel} (${pct}%)`);
+      showLiveEvent(`Sending to phone ${pct}%`,
+        `${i + 1}/${items.length} · ${rel}`, true, true);
+      if (transferCancelled) throw new Error('Transfer cancelled');
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        activeTransferXhr = xhr;
+        xhr.open('POST', '/api/local/upload');
+        xhr.setRequestHeader('x-file-name',
+          encodeURIComponent(file.name));
+        xhr.setRequestHeader('x-file-path', encodeURIComponent(rel));
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable || !totalBytes) return;
+          const p = Math.min(100, Math.round(
+            (doneBytes + ev.loaded) * 100 / totalBytes));
+          status(`Sending ${i + 1}/${items.length}: ${rel} (${p}%)`);
+          showLiveEvent(`Sending to phone ${p}%`,
+            `${i + 1}/${items.length} · ${rel}`, true, true);
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) resolve();
+          else {
+            let msg = `Could not send ${rel}`;
+            try { msg = JSON.parse(xhr.responseText).error || msg; }
+            catch {}
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () =>
+          reject(new Error(`Could not send ${rel}`));
+        xhr.onabort = () =>
+          reject(new Error('Transfer cancelled'));
+        xhr.send(file);
+      });
+      doneBytes += file.size || 0;
+    }
+    const top = items[0].path.split('/')[0];
+    const isFolder = items.some((i) => i.path.includes('/'));
+    status(`Sent ${items.length} file(s) — saved in phone Downloads` +
+      (isFolder ? `/${top}` : ''));
+    showLiveEvent(`Sent to phone 100% ✓`,
+      `${items.length} file(s) · saved in phone Downloads`);
+  } catch (err) {
+    status(err.message);
+    showLiveEvent(transferCancelled
+      ? 'Transfer cancelled' : 'File/folder could not be sent',
+      err.message, false);
+  } finally { activeTransferXhr = null; }
+}
+document.querySelector('#cancelTransferBtn')?.addEventListener(
+  'click', async () => {
+    transferCancelled = true;
+    try { activeTransferXhr?.abort(); } catch {}
+    showLiveEvent('Cancelling transfer…',
+      'Partial file will be removed', true, true);
+    try {
+      await fetch('/api/local/transfer-cancel', { method: 'POST' });
+    } catch {}
+    showLiveEvent('Transfer cancelled',
+      'Partial file removed', false);
+  });
+// Direct picker (rn): no File/Folder chooser. In the Mac app
+// the native panel selects files AND folders together; in a
+// plain browser the file input selects files.
+window.mydeskPickStatus = (text, done) => {
+  status(text);
+  showLiveEvent(done ? 'Sent to phone 100% ✓' : 'Sending to phone',
+    text, !/fail|error/i.test(text), !done);
+};
+$('#filePick').onchange = (e) => sendFilesToPhone(
+  [...e.target.files].map((f) => ({ file: f, path: f.name })));
+let secondMonitorOn = false;
+function paintSecondMonitor(sm) {
+  if (!sm) return;
+  secondMonitorOn = !!sm.active;
+  const title = $('#secondMonitorTitle');
+  const sub = $('#secondMonitorSub');
+  if (title) title.textContent = sm.active
+    ? 'Second monitor' : 'Second monitor';
+  if (sub) sub.textContent = sm.starting
+    ? 'Starting the phone display…'
+    : sm.active && sm.phoneMessage
+    ? sm.phoneMessage
+    : sm.active && sm.phoneOpen
+    ? 'Phone is full screen · drag a Mac window onto it · ' +
+      'tap to turn off'
+    : sm.active
+    ? 'Opening full screen on the phone… · tap to turn off'
+    : sm.error
+    ? sm.error
+    : 'One click — phone opens full screen by itself';
+  // Na khule to wajah + ek-tap Allow pakka dikhe (rn).
+  const help = $('#secondMonitorHelp');
+  if (help) {
+    const msg = sm.active && sm.phoneMessage
+      ? sm.phoneMessage : (!sm.active && sm.error ? sm.error : '');
+    help.classList.toggle('hidden', !msg);
+    if (msg) $('#secondMonitorHelpText').textContent = msg;
+  }
+}
+// v3.91 (rn): Media control aur Notifications main screen
+// par nahi — dono phone visual ke andar panel mein khulte
+// hain. Music symbol file manager/storage ke bagal home
+// row mein hai; Notifications phone ke upar se swipe ya
+// top par click karne se notification centre jaise khulta hai.
+function closePhonePanels(exceptId = '') {
+  ['mediaSection', 'notifCard', 'toolsPanel', 'imageToolPanel'].forEach((id) => {
+    if (id !== exceptId)
+      document.querySelector('#' + id)?.classList.add('hidden');
+  });
+}
+function openMediaPanel() {
+  closePhonePanels('mediaSection');
+  document.querySelector('#mediaSection')?.classList.remove('hidden');
+}
+function openNotifPanel() {
+  closePhonePanels('notifCard');
+  document.querySelector('#notifCard')?.classList.remove('hidden');
+}
+document.querySelector('#mediaCloseBtn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  document.querySelector('#mediaSection')?.classList.add('hidden');
+});
+// Dashboard controls yahi actions chalate hain (purane
+// purane symbol buttons gaye, function wahi hai).
+function dashAction(act) {
+  if (act === 'pdf-tool') { openToolsPanel(); return; }
+  if (act === 'image-tool') { openImageToolPanel(); return; }
+  if (state && !state.connected && act !== 'dropbox') {
+    const msg = 'Phone is not connected. Connect the phone ' +
+      'first (tap the device card, tap Connect, then Allow), then ' +
+      'this shortcut will work.';
+    status(msg);
+    showLiveEvent('Phone not connected', msg, false);
+    if (act === 'send-files' || act === 'send-folder') return;
+  }
+  if (act === 'media-control') { openMediaPanel(); return; }
+  if (act === 'phone-storage') { closePhonePanels(); openStorage(''); return; }
+  if (act === 'dropbox') {
+    // Dropbox shelf Mac-only hai (rn): phone connected ho ya
+    // na ho, shelf khule. Band sirf rn khud karega.
+    post('/api/local/dropbox-open', {})
+      .then((d) => {
+        status(d.ok ? d.message : (d.error ||
+          'Drop shelf could not open'));
+        if (d.ok) showLiveEvent('Drop', d.message);
+      })
+      .catch((e) => status(e.message));
+    return;
+  }
+  if (act === 'second-monitor') {
+    // Asal second monitor (rn): virtual display on/off.
+    // Workspace window wala purana rasta gaya.
+    const turnOn = !secondMonitorOn;
+    status(turnOn ? 'Starting second monitor…'
+      : 'Turning second monitor off…');
+    post('/api/local/second-monitor', { on: turnOn })
+      .then((d) => {
+        paintSecondMonitor(d.secondMonitor);
+        if (d.ok && turnOn) {
+          status('Second monitor — drag a Mac window ' +
+            'onto the phone display');
+          showLiveEvent('Second monitor',
+            'The phone opens by itself — drag a Mac window ' +
+            'onto it, no tap needed on the phone');
+        } else if (d.ok) {
+          status('Second monitor is off');
+          showLiveEvent('Second monitor',
+            'The phone display was removed from this Mac');
+        } else {
+          status(d.error || 'Second monitor could not start');
+          showLiveEvent('Second monitor',
+            d.error || '', false);
+        }
+        pollState();
+      })
+      .catch((e) => status(e.message));
+    return;
+  }
+  if (act === 'send-files') {
+    const bridge = window.webkit?.messageHandlers?.mydeskPick;
+    if (bridge) bridge.postMessage('pick');
+    else pick();
+  }
+}
+
+// Browser: har search/URL naya page/tab (rn), page settings
+// (back/forward/reload/zoom/share/bookmark) wahin milti hain.
+let currentUrl = '';
+const browserTabs = [];
+let activeTab = -1;
+function paintTabs() {
+  $('#browserTabs').innerHTML = browserTabs.map((t, i) =>
+    `<button class="browser-tab${i === activeTab ? ' on' : ''}" data-tab="${i}" type="button"><span>${escHtml(t.title || 'New page')}</span><i data-close-tab="${i}" title="Close">✕</i></button>`).join('');
+  document.querySelectorAll('[data-tab]').forEach(b =>
+    b.onclick = (e) => {
+      const close = e.target.closest('[data-close-tab]');
+      if (close) { closeTab(+close.dataset.closeTab); return; }
+      switchTab(+b.dataset.tab);
+    });
+  const t = browserTabs[activeTab];
+  $('#pageZoomLabel').textContent = (t ? t.zoom : 100) + '%';
+}
+function showTab(t) {
+  currentUrl = t.url;
+  $('#addr').value = t.url;
+  $('#browserStatus').textContent = t.title;
+  $('#browserView').classList.add('loaded');
+  $('#pageView').innerHTML = t.html;
+  $('#pageView').style.zoom = t.zoom + '%';
+  document.querySelectorAll('[data-link]').forEach(a => a.onclick = (e) => {
+    e.preventDefault(); openPage(decodeURIComponent(a.dataset.link)); });
+  refreshBookmark();
+}
+function switchTab(i) {
+  if (!browserTabs[i]) return;
+  activeTab = i; showTab(browserTabs[i]); paintTabs();
+}
+function closeTab(i) {
+  browserTabs.splice(i, 1);
+  if (!browserTabs.length) {
+    activeTab = -1; currentUrl = '';
+    $('#browserStatus').textContent = 'Search results open in a new window.';
+    $('#pageView').innerHTML = '';
+    $('#browserView').classList.remove('loaded');
+    paintTabs(); return;
+  }
+  switchTab(Math.min(i, browserTabs.length - 1));
+}
+async function fetchPage(input) {
+  const d = await post('/api/browser/open', { input });
+  return { input, url: d.url, title: d.title, zoom: 100,
+    html: (d.image ? `<img src="${d.image}" style="max-width:100%;border-radius:10px">` : '') +
+      '<div class="card-title pad">Links on this page</div>' +
+      d.links.map(l => `<div><a href="#" data-link="${encodeURIComponent(l.href)}">${escHtml(l.text)}</a></div>`).join('') };
+}
+const ENGINE_URLS = {
+  duckduckgo: 'https://duckduckgo.com/?q={q}',
+  google: 'https://www.google.com/search?q={q}',
+  bing: 'https://www.bing.com/search?q={q}',
+  brave: 'https://search.brave.com/search?q={q}' };
+function resolveBrowserUrl(input) {
+  const q = String(input || '').trim();
+  if (!q) return '';
+  if (/^https?:\/\//i.test(q)) return q;
+  if (!/\s/.test(q) && q.includes('.') && !q.includes('://'))
+    return 'https://' + q;
+  const tpl = ENGINE_URLS[settings.browserSearchEngine] ||
+    ENGINE_URLS.duckduckgo;
+  return tpl.replace('{q}',
+    encodeURIComponent(q).replace(/%20/g, '+'));
+}
+function openPage(input) {
+  // Search result nayi window mein (rn): page/tab mein nahi.
+  // Asli web page nayi Mac window mein khulta hai — responsive
+  // WKWebView, back/forward/reload wahin upar milte hain.
+  const url = resolveBrowserUrl(input);
+  if (!url) return;
+  currentUrl = url;
+  const win = window.open(url, '_blank',
+    'width=1180,height=820');
+  $('#browserStatus').textContent = win
+    ? 'Opened in a new window: ' + url
+    : 'New window could not open — try Go again.';
+  post('/api/browser/history', { url }).catch(() => {});
+  refreshBookmark();
+}
+function tabNav(dir) {
+  const t = browserTabs[activeTab]; if (!t) return;
+  const next = t.at + dir;
+  if (next < 0 || next >= t.stack.length) return;
+  t.at = next;
+  const zoom = t.zoom;
+  Object.assign(t, t.stack[next], { zoom, stack: t.stack, at: next });
+  showTab(t); paintTabs();
+}
+$('#pageBackBtn').onclick = () => tabNav(-1);
+$('#pageForwardBtn').onclick = () => tabNav(1);
+$('#pageReloadBtn').onclick = async () => {
+  const t = browserTabs[activeTab]; if (!t) return;
+  $('#browserStatus').textContent = 'Loading…';
+  try {
+    const page = await fetchPage(t.url);
+    const zoom = t.zoom;
+    t.stack[t.at] = page;
+    Object.assign(t, page, { zoom, stack: t.stack, at: t.at });
+    showTab(t); paintTabs();
+  } catch (e) { $('#browserStatus').textContent = e.message; }
+};
+function tabZoom(delta) {
+  const t = browserTabs[activeTab]; if (!t) return;
+  t.zoom = Math.min(200, Math.max(50, t.zoom + delta));
+  $('#pageView').style.zoom = t.zoom + '%'; paintTabs();
+}
+$('#pageZoomInBtn').onclick = () => tabZoom(10);
+$('#pageZoomOutBtn').onclick = () => tabZoom(-10);
+$('#pageShareBtn').onclick = async () => {
+  if (!currentUrl) return;
+  try {
+    if (navigator.share) await navigator.share({ url: currentUrl });
+    else { await navigator.clipboard.writeText(currentUrl);
+      $('#browserStatus').textContent = 'Link copied: ' + currentUrl; }
+  } catch { /* share band kiya */ }
+};
+$('#pageBookmarkBtn').onclick = () => $('#bookmarkBtn').click();
+$('#openBtn').onclick = () => openPage($('#addr').value);
+$('#searchBtn').onclick = () => openPage($('#addr').value);
+$('#addr').onkeydown = (e) => { if (e.key === 'Enter') openPage($('#addr').value); };
+$('#onPhoneBtn').onclick = () => cmd('open_link', { url: currentUrl || $('#addr').value });
+// Shortcuts 6x9 grid (rn): chaar hain to baaki blank,
+// + tile se naya shortcut, grid automatically adjust.
+const DEFAULT_SHORTCUTS = [
+  { name: 'YouTube', url: 'youtube.com', mark: '▶', cls: 'yt' },
+  { name: 'YouTube Music', url: 'music.youtube.com', mark: '♪', cls: 'ym' },
+  { name: 'Google', url: 'google.com', mark: 'G', cls: 'gg' },
+  { name: 'Wikipedia', url: 'wikipedia.org', mark: 'W', cls: 'wk' }];
+function userShortcuts() {
+  try { return JSON.parse(localStorage.getItem('mydeskShortcuts') || '[]'); }
+  catch { return []; }
+}
+function renderShortcuts() {
+  const all = [...DEFAULT_SHORTCUTS, ...userShortcuts()].slice(0, 53);
+  const cells = all.map((x, i) =>
+    `<button class="browser-tile" data-shortcut="${i}" type="button" title="${escHtml(x.name)}"><span class="browser-tile-mark ${x.cls || 'wk'}">${escHtml(x.mark || x.name[0] || 'S')}</span>${escHtml(x.name)}</button>`);
+  cells.push('<button class="browser-tile add" id="addShortcutBtn" type="button" title="Add shortcut"><span class="browser-tile-mark wk">+</span>Add</button>');
+  while (cells.length < 54)
+    cells.push('<div class="browser-tile blank" aria-hidden="true"></div>');
+  $('#browserQuick').innerHTML = cells.join('');
+  document.querySelectorAll('[data-shortcut]').forEach(b => {
+    b.onclick = () => openPage(all[+b.dataset.shortcut].url);
+    b.oncontextmenu = (e) => {
+      const i = +b.dataset.shortcut;
+      if (i < DEFAULT_SHORTCUTS.length) return;
+      e.preventDefault();
+      const list = userShortcuts();
+      list.splice(i - DEFAULT_SHORTCUTS.length, 1);
+      localStorage.setItem('mydeskShortcuts', JSON.stringify(list));
+      renderShortcuts();
+    };
+  });
+  $('#addShortcutBtn').onclick = () => {
+    const name = prompt('Shortcut name');
+    if (!name) return;
+    const url = prompt('Shortcut URL or search');
+    if (!url) return;
+    const list = userShortcuts();
+    list.push({ name: name.trim(), url: url.trim(),
+      mark: name.trim()[0].toUpperCase(), cls: 'wk' });
+    localStorage.setItem('mydeskShortcuts', JSON.stringify(list));
+    renderShortcuts();
+  };
+}
+renderShortcuts();
+async function refreshBookmark() {
+  const list = await (await fetch('/api/browser/bookmarks')).json();
+  $('#bookmarkBtn').textContent = list.some(b => b.url === currentUrl) ? '★' : '☆';
+}
+$('#bookmarkBtn').onclick = async () => {
+  if (!currentUrl) return;
+  const d = await post('/api/browser/bookmarks',
+    { title: $('#browserStatus').textContent, url: currentUrl });
+  $('#bookmarkBtn').textContent = d.bookmarked ? '★' : '☆';
+};
+$('#pdfBtn').onclick = async () => {
+  if (!currentUrl) return;
+  $('#browserStatus').textContent = 'Saving PDF…';
+  try { const d = await post('/api/browser/pdf', { url: currentUrl });
+    $('#browserStatus').textContent = `Saved ${d.path} (${Math.round(d.size/1024)} KB)`; }
+  catch (e) { $('#browserStatus').textContent = e.message; }
+};
+const showBrowserList = async (kind) => {
+  const list = await (await fetch('/api/browser/' + kind)).json();
+  $('#browserList').innerHTML = list.length ? list.map(x =>
+    `<div class="browser-row"><a href="#" data-open="${encodeURIComponent(x.url)}">${escHtml(x.title || x.url)}</a>
+     ${kind === 'bookmarks' ? `<button class="browser-link" data-del="${encodeURIComponent(x.url)}">Remove</button>` : ''}</div>`).join('')
+    : '<div class="muted">Nothing here yet.</div>';
+  document.querySelectorAll('[data-open]').forEach(a => a.onclick = (e) => {
+    e.preventDefault(); openPage(decodeURIComponent(a.dataset.open)); });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    await post('/api/browser/bookmarks/delete', { url: decodeURIComponent(b.dataset.del) });
+    showBrowserList('bookmarks'); refreshBookmark(); });
+};
+$('#bookmarksBtn').onclick = () => showBrowserList('bookmarks');
+$('#historyBtn').onclick = () => showBrowserList('history');
+$('#clearHistoryBtn').onclick = async () => {
+  await post('/api/browser/history/clear'); showBrowserList('history'); };
+// engine change re-runs current search immediately
+const oldRenderEngines = renderEngines;
+renderEngines = function() { oldRenderEngines();
+  const sel = $('#engines'); const prev = sel.onchange;
+  sel.onchange = async () => { await prev();
+    if ($('#addr').value) openPage($('#addr').value); }; };
+
+// Settings: permissions (phone se Mac control)
+async function loadPermissions() {
+  try {
+    const d = await (await fetch('/api/local/permissions')).json();
+    const yn = (v) => v === true ? 'ON ✓' : v === false ? 'OFF — needed' : 'unknown';
+    const ps = document.querySelector('#permStatus');
+    if (ps) ps.textContent =
+      `Screen Recording: ${yn(d.screen)} · Accessibility: ${yn(d.accessibility)}` +
+      (d.screen && d.accessibility
+        ? ' — phone control of this Mac is ready.'
+        : ' — turn the permission ON, then quit and reopen MyDesk.');
+  } catch { /* settings khulne par phir try hoga */ }
+}
+async function openPermission(which) {
+  try {
+    const d = await post('/api/local/permissions/open', { which });
+    const ps2 = document.querySelector('#permStatus'); if (ps2) ps2.textContent = d.message || 'Settings opened.';
+    setTimeout(loadPermissions, 4000);
+  } catch (err) { const ps3 = document.querySelector('#permStatus'); if (ps3) ps3.textContent = err.message; }
+}
+document.querySelector('#permScreenBtn')?.addEventListener('click', () => openPermission('screen'));
+document.querySelector('#permAccessBtn')?.addEventListener('click', () => openPermission('accessibility'));
+
+// Settings: sync + updates
+document.querySelector('#syncBtn')?.addEventListener('click', async () => {
+  await post('/api/local/sync', { on: !state.syncEnabled }); pollState(); });
+$('#updateCheckBtn').onclick = async () => {
+  const d = await post('/api/local/update-check');
+  $('#updateInfo').textContent = d.newer
+    ? `Update available: ${d.versionName}. Use Update from File, or turn on auto-update.`
+    : `MyDesk Plus is up to date (${d.versionName}). Phone was also asked to check.`;
+};
+// v3.84: asal handler index.html ke alag script mein hai
+// (app.js error par bhi Update dead na ho, disconnected par
+// bhi chale). Yahan sirf fallback, double-bind nahi.
+if (!window.__mydeskUpdateBound) {
+  $('#updateFileBtn').onclick = () => $('#updatePick').click();
+  $('#updatePick').onchange = (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f && window.__mydeskApplyUpdate)
+      window.__mydeskApplyUpdate(f);
+  };
+}
+pollState();
+
+// --- Phone volume bar: asal % phone se aata hai, drag = exact set ---
+let volDragging = false, volLastSent = -1, volHoldUntil = 0, volTimer = null;
+let volMuted = false, volPrevPercent = 0;
+function syncVolumeIcon(v) {
+  const icon = $('#volIconBtn'); if (!icon) return;
+  const n = Number(v);
+  if (Number.isFinite(n) && n > 0) { volPrevPercent = n; volMuted = false; }
+  const muted = volMuted || (Number.isFinite(n) && n === 0);
+  icon.textContent = muted ? '🔇' : '🔊';
+  icon.classList.toggle('muted', muted);
+  icon.title = muted ? 'Restore volume' : 'Mute volume';
+}
+function updateVolumeFromState(m) {
+  const bar = $('#volBar'), pct = $('#volPct');
+  if (!bar || !pct) return;
+  const v = Number(m && m.volumePercent);
+  if (!Number.isFinite(v) || v < 0) { if (!volDragging) pct.textContent = '—%'; return; }
+  // Command jaane ke baad purani phone report bar ko wapas na kheenche.
+  if (!volDragging && Date.now() > volHoldUntil) {
+    // Phone stream steps ki wajah se 12/18/25% report karta hai;
+    // control 10% steps ka hai, isliye dikhaya % nearest 10 par
+    // snap — 0,10,20...100 hi dikhega.
+    const exact = Math.max(0, Math.min(100, Math.round(v)));
+    bar.value = exact; pct.textContent = `${exact}%`;
+    syncVolumeIcon(exact);
+  }
+}
+(() => {
+  const bar = $('#volBar'); if (!bar) return;
+  const send = (force) => {
+    const v = Math.max(0, Math.min(100, Math.round(Number(bar.value))));
+    $('#volPct').textContent = `${v}%`; syncVolumeIcon(v);
+    volHoldUntil = Date.now() + 3000;
+    if (!force && v === volLastSent) return;
+    if (state && !state.connected) {
+      status('Phone is not connected — volume was not changed. ' +
+        'Keep MyDesk Plus open on the phone on the same Wi-Fi.');
+      showLiveEvent('Phone not connected',
+        'Volume was not changed. Connect the phone first.', false);
+      return;
+    }
+    volLastSent = v;
+    post('/api/local/volume', { percent: v })
+      .then(() => {
+        status(`Phone volume ${v}% sent`);
+        showLiveEvent(`Phone volume ${v}%`,
+          'Sent to your phone just now');
+      })
+      .catch((e) => {
+        volLastSent = -1;
+        status(e.message);
+        showLiveEvent('Phone volume was not changed', e.message, false);
+      });
+  };
+  // Plus/minus (rn): har tap par sirf 10% up/down, 0-100 ke andar,
+  // percentage asal phone volume se sync rehta hai.
+  const stepVol = (delta) => {
+    if (state && !state.connected) {
+      status('Phone is not connected — volume was not changed. ' +
+        'Keep MyDesk Plus open on the phone on the same Wi-Fi.');
+      showLiveEvent('Phone not connected',
+        'Volume was not changed. Connect the phone first.', false);
+      return;
+    }
+    // Relative +/- bhejo (rn: volume control nahi ho rahi thi).
+    // Pehle bar ki value se absolute % banta tha — bar purana/
+    // 0 ho to + dabane par volume 10% par gir jaata tha. Ab
+    // phone asal volume ko nearest 10 par snap karke exactly
+    // ±10% karta hai; bar phone ki asal report se sync hoga.
+    const cur = Math.max(0, Math.min(100,
+      Math.round((Number(bar.value) || 0) / 10) * 10));
+    const guess = Math.max(0, Math.min(100, cur + delta));
+    bar.value = guess;
+    $('#volPct').textContent = `${guess}%`; syncVolumeIcon(guess);
+    volHoldUntil = Date.now() + 2500;
+    volLastSent = -1;
+    post('/api/local/volume', { delta })
+      .then((d) => {
+        if (d && d.percent !== undefined) {
+          bar.value = d.percent;
+          $('#volPct').textContent = `${d.percent}%`;
+        }
+        status(delta > 0 ? 'Phone volume up 10%'
+          : 'Phone volume down 10%');
+        showLiveEvent(delta > 0 ? 'Volume up 10%'
+          : 'Volume down 10%', 'Sent to your phone just now');
+      })
+      .catch((e) => {
+        status(e.message);
+        showLiveEvent('Phone volume was not changed', e.message, false);
+      });
+  };
+  const downBtn = $('#volDownBtn'), upBtn = $('#volUpBtn');
+  if (downBtn) downBtn.onclick = () => stepVol(-10);
+  if (upBtn) upBtn.onclick = () => stepVol(10);
+  // Volume symbol click (rn): mute 0 + red, phir click par
+  // pehle wala volume wapas.
+  const iconBtn = $('#volIconBtn');
+  if (iconBtn) iconBtn.onclick = () => {
+    if (state && !state.connected) {
+      status('Phone is not connected — volume was not changed. ' +
+        'Keep MyDesk Plus open on the phone on the same Wi-Fi.');
+      showLiveEvent('Phone not connected',
+        'Volume was not changed. Connect the phone first.', false);
+      return;
+    }
+    const cur = Math.max(0, Math.min(100,
+      Math.round((Number(bar.value) || 0) / 10) * 10));
+    let target;
+    if (!volMuted && cur > 0) {
+      volPrevPercent = cur; volMuted = true; target = 0;
+    } else {
+      target = volPrevPercent > 0 ? volPrevPercent : 50;
+      volMuted = false;
+    }
+    bar.value = target;
+    $('#volPct').textContent = `${target}%`;
+    volHoldUntil = Date.now() + 3000;
+    volLastSent = target;
+    syncVolumeIcon(target);
+    if (target === 0) { // syncVolumeIcon(0) muted state rakhe
+      iconBtn.textContent = '🔇'; iconBtn.classList.add('muted');
+    }
+    post('/api/local/volume', { percent: target })
+      .then(() => {
+        status(target === 0 ? 'Phone volume muted'
+          : `Phone volume restored to ${target}%`);
+        showLiveEvent(target === 0 ? 'Volume muted' :
+          `Volume ${target}%`, 'Sent to your phone just now');
+      })
+      .catch((e) => {
+        status(e.message);
+        showLiveEvent('Phone volume was not changed', e.message, false);
+      });
+  };
+  // v3.63 (rn: volume bar se control nahi ho rahi thi): bar
+  // sankri thi aur native drag miss hota tha. Ab pointer jahan
+  // dabey/kheencha jaye wahi % banta hai (click = jump, drag =
+  // live), pointer capture se bar ke bahar jaane par bhi drag
+  // nahi tootta, aur final % ek hi baar pakka bheja jaata hai.
+  const setFromPointer = (e) => {
+    const r = bar.getBoundingClientRect();
+    if (!r.width) return;
+    const pct = Math.max(0, Math.min(100,
+      Math.round((e.clientX - r.left) / r.width * 100)));
+    bar.value = pct;
+    $('#volPct').textContent = `${pct}%`; syncVolumeIcon(pct);
+    volHoldUntil = Date.now() + 3000;
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => send(false), 80);
+  };
+  bar.addEventListener('pointerdown', (e) => {
+    volDragging = true;
+    try { bar.setPointerCapture(e.pointerId); } catch {}
+    setFromPointer(e);
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (volDragging) setFromPointer(e);
+  });
+  bar.addEventListener('input', () => {
+    if (volDragging) return; // pointer handler hi chal raha hai
+    $('#volPct').textContent = `${bar.value}%`;
+    volHoldUntil = Date.now() + 3000;
+    clearTimeout(volTimer); volTimer = setTimeout(() => send(false), 60);
+  });
+  const finish = () => {
+    if (!volDragging && Number(bar.value) === volLastSent) return;
+    volDragging = false; clearTimeout(volTimer); send(true);
+  };
+  bar.addEventListener('change', finish);
+  bar.addEventListener('pointerup', finish);
+  bar.addEventListener('pointercancel', finish);
+  bar.addEventListener('keyup', finish);
+})();
+// --- Phone storage (rn): storage par click karke poori storage
+// ghumo. File drag-and-drop se Mac mein copy hogi (rn): koi
+// Copy/Download option button nahi — file kheench kar Mac par
+// chhodo, woh Mac Downloads mein copy ho jayegi.
+let storageCurPath = '';
+let storageHistory = [''];
+let storageHistIdx = 0;
+function paintStorageUndoRedo() {
+  const u = document.querySelector('#storageUndoBtn');
+  const r = document.querySelector('#storageRedoBtn');
+  if (u) u.disabled = storageHistIdx <= 0;
+  if (r) r.disabled =
+    storageHistIdx >= storageHistory.length - 1;
+}
+function fmtSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 ** 2) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + ' MB';
+  return (n / 1024 ** 3).toFixed(2) + ' GB';
+}
+async function openStorage(path, fromHistory) {
+  const modal = $('#storageModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  storageCurPath = String(path || '');
+  if (!fromHistory &&
+      storageHistory[storageHistIdx] !== storageCurPath) {
+    storageHistory = storageHistory.slice(0, storageHistIdx + 1);
+    storageHistory.push(storageCurPath);
+    storageHistIdx = storageHistory.length - 1;
+  }
+  paintStorageUndoRedo();
+  const _sp=$('#storagePath'); if(_sp) _sp.textContent='/'+storageCurPath;
+  $('#storageStatus').textContent = 'Loading phone storage…';
+  $('#storageList').innerHTML = '';
+  try {
+    const r = await fetch('/api/local/device-files?path=' +
+      encodeURIComponent(storageCurPath));
+    const d = await r.json();
+    const perm = $('#storagePerm');
+    // All Files Access band ho to wajah + Allow on phone
+    // pakka dikhe (rn) — flag aaye ya error mein likha ho.
+    if (perm) perm.classList.toggle('hidden',
+      !(d.needsAllFilesAccess ||
+        /All Files/i.test(d.error || '')));
+    const retry = $('#storageRetryBtn');
+    if (retry) retry.classList.toggle('hidden', !d.error);
+    // Error ke saath file list bhi aayi ho (All Files Access
+    // band, kuch folder dikh rahe hon) to list dikhao, wajah
+    // upar likho — khaali screen par atka na rahe (rn).
+    if (d.error && !(d.files || []).length) {
+      $('#storageStatus').textContent = d.error;
+      return;
+    }
+    $('#storageStatus').textContent = d.error ||
+      ((d.files || []).length ? '' : 'This folder is empty.');
+    $('#storageList').innerHTML = (d.files || []).map((f) =>
+      `<div class="storage-item" tabindex="0" ` +
+      `data-path="${escHtml(f.path || '')}" ` +
+      `data-name="${escHtml(f.name || '')}" ` +
+      `data-dir="${f.dir ? '1' : ''}" ` +
+      `draggable="true" title="Drag to copy to Mac Downloads">` +
+      `<span>${f.dir ? '📁' : '📄'}</span>` +
+      `<span class="sname">${escHtml(f.name || '')}</span>` +
+      `<span class="ssize">${f.dir ? '' : fmtSize(f.size)}</span>` +
+      `</div>`).join('');
+    document.querySelectorAll('.storage-item').forEach((el) => {
+      el.onclick = () => {
+        document.querySelectorAll('.storage-item.selected')
+          .forEach((x) => x.classList.remove('selected'));
+        el.classList.add('selected');
+        el.focus();
+        if (el.dataset.dir) openStorage(el.dataset.path);
+      };
+      // Right-click: file/folder Dropbox mein daalo (rn).
+      el.oncontextmenu = async (e) => {
+        e.preventDefault();
+        document.querySelectorAll('.storage-item.selected')
+          .forEach((x) => x.classList.remove('selected'));
+        el.classList.add('selected');
+        const st = $('#storageStatus');
+        if (st) st.textContent =
+          `Copying ${el.dataset.name} to Drop…`;
+        try {
+          const d = await post(
+            '/api/local/device-file-to-dropbox',
+            { name: el.dataset.name, path: el.dataset.path,
+              dir: !!el.dataset.dir });
+          if (st) st.textContent = d.message || d.error || '';
+        } catch (err) {
+          if (st) st.textContent =
+            'Drop add could not start: ' + err.message;
+        }
+      };
+      el.ondragstart = (e) => {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('text/plain', el.dataset.path);
+        window._storageDrag = { path: el.dataset.path,
+          name: el.dataset.name, dir: !!el.dataset.dir };
+      };
+      el.ondragend = (e) => {
+        // Storage window ke BAHAR drag karke chhoda tabhi
+        // Mac Downloads (rn). Andar chhoda to Dropbox
+        // khulega (document drop sambhalta hai), Downloads
+        // nahi. Bahar = dropEffect none / window se bahar.
+        const drag = window._storageDrag;
+        if (drag && drag.path && !drag.dropped) {
+          window._storageDrag = null;
+          const outside = !e.dataTransfer ||
+            e.dataTransfer.dropEffect === 'none' ||
+            e.clientX <= 0 || e.clientY <= 0 ||
+            e.clientX >= window.innerWidth ||
+            e.clientY >= window.innerHeight;
+          if (outside) copyStorageToDownloads(drag);
+        }
+      };
+    });
+  } catch (e) {
+    $('#storageStatus').textContent =
+      'Phone storage could not be loaded: ' + e.message;
+    const retry = $('#storageRetryBtn');
+    if (retry) retry.classList.remove('hidden');
+  }
+}
+const storageCloseBtn2 = document.querySelector('#storageCloseBtn2');
+if (storageCloseBtn2) storageCloseBtn2.onclick = () =>
+  document.querySelector('#storageModal')?.classList.add('hidden');
+const storageCloseBtn = document.querySelector('#storageCloseBtn');
+if (storageCloseBtn) storageCloseBtn.onclick = () =>
+  $('#storageModal').classList.add('hidden');
+// Upar ek hi line mein Back, Forward, Close (rn):
+// Back = pichhle folder, Forward = agle folder.
+const storageUndoBtn = document.querySelector('#storageUndoBtn');
+if (storageUndoBtn) storageUndoBtn.onclick = () => {
+  if (storageHistIdx > 0) {
+    storageHistIdx -= 1;
+    openStorage(storageHistory[storageHistIdx], true);
+  }
+};
+const storageRedoBtn = document.querySelector('#storageRedoBtn');
+if (storageRedoBtn) storageRedoBtn.onclick = () => {
+  if (storageHistIdx < storageHistory.length - 1) {
+    storageHistIdx += 1;
+    openStorage(storageHistory[storageHistIdx], true);
+  }
+};
+const storageRetryBtn = document.querySelector('#storageRetryBtn');
+if (storageRetryBtn) storageRetryBtn.onclick = () =>
+  openStorage(storageCurPath);
+const storagePermBtn = document.querySelector('#storagePermBtn');
+if (storagePermBtn) storagePermBtn.onclick = () => {
+  status('Opening All Files Access settings on your phone…');
+  cmd('open_all_files_access');
+  // Phone par Allow karne ke baad storage khud dobara khule —
+  // rn ko baar-baar click na karna pade.
+  let tries = 0;
+  const iv = setInterval(() => {
+    tries += 1;
+    const modal = $('#storageModal');
+    const perm = $('#storagePerm');
+    if (!modal || modal.classList.contains('hidden') ||
+        tries > 12 || (perm && perm.classList.contains('hidden'))) {
+      clearInterval(iv); return;
+    }
+    openStorage(storageCurPath);
+  }, 5000);
+};
+
+// Drag-drop copy (rn): phone storage ki file kheench kar
+// kahin bhi chhodo — is zone par, MyDesk window mein kahin
+// bhi, ya bahar desktop par — file hamesha Mac Downloads
+// folder mein hi copy hogi, progress event notice mein.
+// Koi Copy/Download button nahi hai.
+async function copyStorageToDownloads(drag) {
+  const st = document.querySelector('#storageStatus');
+  if (st) st.textContent =
+    `Copying ${drag.name} to Mac Downloads…`;
+  try {
+    const d = await post('/api/local/device-file-save',
+      { name: drag.name, path: drag.path, dir: !!drag.dir });
+    if (st) st.textContent = d.message ||
+      (d.saved ? `Copied to Mac Downloads: ${drag.name} ✓`
+        : `Copying ${drag.name} to Mac Downloads — ` +
+          'progress is in the transfer bar');
+    status(`Copying ${drag.name} to Mac Downloads`);
+  } catch (err) {
+    if (st) st.textContent =
+      'Copy could not start: ' + err.message;
+  }
+}
+(function () {
+  const modal = document.querySelector('#storageModal');
+  if (!modal) return;
+  const zone = document.createElement('div');
+  zone.id = 'storageDropZone';
+  zone.className = 'hidden';
+  zone.textContent =
+    'Drop anywhere — file copies to Mac Downloads';
+  document.body.appendChild(zone);
+  const finishDrop = async (e) => {
+    e.preventDefault();
+    zone.classList.add('hidden');
+    zone.classList.remove('over');
+    const drag = window._storageDrag;
+    if (!drag || !drag.path || drag.dropped) return;
+    drag.dropped = true;
+    window._storageDrag = null;
+    // Storage window ke ANDAR drop = Dropbox khule,
+    // file Dropbox mein (rn). Bahar drop = Downloads.
+    if (modal.contains(e.target)) {
+      const st = document.querySelector('#storageStatus');
+      if (st) st.textContent =
+        `Adding ${drag.name} to Drop…`;
+      try {
+        const d = await post(
+          '/api/local/device-file-to-dropbox',
+          { name: drag.name, path: drag.path,
+            dir: !!drag.dir });
+        if (st) st.textContent = d.message || d.error || '';
+      } catch (err) {
+        if (st) st.textContent =
+          'Drop add could not start: ' + err.message;
+      }
+    } else copyStorageToDownloads(drag);
+  };
+  zone.ondragover = (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    zone.classList.add('over');
+  };
+  zone.ondragleave = () => zone.classList.remove('over');
+  zone.ondrop = finishDrop;
+  // Window mein kahin bhi drop = Downloads copy (rn).
+  document.addEventListener('dragover', (e) => {
+    if (window._storageDrag) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  document.addEventListener('drop', (e) => {
+    if (window._storageDrag) finishDrop(e);
+  });
+})();
+
+// Space preview (rn): Finder Quick Look jaisa — storage mein
+// file select karke Space dabao, photo/video/pdf/text
+// preview khule; dobara Space ya Esc band.
+let previewOpenFor = '';
+function closePreview() {
+  previewOpenFor = '';
+  document.querySelector('#previewOverlay')?.remove();
+}
+async function openPreview(el) {
+  const name = el.dataset.name, path = el.dataset.path;
+  if (previewOpenFor === path) { closePreview(); return; }
+  closePreview();
+  previewOpenFor = path;
+  const ov = document.createElement('div');
+  ov.id = 'previewOverlay';
+  ov.innerHTML = '<div class="preview-box">' +
+    '<div class="preview-head"><b>' + escHtml(name) + '</b>' +
+    '<span class="muted">Space / Esc to close</span>' +
+    '<button class="btn" type="button" id="previewCloseBtn" ' +
+    'title="Close">✕</button></div>' +
+    '<div class="preview-body muted">Loading preview from ' +
+    'phone…</div></div>';
+  document.body.appendChild(ov);
+  ov.querySelector('#previewCloseBtn').onclick = closePreview;
+  ov.onclick = (e) => { if (e.target === ov) closePreview(); };
+  const body = ov.querySelector('.preview-body');
+  try {
+    const d = await post('/api/local/device-file-preview',
+      { name, path });
+    if (previewOpenFor !== path) return;
+    if (!d.ok) { body.textContent = d.error; return; }
+    // Tauri port: relative preview URL -> Rust backend origin
+    if (d.url) d.url = window.__mydeskApiUrl(d.url);
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    if (['jpg','jpeg','png','gif','webp','bmp','svg','heic']
+        .includes(ext))
+      body.innerHTML = '<img class="preview-media" src="' +
+        d.url + '" alt="">';
+    else if (['mp4','mov','webm','m4v'].includes(ext))
+      body.innerHTML = '<video class="preview-media" ' +
+        'controls autoplay src="' + d.url + '"></video>';
+    else if (['mp3','wav','m4a','ogg'].includes(ext))
+      body.innerHTML = '<audio controls autoplay src="' +
+        d.url + '"></audio>';
+    else if (ext === 'pdf')
+      body.innerHTML = '<iframe class="preview-frame" src="' +
+        d.url + '"></iframe>';
+    else if (['txt','md','log','json','csv','xml','html']
+        .includes(ext)) {
+      const t = await (await fetch(d.url)).text();
+      body.innerHTML = '<pre class="preview-text">' +
+        escHtml(t.slice(0, 200000)) + '</pre>';
+    } else
+      body.textContent = 'No preview for this file type — ' +
+        'drag it to copy it to Mac Downloads.';
+  } catch (e) { body.textContent = e.message; }
+}
+document.addEventListener('keydown', (e) => {
+  const modal = document.querySelector('#storageModal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  if (e.key === 'Escape' && previewOpenFor) {
+    closePreview(); return;
+  }
+  if (e.key !== ' ' || e.target.closest('input,textarea'))
+    return;
+  const el = document.querySelector('.storage-item.selected') ||
+    document.activeElement?.closest?.('.storage-item');
+  if (!el || el.dataset.dir) return;
+  e.preventDefault();
+  openPreview(el);
+});
+
+// Clear all notifications ek click (rn): Mac list saaf,
+// phone par bhi dismiss sync.
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.id === 'notifHistoryBtn') {
+    window._notifHistoryMode = !window._notifHistoryMode;
+    const list = $('#notifList');
+    if (list) list.dataset.sig = '';
+    pollState();
+  }
+  if (e.target && e.target.id === 'notifClearAll') {
+    post('/api/local/notification-dismiss', { all: true })
+      .catch(() => {});
+  }
+});
+
+
+// PDF Tool (purana Image Tool v4.19 mein delete;
+// naya sketch Image Tool neeche alag hai).
+// Offline, result Mac Downloads mein save hota hai.
+const TOOL_DEFS = {
+  pdf: { title: 'PDF Tool', upload: 'Upload PDF', accept: '.pdf,application/pdf',
+    icon: '<svg viewBox="0 0 48 48"><path d="M10 3h19l9 9v30a3 3 0 0 1-3 3H10a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z" fill="#dc2626"/><path d="M29 3v10h9z" fill="#fecaca"/><text x="22.5" y="35" text-anchor="middle" font-family="Arial" font-size="12" font-weight="800" fill="#fff">PDF</text></svg>',
+    // v4.14 (rn): PDF to Image remove.
+    options: [['pdf-compress','Compress']] },
+};
+let toolsMode = 'pdf', toolsOperation = 'pdf-compress', toolsFiles = [];
+// v4.13 (rn): clickable side-by-side options (dropdown nahi).
+let toolsSaveFormatVal = 'pdf';
+let toolsPendingId = '';
+// v4.16 (rn): protected PDF preview lock screen se unlock;
+// wahi password Compress mein use hota hai,
+// neeche alag Password bar nahi.
+let toolsProtected = false, toolsUnlockedPassword = '',
+  toolsUnlockedFile = null;
+function paintChips(box, options, current, onPick) {
+  box.innerHTML = '';
+  for (const [value, label] of options) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'tools-chip' +
+      (value === current ? ' selected' : '');
+    b.dataset.value = value; b.textContent = label;
+    b.setAttribute('aria-pressed', value === current ? 'true' : 'false');
+    b.onclick = () => onPick(value);
+    box.appendChild(b);
+  }
+}
+function openToolsPanel() {
+  // v4.11 (rn): PDF mein Select option nahi, default
+  // Compress PDF; dropdown se change kar sakte hain.
+  toolsMode = 'pdf';
+  toolsOperation = 'pdf-compress';
+  toolsFiles = [];
+  const def = TOOL_DEFS.pdf, panel = $('#toolsPanel');
+  closePhonePanels();
+  panel.classList.remove('hidden');
+  $('#toolsTitle').textContent = def.title;
+  $('#toolsIcon').innerHTML = def.icon;
+  $('#toolsUploadBtn').textContent = def.upload;
+  $('#toolsFileInput').accept = def.accept;
+  $('#toolsFileInput').multiple = false;
+  showToolsPreview([]);
+  $('#toolsStatus').textContent = '';
+  toolsPendingId = '';
+  // v4.15 (rn): Save to Mac/Phone sabse bottom hamesha show;
+  // Target KB prefilled nahi, blank.
+  $('#toolsSaveMacBtn').disabled = true;
+  $('#toolsSavePhoneBtn').disabled = true;
+  $('#toolsTargetKb').value = '';
+  toolsProtected = false; toolsUnlockedPassword = '';
+  toolsUnlockedFile = null; $('#toolsUnlockPassword').value = '';
+  // v4.18 (rn): Choose action section remove, settings direct.
+  paintToolFields();
+}
+function selectToolOperation(op) {
+  toolsOperation = op;
+  toolsPendingId = '';
+  $('#toolsSaveMacBtn').disabled = true;
+  $('#toolsSavePhoneBtn').disabled = true;
+  paintToolFields();
+}
+function estimatedPdfSize(bytes, quality) {
+  // v4.22 (rn): percentage bar gaya — sirf Custom KB.
+  // Custom enter = exact utna (original se bada nahi),
+  // blank = default live estimate.
+  const entered = Number($('#toolsTargetKb').value) || 0;
+  if (entered > 0)
+    return Math.min(entered, Math.ceil(bytes / 1024)) * 1024;
+  const ratio = Math.min(0.92, Math.max(0.30,
+    0.30 + quality / 100 * 0.62));
+  // rn: live size hi saved exact size (poora KB).
+  return Math.ceil(Math.min(bytes,
+    Math.round(bytes * ratio)) / 1024) * 1024;
+}
+function paintToolsEstimate() {
+  const el = $('#toolsEstimate');
+  const pdfShow = toolsFiles.length > 0;
+  el.classList.toggle('hidden', !pdfShow);
+  const est = pdfShow ? estimatedPdfSize(toolsFiles[0].size, 72) : 0;
+  el.textContent = est ? 'After ' + formatToolSize(est) : '';
+  // v4.22 (rn): minimum/maximum criteria delete — chhota
+  // target bhi chalega, Compress kabhi size par block nahi.
+  $('#toolsRunBtn').disabled = !pdfShow;
+  $('#toolsTargetKb').disabled = !pdfShow;
+  document.querySelectorAll('#toolsSaveFormat .tools-chip').forEach(b=>b.disabled=!pdfShow);
+  // v4.22 (rn): jo change karo upar live preview turant
+  // badle — Custom KB badalte hi preview quality/size
+  // ka asar dikhe, bina button click.
+  if (pdfShow) {
+    $('#toolsPreview').style.filter = ''; // rn v4.37: original quality preview, blur nahi
+  }
+}
+function paintToolFields() {
+  // v4.20 (rn): PDF UI Image Tool jaisa, settings direct.
+  $('#toolsFields').classList.remove('hidden');
+  $('#toolsRunBtn').classList.remove('hidden');
+  $('#toolsRunBtn').textContent = 'Compress';
+  paintToolsSaveFormat();
+  paintToolsEstimate();
+}
+function toolsInvalidatePending() {
+  if (!toolsPendingId) return;
+  toolsPendingId = '';
+  $('#toolsSaveMacBtn').disabled = true;
+  $('#toolsSavePhoneBtn').disabled = true;
+  $('#toolsStatus').textContent =
+    'Settings changed — press Compress again';
+}
+function paintToolsSaveFormat() {
+  const formats = [['pdf','PDF'],['png','PNG'],['jpeg','JPEG']];
+  if (!formats.some(([v]) => v === toolsSaveFormatVal))
+    toolsSaveFormatVal = formats[0][0];
+  paintChips($('#toolsSaveFormat'), formats, toolsSaveFormatVal,
+    (v) => { if (v !== toolsSaveFormatVal)
+        toolsInvalidatePending();
+      toolsSaveFormatVal = v; paintToolsSaveFormat();
+      paintToolsEstimate();
+      $('#toolsSaveRow').classList.remove('hidden');
+      $('#toolsSaveRow').scrollIntoView({ block: 'end' }); });
+}
+$('#toolsCloseBtn').onclick = () => $('#toolsPanel').classList.add('hidden');
+$('#toolsUploadBtn').onclick = () => $('#toolsFileInput').click();
+let toolsPreviewUrl = ''; let toolsPreviewPage = 1; let toolsPreviewScale = 1;
+function formatToolSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+}
+// v4.09 (rn): upload par preview + real-time size;
+// PDF tool mein sirf PDF accept, baaki reject.
+function showToolsPreview(files) {
+  const wrap = $('#toolsPreviewWrap'), frame = $('#toolsPreview'), size = $('#toolsFileSize');
+  if (toolsPreviewUrl) URL.revokeObjectURL(toolsPreviewUrl);
+  toolsPreviewUrl = '';
+  if (!files.length) {
+    wrap.classList.add('hidden'); size.classList.add('hidden');
+    $('#toolsLock').classList.add('hidden');
+    frame.removeAttribute('src');
+    return;
+  }
+  toolsPreviewUrl = URL.createObjectURL(files[0]); toolsPreviewPage = 1; toolsPreviewScale = 1;
+  frame.style.transform = '';
+  const locked = toolsProtected && !toolsUnlockedFile;
+  $('#toolsLock').classList.toggle('hidden', !locked);
+  frame.classList.toggle('hidden', locked);
+  if (!locked) frame.src = toolsPreviewUrl + '#page=1&view=Fit&toolbar=0&navpanes=0&scrollbar=0';
+  wrap.classList.remove('hidden');
+  const total = files.reduce((a, f) => a + f.size, 0);
+  size.textContent = 'Before Size ' + formatToolSize(total);
+  size.classList.remove('hidden');
+}
+
+$('#toolsFileInput').onchange = async (e) => {
+  const chosen = [...e.target.files];
+  const valid = chosen.filter(f =>
+    f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+  if (valid.length !== chosen.length)
+    $('#toolsStatus').textContent =
+      'Only PDF files are supported in PDF Tool — ' +
+      'please choose a PDF file.';
+  toolsFiles = valid;
+  // v4.16 (rn): nayi file par target blank, purana unlock clear.
+  $('#toolsTargetKb').value = '';
+  toolsProtected = false; toolsUnlockedPassword = '';
+  toolsUnlockedFile = null; $('#toolsUnlockPassword').value = '';
+  $('#toolsLockError').textContent = '';
+  if (toolsFiles.length) {
+    try {
+      const buf = await toolsFiles[0].arrayBuffer();
+      const text = new TextDecoder('iso-8859-1').decode(buf);
+      toolsProtected = text.includes('/Encrypt');
+      const mb = text.match(
+        /\/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]/);
+      if (mb) {
+        const pw = Math.abs(Number(mb[3]) - Number(mb[1]));
+        const ph = Math.abs(Number(mb[4]) - Number(mb[2]));
+        if (pw > 0 && ph > 0)
+          $('#toolsPreviewWrap').style.setProperty(
+            '--pdf-ratio', String(pw / ph));
+      }
+    } catch { toolsProtected = false; }
+  }
+  showToolsPreview(toolsFiles); paintToolsEstimate();
+  e.target.value = '';
+};
+$('#toolsTargetKb').oninput = () => {
+  toolsInvalidatePending(); paintToolsEstimate();
+};
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = reject; r.readAsDataURL(file);
+  });
+}
+// v4.16 (rn): preview lock screen se hi PDF unlock.
+async function unlockToolsPdf() {
+  const pwd = $('#toolsUnlockPassword').value;
+  const err = $('#toolsLockError');
+  if (!pwd) { err.textContent = 'Enter the password first'; return; }
+  err.textContent = ''; $('#toolsUnlockBtn').disabled = true;
+  try {
+    const result = await post('/api/local/tool', {
+      tool: 'remove-password', saveFormat: 'pdf', returnData: true,
+      password: pwd,
+      files: [{ name: toolsFiles[0].name,
+        data: await fileToBase64(toolsFiles[0]) }],
+    });
+    const bytes = Uint8Array.from(atob(result.data),
+      (c) => c.charCodeAt(0));
+    toolsUnlockedPassword = pwd;
+    toolsUnlockedFile = new File([bytes], toolsFiles[0].name,
+      { type: 'application/pdf' });
+    showToolsPreview([toolsUnlockedFile]);
+    // Original size purani (protected) file ka hi rahe.
+    $('#toolsFileSize').textContent = 'Before Size ' +
+      formatToolSize(toolsFiles[0].size);
+    paintToolsEstimate();
+  } catch (e) { err.textContent = e.message; }
+  finally { $('#toolsUnlockBtn').disabled = false; }
+}
+$('#toolsUnlockBtn').onclick = unlockToolsPdf;
+$('#toolsUnlockPassword').onkeydown = (e) => {
+  if (e.key === 'Enter') unlockToolsPdf();
+};
+$('#toolsRunBtn').onclick = async () => {
+  const st = $('#toolsStatus');
+  try {
+    if (!toolsFiles.length) throw new Error('Upload a PDF first');
+    if (!toolsOperation) throw new Error('Choose an option first');
+    // v4.22 (rn): min/max criteria nahi — koi bhi Custom KB.
+    if (toolsProtected &&
+        !toolsUnlockedPassword)
+      throw new Error('Unlock the PDF in the preview first');
+    st.textContent = 'Working…';
+    $('#toolsRunBtn').disabled = true;
+    const files = [];
+    for (const f of toolsFiles) {
+      // v4.16: Compress unlocked PDF par wahi password se.
+      const src = toolsOperation === 'pdf-compress' &&
+        toolsUnlockedFile ? toolsUnlockedFile : f;
+      files.push({ name: f.name, data: await fileToBase64(src) });
+    }
+    const result = await post('/api/local/tool', {
+      tool: toolsOperation, files,
+      saveFormat: toolsSaveFormatVal,
+      // v4.13 (rn): process par auto-save nahi.
+      pending: true,
+      removePassword: true,
+      password: toolsUnlockedPassword,
+      page: '', pages: '',
+      quality: 72,
+      // rn: compressed output estimated size se upar nahi
+      targetKb: Number($('#toolsTargetKb').value) > 0
+        ? Math.round(estimatedPdfSize(toolsFiles[0].size, 72)
+            / 1024)
+        : toolsFiles.length
+        ? Math.round(estimatedPdfSize(toolsFiles[0].size, 72)
+            / 1024) : 0,
+      // v4.14 (rn): target exact, zyada nahi.
+      // rn: har setting ka live size hi saved exact size.
+      targetExact: toolsOperation === 'pdf-compress',
+    });
+    toolsPendingId = result.pendingId || '';
+    $('#toolsSaveMacBtn').disabled = !toolsPendingId;
+    $('#toolsSavePhoneBtn').disabled = !toolsPendingId;
+    // v4.15 (rn): Save buttons ke neeche Ready text nahi;
+    // before/after size upar preview ke neeche size-row mein.
+    st.textContent = '';
+    if (result.size) {
+      const est = $('#toolsEstimate');
+      est.textContent = 'After ' + formatToolSize(result.size);
+      est.classList.remove('hidden');
+    }
+  } catch (e) {
+    st.textContent = e.message;
+  } finally {
+    $('#toolsRunBtn').disabled = !pdfShow;
+  $('#toolsTargetKb').disabled = !pdfShow;
+  document.querySelectorAll('#toolsSaveFormat .tools-chip').forEach(b=>b.disabled=!pdfShow);
+  }
+};
+
+// v4.13 (rn): final save bottom ke do option se.
+async function saveToolsPending(destination) {
+  const st = $('#toolsStatus');
+  if (!toolsPendingId) return;
+  $('#toolsSaveMacBtn').disabled = true;
+  $('#toolsSavePhoneBtn').disabled = true;
+  try {
+    const result = await post('/api/local/tool-save',
+      { pendingId: toolsPendingId, destination });
+    toolsPendingId = '';
+    st.textContent = result.message || 'Saved';
+    status(st.textContent);
+  } catch (e) {
+    st.textContent = e.message;
+  } finally {
+    $('#toolsSaveMacBtn').disabled = false;
+    $('#toolsSavePhoneBtn').disabled = false;
+  }
+}
+$('#toolsSaveMacBtn').onclick = () => saveToolsPending('mac');
+$('#toolsSavePhoneBtn').onclick = () => saveToolsPending('phone');
+
+// v4.15 (rn): Mac preview mouse/trackpad pinch zoom
+// in/out (trackpad pinch = ctrl+wheel; Safari gesture bhi).
+(function () {
+  const wrap = $('#toolsPreviewWrap');
+  const apply = () => {
+    const el = $('#toolsPreview');
+    el.style.transform = `scale(${toolsPreviewScale})`;
+  };
+  wrap.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    toolsPreviewScale = Math.min(4, Math.max(1,
+      toolsPreviewScale * Math.exp(-e.deltaY * 0.01)));
+    apply();
+  }, { passive: false });
+  let gesture0 = 1;
+  wrap.addEventListener('gesturestart', (e) => {
+    e.preventDefault(); gesture0 = toolsPreviewScale;
+  });
+  wrap.addEventListener('gesturechange', (e) => {
+    e.preventDefault();
+    toolsPreviewScale = Math.min(4, Math.max(1,
+      gesture0 * e.scale));
+    apply();
+  });
+})();
+
+// v4.10 (rn): PDF preview left-right swipe pages +
+// two-finger pinch zoom in/out.
+(function(){
+  const wrap = $('#toolsPreviewWrap');
+  let sx=0, sy=0, pinch0=0, scale0=1;
+  const dist=t=>Math.hypot(t[0].clientX-t[1].clientX,
+    t[0].clientY-t[1].clientY);
+  wrap.addEventListener('touchstart', e=>{
+    if(e.touches.length===2){pinch0=dist(e.touches);scale0=toolsPreviewScale;}
+    else if(e.touches.length===1){sx=e.touches[0].clientX;sy=e.touches[0].clientY;}
+  },{passive:true});
+  wrap.addEventListener('touchmove', e=>{
+    if(e.touches.length===2 && pinch0){
+      e.preventDefault();
+      toolsPreviewScale=Math.min(4,Math.max(1,
+        scale0*dist(e.touches)/pinch0));
+      const el=$('#toolsPreview');
+      el.style.transform=`scale(${toolsPreviewScale})`;
+      el.style.transformOrigin='center center';
+    }
+  },{passive:false});
+  wrap.addEventListener('touchend', e=>{
+    if(!toolsPreviewUrl||e.changedTouches.length!==1)return;
+    const dx=e.changedTouches[0].clientX-sx;
+    const dy=e.changedTouches[0].clientY-sy;
+    if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)){
+      toolsPreviewPage=Math.max(1,toolsPreviewPage+(dx<0?1:-1));
+      $('#toolsPreview').src=toolsPreviewUrl+'#page='+toolsPreviewPage+'&view=Fit&toolbar=0&navpanes=0&scrollbar=0';
+    }
+  },{passive:true});
+})();
+
+// v4.19 (rn sketch): NEW Image Tool — purana delete,
+// same home symbol. Sirf sketch wali settings.
+// v4.20 (rn, sirf Mac): Size unit Pixel/mm/cm + right
+// side on/off toggle; off ya unit select na ho to
+// Height/Width/DPI disabled. Format badalne par purana
+// pending save nahi hoga. Live size original se zyada
+// kabhi nahi, saved size wahi exact.
+let imageToolFile = null, imageToolDpiVal = 0,
+  imageToolFormatVal = 'jpg', imageToolPendingId = '',
+  imageToolSizeOn = false, imageToolUnitVal = '',
+  imageToolNaturalW = 0, imageToolNaturalH = 0;
+function imageToolEffectiveDpi() {
+  const dpi = imageToolDpiVal === -1
+    ? Number($('#imageToolDpiCustom').value) || 0
+    : imageToolDpiVal;
+  return dpi > 0 ? dpi : 72;
+}
+// px <-> unit conversion ek hi DPI formula se, dono
+// Height/Width par same (purana 1.3/110 mismatch nahi).
+function imageToolPxToUnit(px, unit) {
+  if (unit === 'mm') return px / imageToolEffectiveDpi() * 25.4;
+  if (unit === 'cm') return px / imageToolEffectiveDpi() * 2.54;
+  return px;
+}
+function imageToolUnitToPx(v, unit) {
+  if (unit === 'mm') return v / 25.4 * imageToolEffectiveDpi();
+  if (unit === 'cm') return v / 2.54 * imageToolEffectiveDpi();
+  return v;
+}
+function imageToolDimsPx() {
+  if (imageToolSizeOn && imageToolUnitVal) {
+    return {
+      w: Math.round(imageToolUnitToPx(
+        Number($('#imageToolWidth').value) || 0,
+        imageToolUnitVal)),
+      h: Math.round(imageToolUnitToPx(
+        Number($('#imageToolHeight').value) || 0,
+        imageToolUnitVal)),
+    };
+  }
+  return { w: imageToolNaturalW, h: imageToolNaturalH };
+}
+function imageToolAfterKb() {
+  if (!imageToolFile) return 0;
+  const capKb = Math.max(1,
+    Math.ceil(imageToolFile.size / 1024));
+  const custom = Number($('#imageToolCustomKb').value) || 0;
+  if (custom > 0)
+    return Math.min(capKb, Math.max(1, Math.round(custom)));
+  const { w, h } = imageToolDimsPx();
+  const q = 99; // v4.22: percentage bar gaya, internal default
+  const bpp = imageToolFormatVal === 'png' ? 1.15
+    : 0.06 + q / 100 * 0.34;
+  const est = w && h ? Math.round(w * h * bpp)
+    : Math.round(imageToolFile.size * q / 100);
+  return Math.max(1, Math.ceil(Math.min(imageToolFile.size, est) / 1024));
+}
+function imageToolInvalidatePending() {
+  if (!imageToolPendingId) return;
+  imageToolPendingId = '';
+  $('#imageToolSaveMacBtn').disabled = true;
+  $('#imageToolSavePhoneBtn').disabled = true;
+  $('#imageToolStatus').textContent =
+    'Settings changed — press Compress again';
+}
+function paintImageTool() {
+  $('#imageToolSize').textContent = imageToolFile
+    ? 'Size ' + formatToolSize(imageToolFile.size) : '';
+  $('#imageToolAfter').textContent = imageToolFile
+    ? 'After ' + imageToolAfterKb() + ' KB' : '';
+  // v4.22 (rn): live preview — Height/Width/unit/DPI/
+  // Custom KB/format jo bhi badle, upar preview turant
+  // naye size/aspect/quality par dikhe, bina button click.
+  if (imageToolFile && imageToolNaturalW) {
+    const dims = imageToolDimsPx();
+    const w = dims.w || imageToolNaturalW;
+    const h = dims.h || imageToolNaturalH;
+    const wrap = $('#imageToolPreviewWrap');
+    wrap.style.setProperty('--img-ratio', String(w / h));
+    // v4.32: preview width/height CSS se window ke saath
+    // responsive hai; inline width preview ko crop/squeeze
+    // kar deti thi. Image hamesha poori dikhegi (contain).
+    wrap.style.width = '';
+    $('#imageToolPreview').style.filter = ''; // rn v4.37: original quality
+  }
+  const sizeReady = !!imageToolFile && imageToolSizeOn && !!imageToolUnitVal;
+  $('#imageToolUnit').disabled = !imageToolFile || !imageToolSizeOn;
+  $('#imageToolSizeToggle').disabled = !imageToolFile;
+  $('#imageToolCustomKb').disabled = !imageToolFile;
+  $('#imageToolCompressBtn').disabled = !imageToolFile;
+  document.querySelectorAll('#imageToolSaveFormat .tools-chip').forEach(b=>b.disabled=!imageToolFile);
+  $('#imageToolSizeToggle')
+    .setAttribute('aria-checked', String(imageToolSizeOn));
+  const sizeState = $('#imageToolSizeState');
+  if (sizeState) sizeState.textContent =
+    imageToolSizeOn ? 'Enable' : 'Disable';
+  $('#imageToolHeight').disabled = !sizeReady;
+  $('#imageToolWidth').disabled = !sizeReady;
+  document.querySelectorAll('#imageToolDpi .tools-chip')
+    .forEach(b => {
+      b.disabled = !sizeReady;
+      b.classList.toggle('selected',
+        String(imageToolDpiVal) === b.dataset.value ||
+        (imageToolDpiVal === -1 && b.dataset.value === 'custom'));
+    });
+  $('#imageToolDpiCustom').disabled = !sizeReady;
+  $('#imageToolDpiCustom').classList.toggle('hidden',
+    imageToolDpiVal !== -1);
+  document.querySelectorAll('#imageToolSaveFormat .tools-chip')
+    .forEach(b => b.classList.toggle('selected',
+      b.dataset.value === imageToolFormatVal));
+}
+function openImageToolPanel() {
+  closePhonePanels();
+  // v4.33 (rn): har fresh open par Size Disable —
+  // Height/Width/DPI tab tak disabled jab tak Enable na ho.
+  imageToolSizeOn = false;
+  imageToolUnitVal = '';
+  const unitSel = $('#imageToolUnit');
+  if (unitSel) unitSel.value = '';
+  $('#imageToolPanel').classList.remove('hidden');
+  paintImageTool();
+}
+$('#imageToolCloseBtn').onclick = () =>
+  $('#imageToolPanel').classList.add('hidden');
+$('#imageToolUploadBtn').onclick = () =>
+  $('#imageToolFileInput').click();
+// v4.32 (rn): preview crop after upload — drag on the preview
+// to select, Crop applies it to the file Compress will use,
+// Reset brings the original back. Preview itself always shows
+// the full image (object-fit: contain, never cut).
+let imageToolOriginalFile = null;
+let imageToolCropSel = null;   // fractions of displayed image
+let imageToolCropDrag = null;
+function imageToolShowFile(file, keepOriginal) {
+  imageToolFile = file;
+  if (!keepOriginal) imageToolOriginalFile = file;
+  imageToolPendingId = '';
+  imageToolNaturalW = 0; imageToolNaturalH = 0;
+  imageToolCropSel = null;
+  $('#imageToolCropBox').classList.add('hidden');
+  $('#imageToolCropBtn').disabled = true;
+  $('#imageToolCropResetBtn').disabled =
+    !imageToolOriginalFile || file === imageToolOriginalFile;
+  $('#imageToolSaveMacBtn').disabled = true;
+  $('#imageToolSavePhoneBtn').disabled = true;
+  if (file) {
+    const img = $('#imageToolPreview');
+    img.onload = () => {
+      imageToolNaturalW = img.naturalWidth;
+      imageToolNaturalH = img.naturalHeight;
+      const unit = imageToolUnitVal || 'px';
+      const fmt = (px) => unit === 'px' ? px
+        : Math.round(imageToolPxToUnit(px, unit) * 10) / 10;
+      $('#imageToolWidth').value = fmt(img.naturalWidth);
+      $('#imageToolHeight').value = fmt(img.naturalHeight);
+      $('#imageToolPreviewWrap').style.setProperty(
+        '--img-ratio',
+        String(img.naturalWidth / img.naturalHeight));
+      paintImageTool();
+    };
+    img.src = URL.createObjectURL(file);
+    $('#imageToolPreviewWrap').classList.remove('hidden');
+    $('#imageToolCropRow').classList.remove('hidden');
+  } else {
+    $('#imageToolPreviewWrap').classList.add('hidden');
+    $('#imageToolCropRow').classList.add('hidden');
+  }
+  paintImageTool();
+}
+function imageToolDisplayedRect() {
+  const wrap = $('#imageToolPreviewWrap');
+  const r = wrap.getBoundingClientRect();
+  if (!imageToolNaturalW || !imageToolNaturalH) return r;
+  const ratio = imageToolNaturalW / imageToolNaturalH;
+  let w = r.width, h = w / ratio;
+  if (h > r.height) { h = r.height; w = h * ratio; }
+  return { left: r.left + (r.width - w) / 2,
+    top: r.top + (r.height - h) / 2, width: w, height: h,
+    wrapLeft: r.left, wrapTop: r.top };
+}
+function paintImageToolCropBox() {
+  const box = $('#imageToolCropBox');
+  if (!imageToolCropSel) { box.classList.add('hidden'); return; }
+  const d = imageToolDisplayedRect();
+  const x0 = Math.min(imageToolCropSel.x0, imageToolCropSel.x1);
+  const y0 = Math.min(imageToolCropSel.y0, imageToolCropSel.y1);
+  const x1 = Math.max(imageToolCropSel.x0, imageToolCropSel.x1);
+  const y1 = Math.max(imageToolCropSel.y0, imageToolCropSel.y1);
+  box.style.left = (d.left - d.wrapLeft + x0 * d.width) + 'px';
+  box.style.top = (d.top - d.wrapTop + y0 * d.height) + 'px';
+  box.style.width = ((x1 - x0) * d.width) + 'px';
+  box.style.height = ((y1 - y0) * d.height) + 'px';
+  box.classList.remove('hidden');
+  $('#imageToolCropBtn').disabled =
+    (x1 - x0) < 0.02 || (y1 - y0) < 0.02;
+}
+(() => {
+  const wrap = $('#imageToolPreviewWrap');
+  const frac = (e) => {
+    const d = imageToolDisplayedRect();
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - d.left) / d.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - d.top) / d.height)),
+    };
+  };
+  wrap.addEventListener('pointerdown', (e) => {
+    if (!imageToolFile) return;
+    e.preventDefault();
+    wrap.setPointerCapture(e.pointerId);
+    const f = frac(e);
+    imageToolCropDrag = f;
+    imageToolCropSel = { x0: f.x, y0: f.y, x1: f.x, y1: f.y };
+    paintImageToolCropBox();
+  });
+  wrap.addEventListener('pointermove', (e) => {
+    if (!imageToolCropDrag) return;
+    const f = frac(e);
+    imageToolCropSel.x1 = f.x; imageToolCropSel.y1 = f.y;
+    paintImageToolCropBox();
+  });
+  const end = () => { imageToolCropDrag = null; };
+  wrap.addEventListener('pointerup', end);
+  wrap.addEventListener('pointercancel', end);
+})();
+$('#imageToolCropBtn').onclick = async () => {
+  if (!imageToolFile || !imageToolCropSel ||
+      !imageToolNaturalW) return;
+  const x0 = Math.min(imageToolCropSel.x0, imageToolCropSel.x1);
+  const y0 = Math.min(imageToolCropSel.y0, imageToolCropSel.y1);
+  const x1 = Math.max(imageToolCropSel.x0, imageToolCropSel.x1);
+  const y1 = Math.max(imageToolCropSel.y0, imageToolCropSel.y1);
+  const sx = Math.round(x0 * imageToolNaturalW);
+  const sy = Math.round(y0 * imageToolNaturalH);
+  const sw = Math.max(1, Math.round((x1 - x0) * imageToolNaturalW));
+  const sh = Math.max(1, Math.round((y1 - y0) * imageToolNaturalH));
+  try {
+    const bmp = await createImageBitmap(imageToolFile);
+    const canvas = document.createElement('canvas');
+    canvas.width = sw; canvas.height = sh;
+    canvas.getContext('2d').drawImage(bmp, sx, sy, sw, sh,
+      0, 0, sw, sh);
+    const type = imageToolFile.type === 'image/png'
+      ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise((r) =>
+      canvas.toBlob(r, type, 0.95));
+    if (!blob) throw new Error('Crop failed — try again');
+    const ext = type === 'image/png' ? '.png' : '.jpg';
+    const name = imageToolFile.name
+      .replace(/\.(jpe?g|png)$/i, '') + '-crop' + ext;
+    imageToolShowFile(new File([blob], name, { type }), true);
+    $('#imageToolStatus').textContent =
+      `Cropped to ${sw} × ${sh} — now press Compress`;
+  } catch (err) {
+    $('#imageToolStatus').textContent = err.message;
+  }
+};
+$('#imageToolCropResetBtn').onclick = () => {
+  if (!imageToolOriginalFile) return;
+  imageToolShowFile(imageToolOriginalFile, true);
+  $('#imageToolStatus').textContent = 'Original image restored';
+};
+$('#imageToolFileInput').onchange = (e) => {
+  const f = e.target.files[0];
+  const valid = f && ((f.type === 'image/jpeg' ||
+    f.type === 'image/png') ||
+    /\.(jpe?g|png)$/i.test(f.name)) ? f : null;
+  $('#imageToolStatus').textContent = valid
+    ? '' : (f ? 'Only image files (JPG/PNG) are supported ' +
+      'in Image Tool — please choose an image file.' : '');
+  imageToolShowFile(valid, false);
+  e.target.value = '';
+};
+['#imageToolHeight','#imageToolWidth','#imageToolCustomKb',
+ '#imageToolDpiCustom'].forEach(id =>
+  $(id).oninput = () => {
+    imageToolInvalidatePending(); paintImageTool();
+  });
+$('#imageToolSizeToggle').onclick = () => {
+  imageToolSizeOn = !imageToolSizeOn;
+  imageToolInvalidatePending(); paintImageTool();
+};
+$('#imageToolUnit').onchange = (e) => {
+  const oldUnit = imageToolUnitVal || 'px';
+  const newUnit = e.target.value;
+  if (newUnit && imageToolNaturalW) {
+    const cur = imageToolDimsPx();
+    const wPx = cur.w || imageToolNaturalW;
+    const hPx = cur.h || imageToolNaturalH;
+    const fmt = (px) => newUnit === 'px' ? Math.round(px)
+      : Math.round(imageToolPxToUnit(px, newUnit) * 10) / 10;
+    $('#imageToolWidth').value = fmt(wPx);
+    $('#imageToolHeight').value = fmt(hPx);
+  }
+  imageToolUnitVal = newUnit;
+  imageToolInvalidatePending(); paintImageTool();
+};
+document.querySelectorAll('#imageToolDpi .tools-chip')
+  .forEach(b => b.onclick = () => {
+    imageToolDpiVal = b.dataset.value === 'custom'
+      ? -1 : Number(b.dataset.value);
+    imageToolInvalidatePending(); paintImageTool();
+  });
+document.querySelectorAll('#imageToolSaveFormat .tools-chip')
+  .forEach(b => b.onclick = () => {
+    if (b.dataset.value !== imageToolFormatVal)
+      imageToolInvalidatePending();
+    imageToolFormatVal = b.dataset.value; paintImageTool();
+  });
+$('#imageToolCompressBtn').onclick = async () => {
+  const st = $('#imageToolStatus');
+  try {
+    if (!imageToolFile) throw new Error('Upload an image first');
+    const sizeReady = imageToolSizeOn && !!imageToolUnitVal;
+    const dpi = sizeReady ? (imageToolDpiVal === -1
+      ? Number($('#imageToolDpiCustom').value) || 0
+      : imageToolDpiVal) : 0;
+    const dims = sizeReady ? imageToolDimsPx() : { w: 0, h: 0 };
+    st.textContent = 'Working…';
+    $('#imageToolCompressBtn').disabled = true;
+    const result = await post('/api/local/tool', {
+      tool: 'image-tool', pending: true,
+      saveFormat: imageToolFormatVal,
+      quality: 99,
+      targetKb: imageToolAfterKb(), targetExact: true,
+      width: dims.w, height: dims.h,
+      dpi,
+      files: [{ name: imageToolFile.name,
+        data: await fileToBase64(imageToolFile) }],
+    });
+    const wantExt = '.' + imageToolFormatVal;
+    if (!result.files || !result.files.length ||
+        !result.files.every(f =>
+          f.toLowerCase().endsWith(wantExt)))
+      throw new Error('Save format mismatch — try again');
+    imageToolPendingId = result.pendingId || '';
+    $('#imageToolSaveMacBtn').disabled = !imageToolPendingId;
+    $('#imageToolSavePhoneBtn').disabled = !imageToolPendingId;
+    st.textContent = '';
+    if (result.size) $('#imageToolAfter').textContent =
+      'After ' + formatToolSize(result.size);
+  } catch (err) { st.textContent = err.message; }
+  finally { $('#imageToolCompressBtn').disabled = false; }
+};
+async function saveImageToolPending(destination) {
+  if (!imageToolPendingId) return;
+  try {
+    const result = await post('/api/local/tool-save',
+      { pendingId: imageToolPendingId, destination });
+    imageToolPendingId = '';
+    $('#imageToolSaveMacBtn').disabled = true;
+    $('#imageToolSavePhoneBtn').disabled = true;
+    $('#imageToolStatus').textContent = result.message || 'Saved';
+  } catch (err) {
+    $('#imageToolStatus').textContent = err.message;
+  }
+}
+$('#imageToolSaveMacBtn').onclick = () => saveImageToolPending('mac');
+$('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
+
+// ============================================================
+// v4.23 (rn final design): MyDesk Plus Mac dashboard.
+// Sirf Phone + PC cards, beech mein link symbol — Mac card
+// nahi. Phone Settings nahi, Extend PC nahi. Notifications
+// click = notification history, Clipboard click = clipboard
+// history. PDF + Image ek Tools tab mein. PC connected nahi
+// hai to PC side honest offline — mock live kabhi nahi.
+// Saare feature dashboard controls/panels se milte hain.
+// ============================================================
+(() => {
+  const dashEl = document.querySelector('#dash');
+  if (!dashEl) return;
+  let dashDevice = 'phone';        // 'phone' | 'pc'
+  let dashTab = 'dash';            // 'dash' | 'tools'
+  // v4.33 (rn): TM hamesha selected device ka; Mac TM
+  // sirf 'Mac Task Manager' button se, device reselect
+  // karte hi wapas usi device ka TM.
+  let dashTmView = 'device';      // 'device' | 'mac'
+  let dashTmData = null;
+  let dashTmAt = 0;
+  let dashSig = '';
+  let toastTimer = null;
+  const dashToast = (m) => {
+    const t = $('#dashToast');
+    t.textContent = m;
+    t.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() =>
+      t.classList.add('hidden'), 2600);
+  };
+  const pcOffline = () =>
+    dashToast(state && state.pcPaired
+      ? 'Windows PC is offline — keep MyDesk Plus open ' +
+        'on the PC on the same Wi-Fi.'
+      : 'Windows PC is not connected yet — tap Connect ' +
+        'beside Windows PC, then Allow on the PC.');
+  const needPhone = () => {
+    if (state && state.connected) return false;
+    dashToast('Phone is not connected — tap Connect ' +
+      'beside the phone name, then Allow on the phone.');
+    return true;
+  };
+  const relTime = (ts) => {
+    const s = Math.max(0,
+      Math.floor((Date.now() - Number(ts)) / 1000));
+    if (!Number.isFinite(s)) return '';
+    if (s < 60) return 'now';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    if (s < 86400) return Math.floor(s / 3600) + ' hr ago';
+    return Math.floor(s / 86400) + ' day ago';
+  };
+
+  // ---- tabs: Dashboard / Tools (PDF + Image ek tab) ----
+  function dashShowTab(tab) {
+    dashTab = tab;
+    $('#dashTabDash').classList.toggle('on', tab === 'dash');
+    $('#dashTabTools').classList.toggle('on', tab === 'tools');
+    $('#dashViewDash').classList.toggle('hidden',
+      tab !== 'dash');
+    $('#dashViewTools').classList.toggle('hidden',
+      tab !== 'tools');
+    const fmtHead = $('#dashFmtHead');
+    if (fmtHead) fmtHead.classList.toggle('hidden',
+      tab !== 'tools');
+  }
+  // Settings khuli ho to Dashboard/Tools tap = Settings
+  // band karke wapas usi tab par (logo/gear settings mein
+  // hide rehte hain, rn v4.30).
+  $('#dashTabDash').onclick = () => {
+    if (currentPage === 'settings') showPage('home');
+    dashShowTab('dash');
+  };
+  $('#dashTabTools').onclick = () => {
+    if (currentPage === 'settings') showPage('home');
+    dashShowTab('tools');
+  };
+  const dashOpenTool = (which) => {
+    $('#dashToolPdfBtn').classList.toggle('on',
+      which === 'pdf');
+    $('#dashToolImgBtn').classList.toggle('on',
+      which === 'img');
+    // v4.29 (rn): PDF/Image Tool nayi window nahi — Tools
+    // ke neeche usi window mein inline khulta hai.
+    if (which === 'pdf') openToolsPanel();
+    else openImageToolPanel();
+  };
+  $('#dashToolPdfBtn').onclick = () => dashOpenTool('pdf');
+  $('#dashToolImgBtn').onclick = () => dashOpenTool('img');
+  // v4.26 (rn): Settings gear toggle — ek click Settings
+  // open, dusra click Settings band (wapas Dashboard/Tools
+  // jahan the wahin). Gear Settings khuli ho tab bhi dikhta
+  // hai, tabs nahi dikhte.
+  $('#dashSettingsBtn').onclick = () =>
+    showPage(currentPage === 'settings' ? 'home' : 'settings');
+
+  // ---- device select ----
+  function dashSelect(dev) {
+    dashDevice = dev;
+    // Reselect = usi device ka Task Manager wapas (rn).
+    dashTmView = 'device';
+    dashSig = '';
+    dashPaint();
+  }
+  for (const [id, dev] of [['#dashDevPhone', 'phone'],
+      ['#dashDevPc', 'pc']]) {
+    const el = $(id);
+    el.onclick = () => dashSelect(dev);
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); dashSelect(dev);
+      }
+    };
+  }
+
+  // ---- Auto Clipboard Sync toggle: Settings mein (rn
+  // v4.33), wahi clipboardSync setting/gate ----
+  $('#setClipToggle').onclick = () => {
+    const on = !(settings && settings.clipboardSync);
+    saveSettings({ clipboardSync: on });
+    dashToast('Auto Clipboard Sync ' + (on ? 'ON' : 'OFF'));
+    dashSig = ''; dashPaint();
+  };
+
+  // ---- Selected device: ek hi Connect/Disconnect toggle
+  // naam ke bagal. State sirf selected device ki; Connect
+  // sirf usi device ko request bhejta hai (rn v4.33). ----
+  $('#dashDisconnectBtn').onclick = async (e) => {
+    const btn = e.currentTarget;
+    if (dashDevice === 'pc') {
+      if (!(state && state.pcConnected)) {
+        window.__mydeskConnectDevice('pc', btn);
+        return;
+      }
+      try {
+        const r = await post('/api/local/disconnect-pc', {});
+        dashToast(r.message || 'Windows PC disconnected');
+      } catch (err) { dashToast(err.message); }
+      dashSig = ''; dashPaint(); pollState();
+      return;
+    }
+    if (!(state && state.connected)) {
+      window.__mydeskConnectDevice('phone', btn);
+      return;
+    }
+    phoneAction('disconnect',
+      'Phone disconnected',
+      'Tap Connect and Allow on your phone to reconnect');
+  };
+
+  // ---- overlays band ----
+  document.querySelectorAll('[data-dash-close]')
+    .forEach((b) => {
+      b.onclick = () => document
+        .querySelector('#' + b.dataset.dashClose)
+        ?.classList.add('hidden');
+    });
+
+  // ---- Notifications click = notification history ----
+  function dashOpenNotifications() {
+    const list = $('#dashNotifList');
+    const hist = (state && state.notificationHistory) || [];
+    const live = (state && state.notifications) || [];
+    const seen = new Set();
+    const all = [...live, ...hist].filter((n) => {
+      const k = [n.app, n.title, n.text, n.ts].join('|');
+      if (seen.has(k)) return false;
+      seen.add(k); return true;
+    });
+    $('#dashNotifSub').textContent =
+      'All notifications from ' +
+      ((state && state.phone && state.phone.name) ||
+        'your phone');
+    const msgApp = /whatsapp|instagram|telegram/i;
+    list.innerHTML = all.length ? all.map((n) => {
+      const app = cleanNotifText(n.app) || 'App';
+      const title = cleanNotifText(n.title);
+      const text = cleanNotifText(n.text);
+      const when = n.ts ? relTime(Number(n.ts) * 1000) : '';
+      const canReply = !!(n.key && (n.canReply || msgApp.test(app)));
+      const reply = canReply
+        ? `<div class="notif-reply-row">` +
+          `<input class="notif-reply-input" type="text" ` +
+          `placeholder="Reply" aria-label="Reply">` +
+          `<button type="button" class="dash-end" ` +
+          `data-hist-reply="${escHtml(n.key)}">Send</button></div>`
+        : '';
+      return `<div class="dash-srow dash-notif-row"><span ` +
+        `style="font-size:18px">🔔</span><div style="flex:1;min-width:0">` +
+        `<div>${escHtml(app)}</div>` +
+        `<div class="mt">${escHtml(
+          [title, text].filter(Boolean).join(': '))}</div>` +
+        reply +
+        `</div><span class="right">${escHtml(when)}` +
+        `</span></div>`;
+    }).join('')
+      : '<div class="dash-srow"><div><div>' +
+        'No notifications yet</div><div class="mt">' +
+        'Notifications from your phone will appear here.' +
+        '</div></div></div>';
+    list.querySelectorAll('[data-hist-reply]').forEach((b) => {
+      const send = async () => {
+        const input = b.parentElement.querySelector('.notif-reply-input');
+        const text = (input?.value || '').trim();
+        if (!text) { dashToast('Write a reply first'); return; }
+        b.disabled = true; b.textContent = 'Sending…';
+        try {
+          const d = await post('/api/local/notification-reply',
+            { key: b.dataset.histReply, text });
+          dashToast(d.ok ? 'Reply sent' :
+            (d.error || 'Reply could not be sent — the notification may no longer be active on your phone'));
+          if (d.ok && input) input.value = '';
+        } catch (e) { dashToast(e.message); }
+        b.disabled = false; b.textContent = 'Send';
+      };
+      b.onclick = send;
+      const input = b.parentElement.querySelector('.notif-reply-input');
+      if (input) input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+    });
+    $('#dashNotifOverlay').classList.remove('hidden');
+  }
+  $('#dashNotifClear').onclick = async () => {
+    const btn = document.querySelector('#notifClearAll');
+    if (btn) btn.click();
+    $('#dashNotifList').innerHTML =
+      '<div class="dash-srow"><div><div>' +
+      'Notifications cleared</div></div></div>';
+    dashToast('Notifications cleared');
+  };
+
+  // ---- Clipboard click = recent + full history ----
+  async function dashOpenClipboard() {
+    const list = $('#dashClipList');
+    list.innerHTML = '<div class="dash-srow"><div>' +
+      '<div>Loading…</div></div></div>';
+    $('#dashClipOverlay').classList.remove('hidden');
+    try {
+      const d = await (await fetch(
+        '/api/local/clipboard-history')).json();
+      const items = d.items || [];
+      list.innerHTML = items.length ? items.map((i) =>
+        `<div class="dash-srow"><span ` +
+        `style="font-size:16px">📋</span>` +
+        `<div style="min-width:0"><div style="white-space:` +
+        `nowrap;overflow:hidden;text-overflow:ellipsis;` +
+        `max-width:340px">${escHtml(i.text)}</div>` +
+        `<div class="mt">${escHtml(relTime(i.at))}` +
+        `${i.source ? ' · ' + escHtml(i.source) : ''}</div>` +
+        `</div><span class="right"><button type="button" ` +
+        `class="dash-end" data-dash-copy="${i.id}">Copy` +
+        `</button></span></div>`).join('')
+        : '<div class="dash-srow"><div><div>' +
+          'Clipboard history is empty</div><div class="mt">' +
+          'Copy something on your phone or this Mac.' +
+          '</div></div></div>';
+      list.querySelectorAll('[data-dash-copy]')
+        .forEach((b) => {
+          b.onclick = async () => {
+            try {
+              const r = await post(
+                '/api/local/clipboard-history/copy',
+                { id: Number(b.dataset.dashCopy) });
+              dashToast(r.ok ? 'Copied to this Mac'
+                : (r.error || 'Could not copy'));
+            } catch (e) { dashToast(e.message); }
+          };
+        });
+    } catch (e) {
+      list.innerHTML = '<div class="dash-srow"><div>' +
+        `<div>${escHtml(e.message)}</div></div></div>`;
+    }
+  }
+  $('#dashClipClear').onclick = async () => {
+    try {
+      await post('/api/local/clipboard-history/clear', {});
+      $('#dashClipList').innerHTML =
+        '<div class="dash-srow"><div><div>' +
+        'Clipboard history cleared</div></div></div>';
+      dashToast('Clipboard history cleared');
+    } catch (e) { dashToast(e.message); }
+  };
+
+  // ---- Send Files + Camera (Mac par sirf Camera, rn) ----
+  function dashSendFiles() {
+    if (dashDevice === 'pc') {
+      if (!(state && state.pcConnected)) pcOffline();
+      else dashToast('Send Files to PC will work from ' +
+        'the Windows app side — Mac to PC sending is ' +
+        'not wired yet.');
+      return;
+    }
+    if (needPhone()) return;
+    const bridge = window.webkit?.messageHandlers?.mydeskPick;
+    if (bridge) bridge.postMessage('pick');
+    else pick();
+  }
+  let camStream = null;
+  function dashCamStop() {
+    if (camStream) {
+      camStream.getTracks().forEach((t) => t.stop());
+      camStream = null;
+    }
+    $('#dashCamOverlay').classList.add('hidden');
+  }
+  // ---- Change 23 (rn): Desktop Mode ----
+  function dashDesktopPaint(st) {
+    const el = $('#dashDesktopStatus');
+    if (!el || !st) return;
+    el.textContent = st.running
+      ? 'Desktop Mode is open (' + (st.serial || '') +
+        ') — phone apps run in resizable windows there.'
+      : st.error ? st.error
+      : (st.adbFound && st.scrcpyFound)
+        ? 'Tools ready' + (st.bundled ? ' (bundled)' : '') +
+          ((st.devices || []).length
+            ? ' · Phone seen: ' + st.devices.map(
+                (d) => d.serial + ' (' + d.state + ')')
+                .join(', ')
+            : ' · No phone seen yet — follow the steps below.')
+        : 'Desktop Mode tools are missing on this Mac — ' +
+          'reinstall MyDesk Plus to get them back.';
+    $('#dashDesktopStopBtn')?.classList.toggle(
+      'hidden', !st.running);
+  }
+  async function dashDesktopStatus() {
+    try {
+      dashDesktopPaint(await (await fetch(
+        '/api/local/desktop-mode/status')).json());
+    } catch {
+      dashDesktopPaint({ error:
+        'Could not check Desktop Mode tools.' });
+    }
+  }
+  function dashOpenDesktopMode() {
+    $('#dashDesktopOverlay').classList.remove('hidden');
+    dashDesktopStatus();
+  }
+  async function dashDesktopStart(mode) {
+    const btn = mode === 'wifi'
+      ? $('#dashDesktopWifiBtn') : $('#dashDesktopUsbBtn');
+    btn.disabled = true;
+    $('#dashDesktopStatus').textContent =
+      'Connecting to the phone…';
+    try {
+      const r = await post('/api/local/desktop-mode/start', {
+        mode,
+        address: $('#dashDesktopAddr').value.trim(),
+        pairAddress: $('#dashDesktopPairAddr').value.trim(),
+        pairCode: $('#dashDesktopPairCode').value.trim(),
+      });
+      dashDesktopPaint({ running: !!r.ok,
+        serial: r.serial, error: r.ok ? '' : r.error,
+        adbFound: true, scrcpyFound: true, devices: [] });
+      if (r.ok) {
+        dashToast('Desktop Mode is open');
+        $('#dashDesktopOverlay').classList.add('hidden');
+      }
+    } catch (e) {
+      dashDesktopPaint({ error: e.message });
+    } finally { btn.disabled = false; }
+  }
+  $('#dashDesktopWifiBtn').onclick = () =>
+    dashDesktopStart('wifi');
+  $('#dashDesktopUsbBtn').onclick = () =>
+    dashDesktopStart('usb');
+  $('#dashDesktopStopBtn').onclick = async () => {
+    await post('/api/local/desktop-mode/stop', {})
+      .catch(() => {});
+    dashDesktopStatus();
+  };
+
+  async function dashCamera() {
+    if (dashDevice === 'pc') { pcOffline(); return; }
+    if (needPhone()) return;
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      dashToast('Camera is not available in this window — ' +
+        'use Send Files to send a photo instead.');
+      return;
+    }
+    $('#dashCamOverlay').classList.remove('hidden');
+    try {
+      camStream = await navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: 'user' },
+          audio: false });
+      $('#dashCamVideo').srcObject = camStream;
+      $('#dashCamOverlay').classList.remove('hidden');
+    } catch (e) {
+      dashToast('Camera could not open: ' + e.message +
+        ' — allow camera for MyDesk in System Settings ' +
+        '> Privacy & Security > Camera.');
+    }
+  }
+  $('#dashCamClose').onclick = dashCamStop;
+  $('#dashCamCancel').onclick = dashCamStop;
+  $('#dashCamSnap').onclick = () => {
+    const video = $('#dashCamVideo');
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 960;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      dashCamStop();
+      if (!blob) {
+        dashToast('Photo could not be taken — try again.');
+        return;
+      }
+      const name = 'MyDesk-Photo-' +
+        new Date().toISOString().replace(/[:.]/g, '-') +
+        '.jpg';
+      sendFilesToPhone([{ file: new File([blob], name,
+        { type: 'image/jpeg' }), path: name }]);
+    }, 'image/jpeg', 0.9);
+  };
+
+  // ---- Task Manager panel ----
+  // v4.26 (rn): CPU/GPU/RAM live — asal device ke values,
+  // har 1-2 second update, mock/static kabhi nahi.
+  let dashTmLoading = false;
+  async function dashLoadTm(force = false) {
+    if (dashTmLoading) return;
+    if (!force && Date.now() - dashTmAt < 1400) return;
+    dashTmAt = Date.now();
+    dashTmLoading = true;
+    try {
+      dashTmData = await (await fetch(
+        '/api/local/task-manager')).json();
+    } catch { dashTmData = null; }
+    dashTmLoading = false;
+    dashSig = ''; dashPaint();
+  }
+  // Mac Task Manager dikh raha ho to har 1.5s asal naye
+  // values lao (dashPaint ke signature par nirbhar nahi —
+  // wahi static values ki wajah thi).
+  setInterval(() => {
+    if (currentPage === 'home' && dashTmView === 'mac') dashLoadTm();
+  }, 1500);
+  async function dashQuitApp(name, force) {
+    const label = force ? 'Force Quit' : 'Quit';
+    if (!window.confirm(`${label} ${name}?` +
+        (force ? '\nUnsaved work in it can be lost.' : '')))
+      return;
+    try {
+      const r = await post('/api/local/app-quit',
+        { name, force });
+      dashToast(r.ok ? r.message
+        : (r.error || 'Could not quit ' + name));
+    } catch (e) { dashToast(e.message); }
+    dashLoadTm(true);
+  }
+  // v4.33 (rn): TM footer har view mein ek jaisa —
+  // Refresh ke bagal Mac Task Manager button. Refresh
+  // wahi data refresh karta hai jo dikh raha hai.
+  function dashTmFooter(note, text) {
+    // v4.36 (rn): Mac view mein Refresh ke upar wala
+    // paragraph gaya — text khaali ho to sirf buttons,
+    // beech mein khaali gap bhi nahi.
+    note.innerHTML = (text ? escHtml(text) + ' ' : '') +
+      '<span class="dash-tm-btns">' +
+      '<button type="button" class="dash-end" ' +
+      'id="dashTmRefresh">↻ Refresh</button> ' +
+      '<button type="button" class="dash-end' +
+      (dashTmView === 'mac' ? ' on' : '') + '" ' +
+      'id="dashTmMacBtn">Mac Task Manager</button></span>';
+    $('#dashTmRefresh').onclick = async () => {
+      if (dashTmView === 'mac') { dashLoadTm(true); return; }
+      await pollState();
+      dashSig = ''; dashPaint();
+    };
+    $('#dashTmMacBtn').onclick = () => {
+      dashTmView = 'mac';
+      dashLoadTm(true);
+      dashSig = ''; dashPaint();
+    };
+  }
+  function dashPaintTm() {
+    const title = $('#dashTmTitle');
+    const bars = $('#dashTmBars');
+    const procs = $('#dashTmProcs');
+    const note = $('#dashTmNote');
+    const stateEl = $('#dashTmState');
+    const bar = (label, v) => {
+      const ok = Number.isFinite(v) && v >= 0;
+      return `<div><div class="dash-bar-l"><span>${label}` +
+        `</span><b>${ok ? v + '%' : '—'}</b></div>` +
+        `<div class="dash-track"><div class="dash-fill" ` +
+        `style="width:${ok ? v : 0}%"></div></div></div>`;
+    };
+    const pct = (live, v) => live && v != null &&
+      Number.isFinite(Number(v)) && Number(v) >= 0
+      ? Math.min(100, Math.round(Number(v))) : -1;
+    // Running apps sirf tab, jab device asal mein bheje.
+    // Phone/PC app band karna Mac se supported nahi hai —
+    // fake Quit button kabhi nahi (rn v4.33).
+    const remoteProcs = (list) => {
+      const apps = (Array.isArray(list) ? list : [])
+        .filter((a) => a && a.name).slice(0, 15);
+      procs.innerHTML = apps.map((a) =>
+        `<div class="dash-proc"><div class="dash-proc-main">` +
+        `<span class="dash-proc-nm">${escHtml(a.name)}</span>` +
+        `<span class="dash-proc-v">` +
+        `${a.cpu != null ? 'CPU ' + escHtml(a.cpu) : ''}` +
+        `${a.cpu != null && a.ram != null ? ' · ' : ''}` +
+        `${a.ram != null ? 'RAM ' + escHtml(a.ram) : ''}` +
+        `</span></div></div>`).join('');
+      return apps.length;
+    };
+    if (dashTmView !== 'mac' && dashDevice === 'pc') {
+      const pc = (state && state.pc) || {};
+      const live = !!(state && state.pcConnected);
+      title.textContent = 'Windows Task Manager';
+      stateEl.textContent = live ? '● Live' : '○ Offline';
+      bars.innerHTML = bar('CPU', pct(live, pc.cpu)) +
+        bar('GPU', pct(live, pc.gpu)) +
+        bar('RAM', pct(live, pc.ram)) +
+        bar('Disk', pct(live, pc.disk));
+      const n = live
+        ? remoteProcs(pc.processes || pc.runningApps) : 0;
+      if (!live) procs.innerHTML = '';
+      dashTmFooter(note, live
+        ? (n ? 'Live from your Windows PC.'
+          : 'Live from your Windows PC — running apps ' +
+            'are not being sent yet, so none are shown.')
+        : 'Windows PC is not connected — no live data, ' +
+          'nothing stale or mock.');
+      return;
+    }
+    if (dashTmView !== 'mac') {
+      const ph = (state && state.phone) || {};
+      const live = !!(state && state.connected);
+      const pcpu = pct(live, ph.cpu), pgpu = pct(live, ph.gpu),
+        pram = pct(live, ph.ram), batt = pct(live, ph.battery);
+      title.textContent = 'Phone Task Manager';
+      stateEl.textContent = live ? '● Live' : '○ Offline';
+      bars.innerHTML = bar('CPU', pcpu) + bar('GPU', pgpu) +
+        bar('RAM', pram) + bar('Battery', batt);
+      const n = live
+        ? remoteProcs(ph.processes || ph.runningApps) : 0;
+      if (!live) procs.innerHTML = '';
+      dashTmFooter(note, !live
+        ? 'Phone is not connected — no live data, ' +
+          'nothing stale or mock.'
+        : (pcpu >= 0 || pgpu >= 0 || pram >= 0
+          ? 'Live from your phone — updates every 1-2 seconds.'
+          : 'Phone CPU/GPU/RAM are not being sent yet, so ' +
+            'they stay “—” (never mock). Battery is live.') +
+          (n ? '' : ' Running apps are not being sent yet.'));
+      return;
+    }
+    title.textContent = 'Mac Task Manager';
+    stateEl.textContent = '● Live';
+    const d = dashTmData || {};
+    bars.innerHTML = bar('CPU', d.cpu) + bar('GPU', d.gpu) +
+      bar('RAM', d.ram) + bar('Disk', d.disk);
+    const apps = d.processes || [];
+    procs.innerHTML = apps.length ? apps.map((a) =>
+      `<div class="dash-proc"><div class="dash-proc-main">` +
+      `<span class="dash-proc-nm">${escHtml(a.name)}</span>` +
+      `<span class="dash-proc-v">` +
+      `CPU ${escHtml(a.cpu)} · RAM ${escHtml(a.ram)}</span>` +
+      `</div><span class="dash-proc-btns">` +
+      `<button type="button" class="dash-end" ` +
+      `data-dash-quit="${escHtml(a.name)}">Quit</button>` +
+      `<button type="button" class="dash-end force" ` +
+      `data-dash-force="${escHtml(a.name)}">Force Quit` +
+      `</button></span></div>`).join('')
+      : '<div class="dash-tm-note">Loading running apps…</div>';
+    procs.querySelectorAll('[data-dash-quit]')
+      .forEach((b) => { b.onclick = () =>
+        dashQuitApp(b.dataset.dashQuit, false); });
+    procs.querySelectorAll('[data-dash-force]')
+      .forEach((b) => { b.onclick = () =>
+        dashQuitApp(b.dataset.dashForce, true); });
+    dashTmFooter(note, '');
+  }
+
+  // ---- controls grid ----
+  function dashControls() {
+    if (dashDevice === 'pc') {
+      // Extend PC nahi (rn). PC connected nahi — sab honest
+      // offline, click par saaf message.
+      // v4.26 (rn): Lock/Unlock ek hi toggle, naam state se.
+      // PC connected nahi — state pata nahi, naam Lock.
+      // v4.33 (rn): Sleep dashboard se gaya; Lock ka
+      // context saaf — Lock PC.
+      return [
+        ['📁', 'Send Files'],
+        ['🔒', 'Lock PC'],
+        ['🔊', 'Volume'], ['🔇', 'Mute'],
+        ['⏻', 'Shutdown'], ['🔄', 'Restart'],
+        // Change 26 (rn): Windows PC selected controls me
+        // Task Manager tile nahi — neeche wala Task
+        // Manager section waisa hi rehta hai.
+      ].map(([i, l]) => ({ i, l, dis: true, fn: pcOffline }));
+    }
+    const off = !(state && state.connected);
+    return [
+      { i: '📁', l: 'Send Files', dis: off,
+        fn: dashSendFiles },
+      { i: '📷', l: 'Camera', dis: off, fn: dashCamera },
+      { i: '📞', l: 'Calls', dis: off, fn: () => {
+          if (!needPhone()) setDialMode('dial'); } },
+      { i: '📋', l: 'Clipboard', dis: off,
+        fn: dashOpenClipboard },
+      { i: '🔔', l: 'Notifications', dis: off,
+        fn: dashOpenNotifications },
+      // v4.33 (rn): Phone Screen entry Mac dashboard se
+      // gaya. Desktop Mode / second monitor isse alag hai,
+      // woh band nahi hua.
+      { i: '🗂️', l: 'Storage', dis: off, fn: () => {
+          if (needPhone()) return;
+          closePhonePanels(); openStorage(''); } },
+      // Change 23 (rn): Desktop Mode mobile wale option
+      // ke andar. Guide/setup ke liye connected hona zaroori
+      // nahi — adb raasta alag hai, panel saaf batata hai.
+      { i: '🖥️', l: 'Desktop Mode',
+        fn: dashOpenDesktopMode },
+      { i: '🌐', l: 'Browser', fn: () => showPage('browser') },
+      // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
+      // apne sahi context mein rehte hain.
+    ];
+  }
+
+  // Ek hi toggle: disconnected = green Connect,
+  // connected = Disconnect; state selected device ki hi.
+  function paintConnectToggle(isConnected) {
+    const btn = $('#dashDisconnectBtn');
+    btn.textContent = isConnected ? 'Disconnect' : 'Connect';
+    btn.classList.toggle('is-connect', !isConnected);
+    btn.classList.toggle('is-disconnect', !!isConnected);
+    btn.disabled = false;
+    btn.setAttribute('aria-label',
+      (isConnected ? 'Disconnect ' : 'Connect ') +
+      (dashDevice === 'pc' ? 'Windows PC' : 'phone'));
+  }
+
+  // ---- paint (state poll ke saath, sig badle tabhi) ----
+  function dashPaint() {
+    const connected = !!(state && state.connected);
+    const p = (state && state.phone) || {};
+    const phoneName = (connected && p.name) ||
+      (state && state.detectedDevice &&
+        state.detectedDevice.name) || 'Phone';
+    const batt = connected && p.battery != null &&
+      Number(p.battery) >= 0
+      ? Math.round(Number(p.battery)) : null;
+    const meta = connected
+      ? ['Android', p.network || 'Wi-Fi',
+          p.latencyMs > 0
+            ? Math.round(p.latencyMs) + ' ms' : '',
+          batt != null ? 'Battery ' + batt + '%' : '']
+          .filter(Boolean).join(' · ')
+      : 'Not connected';
+    const clipOn = !!(settings && settings.clipboardSync);
+    const pcSt = (state && state.pc) || {};
+    const sig = [dashDevice, connected, phoneName, meta,
+      state && state.pcConnected, state && state.pcPaired,
+      batt, clipOn, dashTmView,
+      p.cpu, p.gpu, p.ram, p.battery,
+      (p.processes || p.runningApps || []).length,
+      pcSt.cpu, pcSt.gpu, pcSt.ram, pcSt.disk,
+      (pcSt.processes || pcSt.runningApps || []).length,
+      state && state.computer && state.computer.locked,
+      dashTmData && dashTmData.at].join('|');
+    if (sig === dashSig) return;
+    dashSig = sig;
+
+    // v4.30 (rn): connected device hamesha GREEN — chahe
+    // dusra device select ho. Selected par disconnected /
+    // not-paired device RED, green kabhi nahi.
+    const pcConn = !!(state && state.pcConnected);
+    const pcPaired = !!(state && state.pcPaired);
+    const phoneEl = $('#dashDevPhone'), pcEl = $('#dashDevPc');
+    phoneEl.classList.toggle('sel', dashDevice === 'phone');
+    pcEl.classList.toggle('sel', dashDevice === 'pc');
+    phoneEl.classList.toggle('dev-connected', connected);
+    pcEl.classList.toggle('dev-connected', pcConn);
+    phoneEl.classList.toggle('sel-offline',
+      dashDevice === 'phone' && !connected);
+    pcEl.classList.toggle('sel-offline',
+      dashDevice === 'pc' && !pcConn);
+    const pcDot = $('#dashPcDot');
+    if (pcDot) pcDot.classList.toggle('off', !pcConn);
+    const pcMeta = $('#dashPcMeta');
+    if (pcMeta) pcMeta.textContent = pcConn
+      ? 'Connected' : pcPaired ? 'Remembered · Offline'
+      : 'Not connected';
+    const pcChips = $('#dashPcChips');
+    if (pcChips) pcChips.innerHTML = pcConn
+      ? '<span class="dash-chip">Online</span>'
+      : '<span class="dash-chip">Offline</span>' +
+        '<span class="dash-chip">' +
+        (pcPaired ? 'Remembered' : 'Not connected') + '</span>';
+    $('#dashPhoneName').textContent = phoneName;
+    $('#dashPhoneMeta').textContent = connected
+      ? 'Android Phone' : 'Android Phone · Not connected';
+    $('#dashPhoneDot').classList.toggle('off', !connected);
+    $('#dashMeshState').textContent = connected
+      ? '● Phone connected' : '○ Phone offline';
+    $('#dashPhoneChips').innerHTML = connected
+      ? [batt != null
+            ? `<span class="dash-chip">🔋 ${batt}%` +
+              `${p.charging ? ' ⚡' : ''}</span>` : '',
+          `<span class="dash-chip">${escHtml(
+            p.network || 'Wi-Fi')}${
+            p.latencyMs > 0 ? ' · ' +
+              Math.round(p.latencyMs) + ' ms' : ''}</span>`,
+          '<span class="dash-chip">Online</span>']
+          .filter(Boolean).join('')
+      : '<span class="dash-chip">Offline</span>' +
+        '<span class="dash-chip">Tap device to connect</span>';
+    const setClip = $('#setClipToggle');
+    if (setClip) {
+      setClip.classList.toggle('off', !clipOn);
+      setClip.setAttribute('aria-checked', String(clipOn));
+    }
+
+
+    if (dashDevice === 'phone') {
+      $('#dashActiveIc').textContent = '📱';
+      $('#dashActiveName').textContent = phoneName;
+      $('#dashActiveMeta').textContent = meta;
+      paintConnectToggle(connected);
+      // v4.30 (rn): Send Files + Camera bhi Call jaise
+      // icon tiles, wide text button nahi — ek hi grid.
+      $('#dashSendRow').innerHTML = '';
+    } else {
+      $('#dashActiveIc').textContent = '🖥️';
+      $('#dashActiveName').textContent = 'Windows PC';
+      $('#dashActiveMeta').textContent =
+        state && state.pcConnected ? 'Connected'
+        : state && state.pcPaired ? 'Remembered · Offline'
+        : 'Not connected · Offline';
+      paintConnectToggle(!!(state && state.pcConnected));
+      $('#dashSendRow').innerHTML = '';
+    }
+
+    const grid = $('#dashControls');
+    grid.innerHTML = '';
+    for (const c of dashControls()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'dash-ctl';
+      b.innerHTML = `<span class="i">${c.i}</span>` +
+        `<span class="l">${escHtml(c.l)}</span>`;
+      // v4.29 (rn): device connected na ho to uske features
+      // grey + not clickable; connect action hamesha on.
+      b.disabled = !!c.dis;
+      if (c.dis) b.title =
+        'Connect the device first to use this';
+      b.onclick = c.fn;
+      grid.appendChild(b);
+    }
+    dashPaintTm();
+    if (dashTmView === 'mac') dashLoadTm();
+  }
+
+  // v4.25 (rn): Settings Theme Dark/Light asal mein poora
+  // app badle; choice SQLite mein save (restart ke baad bhi).
+  // Startup option Settings se gaya (rn).
+  const setThemeToggleEl = document.querySelector('#setThemeToggle');
+  if (setThemeToggleEl) setThemeToggleEl.onclick = () => {
+    const light = !(settings && settings.appearance === 'light');
+    saveSettings({ appearance: light ? 'light' : 'dark' });
+    dashToast(light ? 'Light theme' : 'Dark theme');
+  };
+  const paintTheme = () => {
+    const light = !!(settings &&
+      settings.appearance === 'light');
+    if (setThemeToggleEl) {
+      setThemeToggleEl.classList.toggle('off', light);
+      setThemeToggleEl.setAttribute('aria-checked', String(!light));
+    }
+    const lbl = document.querySelector('#setThemeLabel');
+    if (lbl) lbl.textContent = light ? 'Light mode' : 'Dark mode';
+  };
+  setInterval(paintTheme, 800);
+  paintTheme();
+  // v4.25 (rn correction): File Transfer toggle NAHI —
+  // click par Mac file/folder access permission Allow
+  // prompt aaye, bas.
+  const ftRow = document.querySelector('#setFileTransferRow');
+  const ftStatus = document.querySelector(
+    '#setFileTransferStatus');
+  window.mydeskFilePermissionStatus = (text) => {
+    if (ftStatus && text) ftStatus.textContent = text;
+    dashToast(text || 'File access permission checked');
+  };
+  const askFilePermission = async () => {
+    if (ftStatus) ftStatus.textContent =
+      'Asking macOS for permission…';
+    const bridge = window.webkit?.messageHandlers?.mydeskPick;
+    if (bridge) { bridge.postMessage('file-permission'); return; }
+    try {
+      const d = await (await fetch(
+        '/api/local/file-permission', { method: 'POST' })).json();
+      window.mydeskFilePermissionStatus(d.message ||
+        'File access permission checked');
+    } catch {
+      window.mydeskFilePermissionStatus(
+        'Could not ask for permission — open MyDesk Plus ' +
+        'app on this Mac and try again');
+    }
+  };
+  if (ftRow) {
+    ftRow.onclick = askFilePermission;
+    ftRow.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); askFilePermission();
+      }
+    };
+  }
+  // v4.25 (rn): About click = logo, naam, tagline, version
+  // + Check for Updates / Update from File wahin (existing
+  // updater logic, same button ids).
+  const aboutRow = document.querySelector('#setAboutRow');
+  const aboutDetail = document.querySelector('#setAboutDetail');
+  const toggleAbout = () => {
+    if (!aboutDetail) return;
+    const open = aboutDetail.classList.toggle('hidden');
+    aboutRow?.setAttribute('aria-expanded', String(!open));
+    const chev = document.querySelector('#setAboutChevron');
+    if (chev) chev.textContent = open ? '▸' : '▾';
+  };
+  if (aboutRow) {
+    aboutRow.onclick = toggleAbout;
+    aboutRow.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); toggleAbout();
+      }
+    };
+  }
+
+  // v4.34 (rn): Storage sizes + safe Clean Cache. About stays
+  // at the very bottom; Storage sits directly above it.
+  const storageRow = document.querySelector('#setStorageRow');
+  const storageDetail = document.querySelector('#setStorageDetail');
+  const storageSummary = document.querySelector('#setStorageSummary');
+  const storageSizes = document.querySelector('#setStorageSizes');
+  const storageStatus = document.querySelector('#setStorageStatus');
+  const cleanCacheBtn = document.querySelector('#setCleanCacheBtn');
+  const paintStorage = (sizes) => {
+    if (!sizes) return;
+    if (storageSummary) storageSummary.textContent =
+      `App ${sizes.app} · Data ${sizes.data}`;
+    if (storageSizes) storageSizes.textContent =
+      `MyDesk app: ${sizes.app} · App data: ${sizes.data} · ` +
+      `Update backups/cache: ${sizes.cache} · ` +
+      `Transfer staging: ${sizes.encStore || '0 B'}`;
+  };
+  const loadStorage = async () => {
+    try {
+      const d = await (await fetch('/api/local/storage')).json();
+      paintStorage(d.sizes);
+    } catch {
+      if (storageSummary) storageSummary.textContent = 'Unavailable';
+    }
+  };
+  const toggleStorage = () => {
+    if (!storageDetail) return;
+    const open = storageDetail.classList.toggle('hidden');
+    storageRow?.setAttribute('aria-expanded', String(!open));
+    const chev = document.querySelector('#setStorageChevron');
+    if (chev) chev.textContent = open ? '▸' : '▾';
+    if (!open) loadStorage();
+  };
+  if (storageRow) {
+    storageRow.onclick = toggleStorage;
+    storageRow.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); toggleStorage();
+      }
+    };
+    loadStorage();
+  }
+  if (cleanCacheBtn) cleanCacheBtn.onclick = async () => {
+    cleanCacheBtn.disabled = true;
+    if (storageStatus) storageStatus.textContent = 'Cleaning cache…';
+    try {
+      const d = await (await fetch('/api/local/storage/clean', {
+        method: 'POST' })).json();
+      paintStorage(d.sizes);
+      if (storageStatus) storageStatus.textContent = d.message ||
+        `Cleaned ${d.reclaimed || '0 B'}.`;
+      dashToast(d.message || `Cleaned ${d.reclaimed || '0 B'}`);
+    } catch {
+      if (storageStatus) storageStatus.textContent =
+        'Clean Cache could not run. Nothing was deleted.';
+    } finally { cleanCacheBtn.disabled = false; }
+  };
+  // v4.26 (rn): Privacy & Security click = Mac unlock
+  // password ek baar Keychain mein save/remove. Password
+  // save ke baad input saaf, kabhi wapas nahi dikhta.
+  const privacyRow = document.querySelector('#setPrivacyRow');
+  const privacyDetail =
+    document.querySelector('#setPrivacyDetail');
+  const unlockStatus =
+    document.querySelector('#setUnlockStatus');
+  const paintUnlockStatus = (saved) => {
+    if (unlockStatus) unlockStatus.textContent = saved
+      ? 'Saved in Keychain ✓ — Unlock from your phone ' +
+        'will open this Mac without typing the password.'
+      : 'Not saved yet — Unlock from your phone will ' +
+        'only turn on the display until you save it here.';
+  };
+  const togglePrivacy = () => {
+    if (!privacyDetail) return;
+    const open = privacyDetail.classList.toggle('hidden');
+    privacyRow?.setAttribute('aria-expanded', String(!open));
+    const chev = document.querySelector('#setPrivacyChevron');
+    if (chev) chev.textContent = open ? '▸' : '▾';
+    if (!open) fetch('/api/local/unlock-password')
+      .then((r) => r.json())
+      .then((d) => paintUnlockStatus(!!d.saved))
+      .catch(() => {});
+  };
+  if (privacyRow) {
+    privacyRow.onclick = togglePrivacy;
+    privacyRow.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); togglePrivacy();
+      }
+    };
+  }
+  const unlockSaveBtn =
+    document.querySelector('#setUnlockSaveBtn');
+  if (unlockSaveBtn) unlockSaveBtn.onclick = async () => {
+    const input = document.querySelector('#setUnlockPassword');
+    const password = input ? input.value : '';
+    if (!password) {
+      if (unlockStatus) unlockStatus.textContent =
+        'Type this Mac\'s password first, then Save.';
+      return;
+    }
+    try {
+      const r = await post('/api/local/unlock-password',
+        { password });
+      if (input) input.value = '';
+      paintUnlockStatus(!!r.saved);
+      dashToast(r.saved
+        ? 'Mac unlock password saved in Keychain'
+        : 'Could not save unlock password');
+    } catch (e) {
+      if (unlockStatus) unlockStatus.textContent = e.message;
+    }
+  };
+  const unlockRemoveBtn =
+    document.querySelector('#setUnlockRemoveBtn');
+  if (unlockRemoveBtn) unlockRemoveBtn.onclick = async () => {
+    try {
+      const r = await post('/api/local/unlock-password',
+        { password: '' });
+      const input = document.querySelector('#setUnlockPassword');
+      if (input) input.value = '';
+      paintUnlockStatus(!!r.saved);
+      dashToast('Mac unlock password removed');
+    } catch (e) {
+      if (unlockStatus) unlockStatus.textContent = e.message;
+    }
+  };
+  setInterval(() => {
+    const el = document.querySelector('#setAboutVerDetail');
+    if (el && state && state.version)
+      el.textContent = 'Version ' + state.version +
+        (state.computer && state.computer.appVersionCode
+          ? ' (code ' + state.computer.appVersionCode + ')' : '');
+  }, 1000);
+  // v4.30 (rn): Account section gaya — sirf Connected
+  // Devices summary live status state se, mock nahi.
+  const paintConnSummary = () => {
+    const c = (state && state.computer) || {};
+    const p = (state && state.phone) || {};
+    const connected = !!(state && state.connected);
+    const set = (id, v) => {
+      const el = document.querySelector(id);
+      if (el && v) el.textContent = v;
+    };
+    const pcConn = !!(state && state.pcConnected);
+    const pcPaired = !!(state && state.pcPaired);
+    set('#setPcStatus', pcConn ? '● Connected'
+      : pcPaired ? '○ Remembered · Disconnected'
+      : '○ Not connected · Disconnected');
+    set('#setConnDevicesSummary',
+      (connected ? 'Phone connected' : 'Phone disconnected') +
+      ' · ' + (pcConn ? 'PC connected'
+        : pcPaired ? 'PC remembered' : 'PC not connected'));
+  };
+  setInterval(paintConnSummary, 1000);
+  paintConnSummary();
+  setInterval(() => {
+    const about = document.querySelector('#setAboutVersion');
+    if (about && state && state.version)
+      about.textContent = 'MyDesk Plus v' + state.version;
+  }, 1500);
+  setInterval(dashPaint, 1200);  // sig-gated; pollState 300ms main hai
+  dashPaint();
+})();
+
+// Browser se dashboard wapas (rn: purana design gaya,
+// Browser dashboard control se khulta hai).
+const browserHomeBtn = document.querySelector('#browserHomeBtn');
+if (browserHomeBtn) browserHomeBtn.onclick = () =>
+  showPage('home');
+
+/* Change 28 (rn, 26 Dec 2026): Storage window se file
+   Windows PC option par drag-drop = file seedhe PC ke
+   Downloads folder me (Mac relay kare to bhi user ko
+   seedha lage). */
+(function () {
+  const pc = document.querySelector('#dashDevPc');
+  if (!pc) return;
+  pc.addEventListener('dragover', (e) => {
+    if (!window._storageDrag) return;
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    pc.classList.add('drop-target');
+  }, true);
+  pc.addEventListener('dragleave', () =>
+    pc.classList.remove('drop-target'), true);
+  pc.addEventListener('drop', async (e) => {
+    const drag = window._storageDrag;
+    if (!drag || !drag.path) return;
+    e.preventDefault(); e.stopPropagation();
+    pc.classList.remove('drop-target');
+    drag.dropped = true;
+    window._storageDrag = null;
+    const st = document.querySelector('#storageStatus');
+    if (st) st.textContent =
+      `Sending ${drag.name} to PC Downloads…`;
+    status(`Sending ${drag.name} to PC Downloads`);
+    try {
+      const d = await post('/api/local/device-file-to-pc',
+        { name: drag.name, path: drag.path,
+          dir: !!drag.dir, target: 'downloads' });
+      const msg = d.message || d.error ||
+        (d.ok ? `Sent to PC Downloads: ${drag.name} ✓`
+          : 'Could not send to PC');
+      if (st) st.textContent = msg;
+      status(msg);
+    } catch (err) {
+      const msg = 'Send to PC could not start: ' + err.message;
+      if (st) st.textContent = msg;
+      status(msg);
+    }
+  }, true);
+})();

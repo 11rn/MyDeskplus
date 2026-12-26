@@ -1,0 +1,3138 @@
+/* MyDesk final design — dark, like the approved preview. */
+:root{
+  --bg:#070d1f; --bg2:#0b1530; --card:#131e3a; --card2:#16233f;
+  --text:#eef3ff; --muted:#9fb0cf; --accent:#38bdf8; --accent2:#7dd3fc;
+  --border:#2b3d63; --tile:#1a2947; --green:#34d399; --amber:#fbbf24;
+  --red:#f0524f;
+}
+body.light{
+  --bg:#eef2fb; --bg2:#e2e9f8; --card:#ffffff; --card2:#f4f7ff;
+  --text:#17203a; --muted:#5b6a8c; --accent:#0284c7; --accent2:#38bdf8;
+  --border:#cfdaef; --tile:#e8eefb;
+}
+*{box-sizing:border-box;font-family:-apple-system,"Segoe UI",Roboto,sans-serif}
+html,body{overflow-x:hidden}
+body{margin:0;color:var(--text);padding-bottom:84px;min-height:100vh;
+  background:radial-gradient(900px 500px at 15% 0%,#123a4d 0%,transparent 55%),
+    radial-gradient(900px 600px at 95% 10%,#1b2350 0%,transparent 55%),
+    linear-gradient(180deg,var(--bg2),var(--bg))}
+body.light{background:linear-gradient(180deg,var(--bg2),var(--bg))}
+.hidden{display:none!important}
+#topbar{display:flex;align-items:center;gap:18px;padding:16px 30px;
+  border-bottom:1px solid var(--border)}
+.logo{display:flex;align-items:center;gap:14px}
+.logo-img{width:52px;height:52px}
+.logo-name{font-size:30px;font-weight:800;line-height:1.05}
+.logo-tag{color:var(--muted);font-size:14px}
+.topinfo{flex:1}
+.conn-pill{border:1px solid var(--border);background:var(--card);
+  border-radius:999px;padding:12px 26px;font-weight:700;color:var(--amber)}
+.conn-pill.on{color:var(--green)}
+#themeBtn{border:0;background:transparent;font-size:20px;color:var(--text);cursor:pointer}
+main{padding:24px 30px;max-width:1500px;margin:auto}
+.row{display:flex;gap:16px;align-items:stretch;flex-wrap:wrap}
+.grow{flex:1}.gap{gap:10px;align-items:center;flex-wrap:wrap}
+.card{background:linear-gradient(160deg,var(--card2),var(--card));
+  border:1px solid var(--border);border-radius:22px;padding:22px}
+.card-title{font-weight:800;font-size:20px;margin-bottom:10px}
+.card-title.big{font-size:24px}
+.pad{margin-top:16px}
+.muted{color:var(--muted);font-size:14.5px}
+.center{text-align:center}
+.btn{background:var(--tile);color:var(--text);border:1px solid var(--border);
+  border-radius:12px;padding:10px 18px;cursor:pointer;font-size:14.5px}
+.btn:hover{border-color:var(--accent)}
+.btn.big{font-size:18px;padding:10px 22px}
+.btn.primary{background:var(--accent2);color:#082f49;border-color:var(--accent2);font-weight:800}
+.btn.danger{background:var(--red);color:#fff;border-color:var(--red);font-weight:700}
+.linkbtn{background:none;border:0;color:var(--accent2);cursor:pointer;
+  font-size:13px;padding:2px}
+.iconbtn{width:48px;height:48px;border-radius:50%;border:1px solid var(--border);
+  background:var(--tile);color:var(--text);font-size:19px;cursor:pointer}
+.iconbtn:hover{border-color:var(--accent)}
+
+/* ---- Home grid: phone card left, media+notifications right ---- */
+
+.phone-cols{display:grid;grid-template-columns:1fr;gap:22px;align-content:start}
+
+
+
+
+.pill{border:1px solid var(--border);background:rgba(10,18,38,.55);
+  border-radius:999px;padding:8px 16px;font-weight:700;font-size:14px;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+body.light .pill{background:#fff}
+.net-pill{color:var(--accent2)}
+
+
+
+
+
+
+
+#dashQr{text-align:center;color:#e8eefc}
+#qrBox{background:#fff;border-radius:12px;padding:8px;display:inline-block;
+  min-width:118px;min-height:118px}
+#qrBox svg{display:block}
+.qr-title{font-weight:800;font-size:16px;margin-top:14px;line-height:1.35}
+.qr-sub{color:#9fb0cf;font-size:12.5px;margin-top:16px;
+  border-top:1px solid #334155;padding-top:12px;line-height:1.5}
+
+
+.phone-name{font-size:36px;font-weight:800;line-height:1.1}
+.status-dot{display:inline-block;width:16px;height:16px;border-radius:50%;
+  border:3px solid var(--amber);vertical-align:middle;margin-left:6px}
+.status-dot.on{border-color:var(--green);background:var(--green)}
+.toggle-col{text-align:center}
+.toggle-pair{display:flex;gap:14px}
+.toggle-wrap{display:flex;flex-direction:column;align-items:center;gap:5px}
+.toggle-label{color:var(--muted);font-size:13px}
+.batt-row{display:flex;align-items:center;gap:12px;margin:26px 0 18px}
+.batt{display:inline-block;position:relative;flex:1;height:16px;
+  border:1px solid var(--border);border-radius:999px;overflow:hidden;
+  background:rgba(10,18,38,.6)}
+.batt i{position:absolute;inset:0;width:0;background:linear-gradient(90deg,#bae6fd,#e0f2fe);
+  border-radius:999px;transition:width .4s}
+.pair-card{width:100%;margin-top:14px;display:flex;justify-content:space-between;align-items:center;
+  gap:16px;text-align:left;cursor:pointer;color:var(--text);
+  background:rgba(8,20,40,.65);border:1.5px solid var(--accent);
+  border-radius:16px;padding:16px 20px}
+body.light .pair-card{background:#eaf6ff}
+.pair-left{display:flex;flex-direction:column;gap:3px}
+.pair-label{color:var(--accent2);font-size:13.5px;font-weight:700}
+.pair-code{font-size:26px;font-weight:800;letter-spacing:2px;
+  font-variant-numeric:tabular-nums}
+.pair-tap{background:var(--accent2);color:#082f49;font-weight:800;
+  border-radius:999px;padding:12px 22px;white-space:nowrap}
+.phone-section{border-top:1px solid var(--border);margin-top:16px;padding-top:14px}
+
+/* ---- Media + notifications ---- */
+.media-head{display:flex;gap:16px;align-items:center;margin:10px 0 4px}
+.media-thumb{width:64px;height:64px;border-radius:14px;object-fit:cover}
+.media-thumb-fallback{width:64px;height:64px;border-radius:14px;flex:0 0 64px;
+  background:linear-gradient(135deg,#6366f1,#a855f7);color:#fff;font-size:30px;
+  display:flex;align-items:center;justify-content:center}
+.media-title{font-size:20px;font-weight:800}
+.seekrow{display:flex;align-items:center;gap:10px;margin:12px 0}
+.seekrow input[type=range]{flex:1;accent-color:var(--accent2)}
+.seekrow span{min-width:38px;text-align:center;font-variant-numeric:tabular-nums}
+/* flex-wrap + min-width:0 — chhoti window par bhi "100%" hamesha
+   card ke andar poora dikhe, screen ke bahar na jaye (rn). */
+.media-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  min-width:0}
+.media-btn{flex:0 1 76px;min-width:52px;padding:12px 0;font-size:17px}
+.play-btn{background:#dbeafe;color:#0b1226;border-color:#dbeafe;font-weight:800}
+.vol-icon{font-size:16px;flex:0 0 auto}
+.vol-step{flex:0 0 40px;padding:8px 0;font-size:20px;font-weight:800;line-height:1}
+#volBar{flex:1 1 80px;accent-color:var(--accent2);height:28px;min-width:0}
+.volpct{font-weight:800;font-size:16px;min-width:48px;text-align:right;
+  font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}
+.notif-empty{text-align:center;padding:14px 0 8px}
+.notif-bell{font-size:52px;opacity:.75}
+.notif-empty-title{font-size:19px;font-weight:800;margin:8px 0 4px}
+.notif-item{padding:10px 2px;border-bottom:1px solid var(--border)}
+.notif-item:last-child{border-bottom:0}
+
+/* ---- Shortcuts: exactly four ---- */
+.shortcuts-title{font-size:21px;font-weight:800;margin:28px 0 14px}
+.shortcuts-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.shortcut{display:flex;gap:16px;align-items:center;text-align:left;cursor:pointer;
+  background:linear-gradient(160deg,var(--card2),var(--card));color:var(--text);
+  border:1px solid var(--border);border-radius:18px;padding:20px}
+.shortcut:hover{border-color:var(--accent)}
+.shortcut b{display:block;font-size:18px}
+.shortcut small{color:var(--muted);font-size:13.5px}
+.shortcut-icon{flex:0 0 52px;width:52px;height:52px;border-radius:14px;color:#fff;
+  font-size:24px;display:flex;align-items:center;justify-content:center}
+.shortcut-icon.blue{background:#2f7df6}.shortcut-icon.purple{background:#8b5cf6}
+.shortcut-icon.teal{background:#14b8a6}.shortcut-icon.violet{background:#6366f1}
+
+/* ---- Panels: Apps / Screen Mirror / Clipboard History ---- */
+.back-btn{margin-bottom:16px}
+.panel-title{font-size:38px;font-weight:800;line-height:1.15}
+.panel-subtitle{font-size:24px;font-weight:800;margin:14px 0 6px}
+.panel-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(340px,1fr);
+  gap:26px;align-items:start}
+.panel-grid.mirror-grid{grid-template-columns:minmax(0,1fr) minmax(380px,1.25fr)}
+.search-box{width:100%;margin-top:18px;padding:16px 18px;border-radius:14px;
+  border:1px solid var(--border);background:var(--card);color:var(--text);
+  font-size:16px}
+.apps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
+  gap:16px;margin-top:16px;max-height:62vh;overflow-y:auto;padding-right:4px}
+.app-tile{text-align:left;cursor:pointer;color:var(--text);
+  background:linear-gradient(160deg,var(--card2),var(--card));
+  border:1px solid var(--border);border-radius:18px;padding:18px;position:relative}
+.app-tile:hover,.app-tile.selected{border-color:var(--accent)}
+.app-tile img{width:56px;height:56px;border-radius:14px;object-fit:cover}
+.app-icon-fallback{width:56px;height:56px;border-radius:14px;color:#fff;
+  font-size:24px;font-weight:800;display:flex;align-items:center;
+  justify-content:center;background:linear-gradient(135deg,#6366f1,#14b8a6)}
+.app-name{font-weight:800;font-size:16.5px;margin-top:12px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-live{position:absolute;top:14px;right:14px;background:#0e7490;color:#cffafe;
+  border-radius:999px;padding:3px 12px;font-size:11.5px;font-weight:800}
+.live-use{min-height:560px}
+.mirror-head{display:flex;justify-content:space-between;align-items:center}
+.live-dot{color:var(--green);font-weight:800}
+.live-pill{display:inline-block;border:1px solid var(--border);color:var(--muted);
+  border-radius:999px;padding:7px 18px;font-weight:800}
+.live-pill.on{border-color:#0f766e;color:var(--green);background:rgba(20,184,166,.15)}
+.mirror-phone{margin:18px auto;width:min(300px,86%);aspect-ratio:9/19;
+  border:3px solid #94a3b8;border-radius:38px;background:#050a18;
+  overflow:hidden;position:relative;outline:none;cursor:pointer}
+.mirror-phone.large{width:min(360px,88%)}
+.mirror-phone:focus{border-color:var(--accent)}
+.mirror-img{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.mirror-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;
+  gap:10px;align-items:center;justify-content:center;text-align:center;
+  color:#cbd5e1;padding:24px;font-size:16px;line-height:1.6}
+.mirror-placeholder small{color:#8ea3c4}
+.mirror-keys{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:16px}
+.clip-item{width:100%;text-align:left;cursor:pointer;background:none;border:0;
+  border-bottom:1px solid var(--border);color:var(--text);padding:14px 4px}
+.clip-item:last-child{border-bottom:0}
+.clip-item:hover{background:rgba(56,189,248,.08)}
+.clip-text{display:block;font-size:15.5px;white-space:pre-wrap;word-break:break-word}
+.clip-meta{display:block;color:var(--muted);font-size:12.5px;margin-top:5px}
+
+/* ---- Music / Browser / Settings (kept, dark-matched) ---- */
+.player{display:flex;gap:20px}
+.art{width:150px;height:150px;border-radius:16px;flex:0 0 150px;
+  background:linear-gradient(135deg,#4c5fd5,#12b5a5);
+  color:#fff;font-size:64px;display:flex;align-items:center;justify-content:center}
+.song{font-size:20px;font-weight:700}
+.progress{height:6px;background:var(--tile);border-radius:3px;margin:14px 0}
+.progress i{display:block;height:100%;background:var(--accent);border-radius:3px}
+.cols .colcard{min-height:220px}
+.bottomopts{margin-top:16px}
+#addr{padding:12px 16px;border-radius:12px;border:1px solid var(--border);
+  background:var(--card);color:var(--text);font-size:15px}
+#browserView{min-height:420px;margin-top:14px}
+.floatwin{position:fixed;right:22px;top:170px;display:flex;flex-direction:column;gap:8px;
+  background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px;
+  box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.setrow{display:flex;justify-content:space-between;align-items:center;gap:14px;
+  padding:12px 2px;border-bottom:1px solid var(--border)}
+.setrow select{background:var(--tile);color:var(--text);border:1px solid var(--border);
+  border-radius:8px;padding:6px 10px}
+.switch{width:48px;height:27px;border-radius:14px;border:0;background:#475569;cursor:pointer;position:relative;flex:0 0 48px}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:21px;height:21px;
+  border-radius:50%;background:#fff;transition:.15s}
+.switch.on{background:var(--accent)} .switch.on::after{left:24px}
+a{color:var(--accent2)}
+
+/* ---- Bottom navigation: permanently fixed ---- */
+#bottomnav{position:fixed;left:0;right:0;bottom:0;height:72px;z-index:1000;display:flex;
+  gap:10px;padding:9px 12px;background:#0a1328;border-top:1px solid var(--border)}
+body.light #bottomnav{background:#fff}
+#bottomnav button{flex:1;border:0;background:transparent;color:var(--muted);
+  font-size:19px;cursor:pointer;border-radius:14px;
+  display:flex;align-items:center;justify-content:center;gap:10px}
+#bottomnav button span{font-size:16px}
+#bottomnav button.active{background:var(--accent2);color:#082f49;font-weight:800}
+
+/* ---- Floating Logs (Settings only) ---- */
+#logFloatBtn{position:fixed;right:20px;bottom:88px;z-index:60;background:var(--accent);color:#fff;border:0;border-radius:999px;padding:12px 20px;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+#logFloat{position:fixed;right:20px;bottom:144px;z-index:60;width:min(520px,92vw);max-height:55vh;display:flex;flex-direction:column;background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:16px;box-shadow:0 16px 44px rgba(0,0,0,.45);padding:14px}
+.logfloat-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+#logBox{overflow-y:auto;font-size:12.5px;line-height:1.55;word-break:break-word}
+
+@media (max-width:1150px){
+  
+  .shortcuts-grid{grid-template-columns:repeat(2,1fr)}
+  .floatwin{position:static;flex-direction:row;flex-wrap:wrap;margin-top:10px;box-shadow:none}
+}
+@media (max-width:720px){
+  main{padding:16px 14px} #topbar{padding:12px 16px}
+  
+  
+  .shortcuts-grid{grid-template-columns:1fr}
+  .conn-pill{display:none}
+  .player{flex-wrap:wrap}
+}
+
+
+
+
+
+/* ---- Connected interface: action row instead of connect card ---- */
+
+
+.connect-btn{background:#059669;color:#fff;border-color:#059669}
+.connect-btn:hover{border-color:#34d399}
+
+
+.conn-pill.on{border-color:var(--green);background:rgba(52,211,153,.12)}
+
+/* Responsive: chhoti window mein sab chhota hokar neeche-neeche,
+   kuch cut nahi hota, bottom 3 tab fixed rehte hain. */
+@media (max-width:900px){
+  
+  
+  .toggle-pair{justify-content:flex-start}
+  .phone-name{font-size:28px}
+  .shortcuts-grid{grid-template-columns:1fr 1fr}
+  .media-controls{flex-wrap:wrap}
+  .panel-title{font-size:30px}
+}
+@media (max-width:560px){
+  main{padding:12px 10px}
+  .card{padding:16px}
+  
+  
+  
+  .shortcuts-grid{grid-template-columns:1fr}
+  
+  .logo-name{font-size:24px}.logo-tag{display:none}
+  #bottomnav button{gap:5px;font-size:16px}
+  #bottomnav button span{font-size:13px}
+  .apps-grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
+}
+
+/* Connected wallpaper = live phone screen kholne ka button (rn) */
+
+
+
+.clip-item{display:flex;align-items:center;gap:12px}
+.clip-main{flex:1;min-width:0}
+.clip-copy-btn{flex:0 0 auto}
+
+/* Bottom nav hamesha neeche chipka (rn) + scroll bar hide */
+#bottomnav{position:fixed!important;left:0;right:0;bottom:0;
+  z-index:9999;transform:translateZ(0)}
+html,body{scrollbar-width:none;-ms-overflow-style:none}
+::-webkit-scrollbar{width:0;height:0;display:none}
+*{scrollbar-width:none}
+
+/* Notification section bada, media control chhota (rn) */
+#mediaCard{padding:16px 18px}
+#mediaCard .media-thumb,#mediaCard .media-thumb-fallback{
+  width:48px;height:48px;flex-basis:48px;font-size:22px}
+#mediaCard .media-title{font-size:17px}
+#mediaCard .seekrow{margin:8px 0}
+#mediaCard .media-btn{padding:8px 0;font-size:15px}
+#notifCard{min-height:380px;display:flex;flex-direction:column}
+#notifList{flex:1;overflow-y:auto;max-height:460px}
+.media-perm{display:flex;gap:12px;align-items:center;margin-top:12px;
+  padding:10px 12px;border:1px solid var(--border);border-radius:12px;
+  font-size:13px}
+.media-perm .btn{flex:0 0 auto}
+.notif-empty{padding:36px 0 24px}
+
+/* ---- Teen section ek line mein, chhote, alignment saaf (rn):
+   Phone | Media control | Notifications. Teeno card ek jitni
+   unchai, ek jitna gap, kinare ek line mein. ---- */
+
+
+#dash,#mediaCard,#notifCard{padding:14px 16px;min-height:0}
+#notifCard{display:flex;flex-direction:column}
+#notifList{flex:1;overflow-y:auto;max-height:300px}
+.card-title{font-size:16px;margin:0 0 6px}
+
+
+
+
+.phone-name{font-size:24px}
+
+.pill{padding:5px 11px;font-size:12.5px}
+
+.iconbtn{width:40px;height:40px;font-size:16px}
+.toggle-pair{gap:10px}
+.toggle-label{font-size:12px}
+.batt-row{margin:14px 0 10px}
+.batt{height:12px}
+.pair-card{margin-top:10px;padding:11px 14px;border-radius:14px}
+.pair-code{font-size:21px}
+.pair-tap{padding:9px 16px}
+#mediaCard .media-thumb,#mediaCard .media-thumb-fallback{
+  width:44px;height:44px;flex-basis:44px;font-size:20px;border-radius:11px}
+#mediaCard .media-title{font-size:16px}
+.media-head{gap:12px;margin:8px 0 2px}
+.seekrow{margin:8px 0;gap:8px}
+.media-controls{gap:7px}
+.media-btn{flex:0 1 58px;min-width:44px;padding:8px 0;font-size:15px}
+.vol-step{flex-basis:36px}
+#volBar{height:24px}
+.volpct{font-size:15px;min-width:44px}
+.notif-empty{padding:16px 0 10px}
+.notif-bell{font-size:32px}
+.notif-empty-title{font-size:16px;margin:6px 0 3px}
+.notif-item{padding:8px 2px}
+.media-perm{margin-top:10px;padding:9px 11px;font-size:12.5px}
+.shortcuts-title{font-size:18px;margin:20px 0 12px}
+.shortcuts-grid{gap:14px}
+.shortcut{padding:15px;border-radius:16px;gap:13px}
+.shortcut b{font-size:16px}
+.shortcut-icon{flex-basis:44px;width:44px;height:44px;font-size:21px}
+@media (max-width:1180px){
+  
+  #notifCard{grid-column:1/-1}
+}
+@media (max-width:820px){
+  
+  #notifCard{grid-column:auto}
+  
+  
+}
+
+/* Settings button upar, dark/light ke bagal (rn) */
+#settingsBtn{display:inline-flex;align-items:center;gap:7px;
+  border:1px solid var(--border);background:var(--tile);
+  color:var(--text);border-radius:999px;padding:8px 16px;
+  font-size:15px;font-weight:700;cursor:pointer}
+#settingsBtn:hover{border-color:var(--accent)}
+#settingsBtn.active{border-color:var(--accent);color:var(--accent2)}
+
+/* Home/Browser upar logo ke right mein, bottom bar gaya (rn) */
+body{padding-bottom:24px}
+#topnav{display:flex;gap:10px;align-items:center}
+#topnav button{display:inline-flex;align-items:center;gap:7px;
+  border:1px solid var(--border);background:var(--tile);
+  color:var(--muted);border-radius:999px;padding:8px 18px;
+  font-size:15px;font-weight:700;cursor:pointer}
+#topnav button:hover{border-color:var(--accent);color:var(--text)}
+#topnav button.active{background:var(--accent2);color:#082f49;
+  border-color:var(--accent2);font-weight:800}
+
+/* v3.24 (rn): volume % ek line mein, phone picture chaudi,
+   Ring/Disconnect medium — teeno section ek line mein. */
+.volrow{display:flex;align-items:center;gap:7px;flex-wrap:nowrap;
+  min-width:0;margin-top:8px}
+.volrow #volBar{flex:1 1 auto;min-width:40px}
+.volrow .volpct{flex:0 0 auto;white-space:nowrap;line-height:1}
+.media-controls{flex-wrap:nowrap}
+
+
+
+#ringPhoneIconBtn,.toggle-pair .iconbtn{width:38px;height:38px;
+  font-size:15px}
+
+
+@media (max-width:1180px){
+  
+  #notifCard{grid-column:1/-1}
+}
+
+
+/* Phone storage view (rn) */
+#storageModal{position:fixed;inset:0;background:rgba(2,6,18,.72);
+  display:flex;align-items:center;justify-content:center;z-index:60}
+#storageModal.hidden{display:none}
+.storage-box{background:var(--card,#0b1530);border:1px solid var(--border);
+  border-radius:18px;width:min(680px,94vw);max-height:86vh;
+  display:flex;flex-direction:column;padding:16px;gap:10px}
+.storage-head{display:flex;align-items:center;gap:10px}
+.storage-head b{font-size:18px}
+#storagePath{flex:1;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+#storageList{overflow-y:auto;display:flex;flex-direction:column}
+.storage-item{display:flex;align-items:center;gap:10px;
+  padding:10px 6px;border-bottom:1px solid var(--border);
+  cursor:pointer}
+.storage-item:hover{background:rgba(125,211,252,.08)}
+.storage-item .sname{flex:1;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.storage-item .ssize{color:var(--muted);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+
+#storageDropZone{position:fixed;left:50%;bottom:28px;
+  transform:translateX(-50%);z-index:70;padding:22px 34px;
+  border:2px dashed var(--accent2,#7dd3fc);border-radius:18px;
+  background:rgba(8,18,38,.94);color:var(--text);font-size:17px;
+  font-weight:800;text-align:center}
+#storageDropZone.hidden{display:none}
+#storageDropZone.over{background:rgba(14,60,90,.96)}
+.storage-item[draggable="true"]{cursor:grab}
+
+/* Manual Bluetooth + Phone storage buttons (rn) */
+.storage-pill{cursor:pointer}
+#bluetoothConnectBtn,#phoneStorageBtn{flex:1}
+
+/* Dial pad + contacts (rn: Mac se number dial + saved contacts) */
+.dialrow{display:flex;gap:8px;align-items:center;margin-top:10px}
+.dialrow input{min-width:0;padding:9px 11px;border-radius:10px;
+  border:1px solid var(--border);background:var(--tile);
+  color:var(--text);font-size:15px}
+.dialpad{display:grid;grid-template-columns:repeat(3,1fr);
+  gap:6px;margin-top:8px}
+.dialpad .btn{padding:7px 0;font-size:15px}
+.contacts-list{margin-top:8px;max-height:190px;overflow-y:auto}
+.contact-item{display:flex;justify-content:space-between;gap:10px;
+  width:100%;text-align:left;padding:8px 10px;border:0;
+  border-bottom:1px solid var(--border);background:transparent;
+  color:var(--text);cursor:pointer;font-size:14px}
+.contact-item:hover{background:var(--tile)}
+.contact-item .num{color:var(--muted);white-space:nowrap}
+
+/* Poori notification list (rn photo 25 Dec 02:46): 4 proper,
+   5th aadhi kati, neeche bada khaali hissa. List card ki
+   poori bachi height le, neeche tak dikhe, scroll ho,
+   koi notification kata na rahe. */
+#notifCard{height:100%;min-height:0}
+#notifList{flex:1 1 auto;min-height:0;max-height:none;
+  overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;
+  padding-right:4px}
+#notifList::-webkit-scrollbar{width:8px;height:8px;display:block}
+#notifList::-webkit-scrollbar-thumb{background:var(--border);
+  border-radius:8px}
+#notifList::-webkit-scrollbar-track{background:transparent}
+.notif-item{padding:10px 2px;overflow-wrap:anywhere}
+.notif-head{display:flex;justify-content:space-between;gap:10px;
+  align-items:baseline}
+.notif-app{font-size:12.5px;font-weight:800;letter-spacing:.02em;
+  color:var(--accent2,#7dd3fc);text-transform:uppercase}
+.notif-time{font-size:12px;color:var(--muted);white-space:nowrap}
+.notif-title{font-weight:800;margin-top:2px;white-space:pre-wrap;
+  overflow-wrap:anywhere}
+.notif-sender{font-weight:700;margin-top:1px}
+.notif-text{color:var(--muted);margin-top:2px;white-space:pre-wrap;
+  overflow-wrap:anywhere;line-height:1.45}
+
+/* Call control symbol button (rn, 25 Dec 02:51): End red
+   symbol, Speaker/Mute symbol, haalat rang + kata nishaan
+   se saaf dikhe. */
+.call-btn{width:58px;height:58px;border-radius:50%;padding:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  position:relative;flex:0 0 auto}
+.call-btn svg{width:27px;height:27px;pointer-events:none}
+.call-btn.call-answer{background:#22c55e;color:#fff;
+  border-color:#22c55e}
+.call-btn.call-end{background:#e11d48;color:#fff;
+  border-color:#e11d48}
+.call-btn.call-end svg{transform:rotate(135deg)}
+.call-btn.is-on{background:var(--accent2);color:#082f49;
+  border-color:var(--accent2)}
+.call-btn.is-off{color:var(--muted)}
+.call-btn.is-off::after{content:"";position:absolute;
+  left:12px;right:12px;top:50%;height:3px;border-radius:2px;
+  background:#e11d48;transform:rotate(-45deg)}
+
+/* Notification app theme rang + Mac se reply (rn) */
+.notif-item{border-left:4px solid var(--notif-color);
+  padding-left:12px;margin:6px 0;border-radius:10px;
+  background:linear-gradient(90deg,
+    color-mix(in srgb,var(--notif-color) 14%,transparent),
+    transparent 55%)}
+.notif-app{color:var(--notif-color)}
+.notif-reply-row{margin-top:8px}
+.notif-reply-btn{padding:6px 14px;border-radius:999px;
+  border-color:var(--notif-color);color:var(--notif-color);
+  font-weight:700}
+.notif-reply-box{display:flex;gap:8px;margin-top:8px}
+.notif-reply-input{flex:1;min-width:0;padding:9px 11px;
+  border-radius:10px;border:1px solid var(--notif-color);
+  background:var(--tile);color:var(--text);font-size:14.5px}
+.contacts-list.searching{max-height:420px}
+
+/* v3.32 (rn photo): Connected Wi-Fi phone ke upar ek line
+   mein, battery symbol + % upar wale kone mein (status bar
+   jaisa), neeche hint poora dikhe kata na ho. */
+
+
+
+
+
+
+
+
+/* v3.33 (rn): notification slide-remove, battery pill
+   pakka dikhe, storage select + Space preview */
+
+
+
+.notif-item{cursor:grab;touch-action:pan-y;user-select:none}
+.notif-item:active{cursor:grabbing}
+.storage-item.selected{background:rgba(125,211,252,.22);
+  outline:1px solid var(--accent2);border-radius:8px}
+#previewOverlay{position:fixed;inset:0;z-index:80;
+  background:rgba(2,6,18,.82);display:flex;align-items:center;
+  justify-content:center;padding:24px}
+.preview-box{background:var(--card,#0f1c36);border:1px solid
+  var(--border);border-radius:16px;max-width:min(920px,94vw);
+  max-height:92vh;display:flex;flex-direction:column;
+  overflow:hidden;min-width:min(560px,94vw)}
+.preview-head{display:flex;align-items:center;gap:14px;
+  padding:12px 16px;border-bottom:1px solid var(--border)}
+.preview-head b{flex:1;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+.preview-body{padding:16px;overflow:auto;text-align:center}
+.preview-media{max-width:100%;max-height:74vh;border-radius:10px}
+.preview-frame{width:min(860px,90vw);height:74vh;border:0;
+  border-radius:10px;background:#fff}
+.preview-text{text-align:left;white-space:pre-wrap;
+  overflow-wrap:anywhere;font-size:13.5px}
+
+/* v3.33b (rn photo): battery icon kata/% gayab, sync text
+   hint se overlap — statusbar ko pakki jagah, hint neeche
+   alag, connected text uske upar jagah chhod kar */
+
+
+
+
+
+
+/* ---- Browser: bilkul naya simple modern UI (rn) ---- */
+.browser-shell{max-width:980px;margin:8px auto 0}
+.browser-head{text-align:center;margin:18px 0 20px}
+.browser-title{font-size:34px;font-weight:800;letter-spacing:-.5px}
+.browser-sub{color:var(--muted);font-size:14.5px;margin-top:4px}
+.browser-bar{display:flex;align-items:center;gap:6px;background:var(--card);
+  border:1px solid var(--border);border-radius:999px;padding:6px;
+  box-shadow:0 10px 34px rgba(0,0,0,.22)}
+.browser-bar:focus-within{border-color:var(--accent)}
+.browser-bar-icon{color:var(--muted);font-size:20px}
+#addr{flex:1;min-width:0;border:0;background:transparent;color:var(--text);
+  font-size:16px;padding:10px 6px;outline:none}
+.browser-icon{width:40px;height:40px;border:0;border-radius:50%;background:transparent;
+  color:var(--muted);font-size:18px;cursor:pointer;flex:0 0 40px}
+.browser-icon:hover{background:var(--tile);color:var(--text)}
+.browser-go{border:0;border-radius:999px;background:var(--accent2);color:#082f49;
+  font-weight:800;font-size:15px;padding:11px 26px;cursor:pointer;flex:0 0 auto}
+.browser-toolbar{display:flex;justify-content:space-between;align-items:center;
+  gap:12px;flex-wrap:wrap;margin-top:16px}
+.browser-engine-select{flex:0 0 auto;max-width:150px;border:1px solid var(--border);
+  background:var(--tile);color:var(--text);border-radius:999px;
+  padding:9px 30px 9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;outline:none}
+.browser-engine-select:focus{border-color:var(--accent)}
+.browser-actions{display:inline-flex;gap:4px;flex-wrap:wrap}
+.browser-link{border:0;background:transparent;color:var(--muted);font-size:13.5px;
+  padding:8px 10px;border-radius:999px;cursor:pointer}
+.browser-link:hover{background:var(--tile);color:var(--text)}
+.browser-list{margin-top:8px}
+.browser-list:empty{display:none}
+.browser-row{display:flex;justify-content:space-between;align-items:center;gap:12px;
+  padding:12px 16px;background:var(--card);border:1px solid var(--border);
+  border-radius:14px;margin-top:8px}
+.browser-row a{color:var(--text);text-decoration:none;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.browser-view{margin-top:18px;background:var(--card);border:1px solid var(--border);
+  border-radius:24px;padding:22px;min-height:340px}
+.browser-status{color:var(--muted);font-size:14.5px;text-align:center}
+.browser-view.loaded .browser-status{color:var(--text);font-weight:700;
+  text-align:left;margin-bottom:14px}
+.browser-quick{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;
+  max-width:760px;margin:26px auto 10px}
+.browser-view.loaded .browser-quick{display:none}
+.browser-tile{display:flex;flex-direction:column;align-items:center;gap:10px;
+  background:transparent;border:0;color:var(--text);font-size:14px;cursor:pointer;
+  padding:10px 4px;border-radius:18px}
+.browser-tile:hover{background:var(--tile)}
+.browser-tile-mark{width:56px;height:56px;border-radius:18px;display:flex;
+  align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#fff}
+.browser-tile-mark.yt{background:#e62117}.browser-tile-mark.ym{background:#7c3aed}
+.browser-tile-mark.gg{background:#4285f4}.browser-tile-mark.wk{background:#475569}
+#pageView img{max-width:100%;border-radius:16px}
+#pageView a{color:var(--accent2)}
+@media (max-width:720px){.browser-quick{grid-template-columns:repeat(2,1fr)}
+  .browser-title{font-size:28px}.browser-view{padding:16px}}
+
+/* v3.34 (rn photo): teeno shortcut phone section ke bilkul
+   bottom mein, Connected Wi-Fi poora dikhe kata na ho */
+.phone-shortcuts{grid-template-columns:repeat(3,1fr);gap:10px;
+  margin-top:16px}
+.phone-shortcuts .shortcut{padding:12px;gap:10px;border-radius:16px}
+.phone-shortcuts .shortcut b{font-size:14.5px}
+.phone-shortcuts .shortcut small{font-size:11.5px;line-height:1.35}
+.phone-shortcuts .shortcut-icon{flex-basis:38px;width:38px;
+  height:38px;font-size:18px;border-radius:12px}
+#dash .media-perm{margin-top:10px}
+
+
+
+
+@media (max-width:900px){
+  .phone-shortcuts{grid-template-columns:1fr}}
+
+/* v3.36 (rn): har search/URL naya page/tab, page settings wahin */
+.browser-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:14px}
+.browser-tabs:empty{display:none}
+.browser-tab{display:inline-flex;align-items:center;gap:6px;background:var(--card);
+  border:1px solid var(--border);border-radius:999px;padding:6px 8px 6px 14px;
+  color:var(--muted);font-size:13px;cursor:pointer;max-width:240px}
+.browser-tab.on{background:var(--tile);color:var(--text);font-weight:700}
+.browser-tab span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.browser-tab i{font-style:normal;border-radius:50%;padding:0 5px}
+.browser-tab i:hover{background:var(--card);color:var(--text)}
+.browser-pagebar{display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin-top:8px}
+.browser-zoom{color:var(--muted);font-size:13px;min-width:44px;text-align:center}
+
+/* v3.36 (rn): shortcuts 6x9 grid, baaki blank, + se add */
+.browser-tile.blank{border:1px dashed var(--border);border-radius:18px;
+  min-height:86px;opacity:.45;cursor:default}
+.browser-tile.add{border:1px dashed var(--accent);border-radius:18px;
+  min-height:86px;color:var(--accent)}
+.browser-tile .browser-tile-mark{margin:0 auto 6px}
+@media (max-width:720px){.browser-quick{grid-template-columns:repeat(6,1fr);gap:6px}
+  .browser-tile{font-size:11px}.browser-tile-mark{width:40px;height:40px;font-size:17px}}
+
+/* v3.36 (rn): Search contacts Phone call heading ke side mein */
+.call-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.call-search{flex:0 1 220px;min-width:0;background:var(--tile);
+  border:1px solid var(--border);border-radius:999px;color:var(--text);
+  padding:8px 14px;font-size:13.5px;outline:none}
+.call-search:focus{border-color:var(--accent)}
+
+/* v3.37 (rn): browser responsive + search nayi window mein;
+   purane page/tab wale hisse chhupaye, bar har chaudi par fit */
+#browserTabs,#browserPagebar{display:none!important}
+.browser-shell{width:100%;box-sizing:border-box;padding:0 6px}
+.browser-bar{flex-wrap:wrap;border-radius:28px}
+.browser-bar #addr{flex:1 1 160px}
+.browser-engine-select{max-width:132px}
+.browser-quick{width:100%;box-sizing:border-box}
+.browser-tile{min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+.browser-view{min-height:0}
+@media (max-width:900px){
+  .browser-head{margin:10px 0 14px}
+  .browser-title{font-size:28px}
+  .browser-quick{gap:6px}
+  .browser-tile-mark{width:44px;height:44px;font-size:19px}
+  .browser-tile.blank,.browser-tile.add{min-height:70px}}
+@media (max-width:560px){
+  .browser-bar{gap:4px;padding:5px}
+  .browser-engine-select{max-width:104px;font-size:12.5px;
+    padding:8px 22px 8px 10px}
+  .browser-go{padding:10px 16px}
+  .browser-icon{width:34px;height:34px;flex-basis:34px}
+  #addr{font-size:15px}
+  .browser-tile{font-size:10.5px;padding:6px 2px}
+  .browser-tile-mark{width:36px;height:36px;font-size:16px;
+    border-radius:12px}
+  .browser-tile.blank,.browser-tile.add{min-height:58px}
+  .browser-toolbar{justify-content:center}}
+
+/* v3.42 (rn, gap dobara): Mac browser dono taraf khaali
+   space ki jad teen jagah thi — main ki 30px side padding +
+   1500px cap, .browser-shell ka 980px cap (margin auto),
+   aur .browser-quick ka 760px cap. Browser page par teeno
+   khatm: poori window chaudi, kinare se kinara, Brave se
+   saaf. Baaki pages (Home/Settings) waise hi rehte hain. */
+main:has(>#page-browser:not(.hidden)){
+  max-width:none;margin:0;padding:0}
+#page-browser .browser-shell{
+  max-width:none;width:100%;margin:0;padding:0}
+#page-browser .browser-head{
+  text-align:left;margin:0;padding:14px 18px 4px}
+#page-browser .browser-title{font-size:22px}
+#page-browser .browser-bar{
+  border-radius:0;border-left:0;border-right:0;
+  padding:8px 12px;box-shadow:none}
+#page-browser .browser-toolbar{margin:0;padding:6px 12px}
+#page-browser .browser-list{padding:0 12px}
+#page-browser .browser-view{
+  margin:0;border-left:0;border-right:0;border-radius:0;
+  padding:18px 18px 26px;min-height:calc(100vh - 260px)}
+#page-browser .browser-quick{
+  max-width:none;width:100%;margin:22px 0 6px;
+  grid-template-columns:repeat(9,1fr)}
+@media (max-width:1100px){
+  #page-browser .browser-quick{
+    grid-template-columns:repeat(6,1fr)}}
+@media (max-width:720px){
+  #page-browser .browser-quick{
+    grid-template-columns:repeat(3,1fr)}
+  #page-browser .browser-view{padding:14px 10px 20px}}
+
+/* v3.42 (rn): Home tab gaya, logo click = Home, Browser
+   Settings ke left side. */
+
+
+
+
+/* Media control hamesha dikhe (rn): sirf-playing-par wala
+   rule ulta kar diya, jahan se remove hua tha wahi wapas. */
+#mediaSection{display:block}
+
+/* Notification section dial pad ke barabar, bottom align
+   (rn): media/dial card jitni unchai, neeche ek line. */
+
+#mediaCard,#notifCard{height:100%;align-self:stretch;
+  box-sizing:border-box}
+#notifCard{display:flex;flex-direction:column}
+#notifList{flex:1 1 auto;min-height:0}
+@media (max-width:1180px) and (min-width:901px){
+  
+  #notifCard{grid-column:auto}
+}
+
+/* Notifications title row: History beech mein (rn),
+   section dial pad ke barabar, neeche nahi jayegi. */
+#notifCard .card-title{gap:8px}
+#notifCard .card-title span{flex:1;min-width:0}
+#notifHistoryBtn,#notifClearAll{white-space:nowrap}
+
+/* v3.52 (rn): Disconnect top-left red, Storage top-right
+   mirror; purani jagah chhote Send file / Second monitor
+   (text only); phone screen section bottom tak; top center
+   camera notch. */
+
+
+
+
+
+
+
+
+
+
+
+
+.small-actions{display:grid;grid-template-columns:1fr 1fr;
+  gap:10px;margin-top:14px}
+.small-action{padding:9px 8px;font-size:14px;font-weight:700;
+  border-radius:12px;white-space:nowrap;text-align:center}
+
+
+
+/* v3.53 (rn): top bar gaya. Logo bottom-left chhota gola,
+   sirf logo, MyDesk text nahi. Browser/Settings bottom-right.
+   Network speed storage ke bagal. Phone/Media/Notification
+   fixed height, notification list andar scroll, window nahi. */
+#topbar{display:none!important}
+.logo-name,.logo-tag{display:none!important}
+.corner-actions{position:fixed;right:16px;bottom:16px;z-index:900;
+  display:flex;gap:8px;align-items:center}
+
+
+main{padding:16px 20px 84px}
+
+#dash,#mediaCard,#notifCard{height:100%;max-height:100%;
+  overflow:hidden;box-sizing:border-box}
+#mediaCard{display:flex;flex-direction:column}
+#mediaCard #callCard{overflow-y:auto;min-height:0;
+  overscroll-behavior:contain;scrollbar-width:none}
+#notifCard{display:flex;flex-direction:column;min-height:0}
+#notifList{flex:1 1 auto;min-height:0;max-height:none;
+  overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-width:none}
+#notifList::-webkit-scrollbar{display:none;width:0;height:0}
+@media (max-width:1180px){
+  
+  #dash,#mediaCard,#notifCard{height:auto;max-height:none}
+  #notifList{max-height:420px}}
+
+/* v3.53 (rn): sections upar se neeche tak full height fixed */
+main{padding:12px 16px}
+
+#dash,#mediaCard,#notifCard{height:100%;max-height:100%}
+
+
+/* v3.54 (rn): Mac titlebar band gaya, content sabse upar tak.
+   Teen dot overlay ke neeche Disconnect na dabey, isliye phone
+   card ki upar wali row dots ke baad se shuru hoti hai; card
+   khud full height top tak rehta hai. */
+
+
+.corner-actions{right:84px}
+
+/* v3.55 (rn): phone actual 6.5-inch aspect (19.5:9),
+   poori card height tak kheench kar lamba nahi. */
+
+
+.mirror-phone{aspect-ratio:9/19.5}
+
+
+/* Battery % upar notch ke aligned (rn) */
+
+
+/* v3.56 (rn image): battery bar outline + cap + bolt style,
+   percent notch ke aligned. Window fixed, upar-neeche scroll
+   nahi; sirf andar ke list/panel scroll honge. */
+html,body{height:100%;overflow:hidden!important;overscroll-behavior:none}
+body{padding-bottom:0}
+main{height:100vh;max-height:100vh;overflow:hidden;box-sizing:border-box}
+.page{height:100%;max-height:100%;overflow:hidden}
+
+#page-settings,#page-browser{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+#page-settings::-webkit-scrollbar,#page-browser::-webkit-scrollbar{display:none;width:0;height:0}
+
+
+
+
+
+
+
+
+
+
+#homeStatus{position:fixed;left:16px;bottom:12px;z-index:800;margin:0;padding:0;pointer-events:none}
+
+
+/* v3.57 correction: Settings/Browser upar center text, Media control unke neeche */
+
+/* Phone dial/contacts phone screen ke neeche, compact taaki
+   fixed window mein fit rahe; contacts andar scroll. */
+#dash #callCard{margin-top:10px;padding-top:10px;overflow:hidden;flex:0 1 auto;min-height:0}
+#dash #callCard .dialpad{grid-template-columns:repeat(6,1fr);gap:6px;margin-top:8px}
+#dash #callCard .dialpad .btn{padding:7px 0}
+#dash #callCard .contacts-list{max-height:96px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+#dash #callCard .contacts-list::-webkit-scrollbar{display:none;width:0;height:0}
+
+
+/* v3.58 (rn): dial pad pehle wala size, phone ke neeche
+   fixed; 6-column mein faila/stretched nahi. */
+#dash #callCard .dialrow{width:270px;max-width:100%;margin-left:auto;margin-right:auto}
+#dash #callCard .dialpad{grid-template-columns:repeat(3,1fr);width:270px;max-width:100%;margin:8px auto 0;gap:6px}
+#dash #callCard .dialpad .btn{padding:7px 0;font-size:15px}
+
+/* v3.58 follow-up (rn): Browser/Settings/Media Send file +
+   Second monitor ke neeche, Media Browser/Settings ke neeche.
+   Connected Wi-Fi green, Disconnect left same size, dono
+   andar aligned, overflow nahi. */
+
+
+
+#dash #mediaSection{margin-top:10px;min-width:0;overflow:hidden}
+#dash #mediaSection .card-title{margin-bottom:2px}
+#dash #mediaSection>.muted{display:none}
+#dash .media-head{gap:10px;margin:4px 0 2px;min-width:0}
+#dash .media-thumb,#dash .media-thumb-fallback{width:40px;height:40px;flex:0 0 40px;font-size:19px;border-radius:10px}
+#dash .media-title{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dash #mediaArtist{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dash .seekrow{margin:5px 0;gap:7px;min-width:0}
+#dash .seekrow input{min-width:0}
+#dash .media-controls{gap:7px;flex-wrap:nowrap}
+#dash .media-btn{flex:1 1 0;min-width:0;padding:7px 0;font-size:15px}
+#dash .volrow{margin-top:6px;min-width:0}
+
+
+
+
+
+
+
+@media (max-width:1180px){#notifCard{grid-column:auto}}
+
+/* v3.59 correction (rn): Connected Wi-Fi badge Disconnect ke
+   LEFT, dono same size (112x28), dono card ke andar, bahar
+   nahi. v3.58 mein badge phone screen ke andar tha aur
+   Disconnect upar-left — ulta tha. Ab badge toprow mein
+   Disconnect se pehle hai; speed/storage pills shrink honge
+   taaki row overflow na kare. */
+
+
+
+
+
+
+/* Battery ab statusbar mein akela, right side notch aligned. */
+
+/* Phone screen top, notch ke neeche connected text ek line. */
+.phone-top-conn{position:absolute;top:25px;left:50%;
+  transform:translateX(-50%);z-index:5;white-space:nowrap;
+  font-size:9.5px;font-weight:800;line-height:1;color:var(--green);
+  background:rgba(5,10,24,.78);border:1px solid var(--green);
+  border-radius:999px;padding:3px 8px;max-width:calc(100% - 12px);
+  box-sizing:border-box;overflow:hidden;text-overflow:ellipsis}
+/* Connected on Wi-Fi · ms · cellular: ek line, chhota, no wrap. */
+
+#phoneStatus.conn-line{font-size:11.5px;line-height:1.3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Ring Phone notch ke left side, phone screen top (rn). */
+
+
+/* v3.60 (rn): dial pad width phone screen width ke barabar. */
+#dash #callCard .dialrow{width:212px}
+#dash #callCard .dialpad{width:212px}
+@media (max-width:1180px){
+  #dash #callCard .dialrow{width:190px}
+  #dash #callCard .dialpad{width:190px}}
+@media (max-width:640px){
+  #dash #callCard .dialrow{width:170px}
+  #dash #callCard .dialpad{width:170px}}
+
+/* v3.61 (rn): dial kiya poora number dikhe; contact search
+   phone symbol ke saath ek hi row mein aligned. */
+#dash #callCard .call-head{width:212px;max-width:100%;
+  margin:0 auto;display:flex;align-items:center;gap:8px;
+  flex-wrap:nowrap}
+#dash #callCard .call-head .card-title{margin:0;
+  flex:0 0 auto;line-height:1;display:flex;align-items:center}
+#dash #callCard .call-search{flex:1 1 auto;min-width:0;
+  height:36px;box-sizing:border-box}
+#dash #callCard .dialrow{display:flex;flex-wrap:wrap;
+  gap:6px;align-items:center}
+#dash #callCard .dialrow #dialNumber{flex:1 1 100%;
+  width:100%;min-width:0;box-sizing:border-box;
+  text-align:center;letter-spacing:0;padding:9px 6px}
+#dash #callCard .dialrow .btn{flex:1 1 0;min-width:0}
+@media (max-width:1180px){
+  #dash #callCard .call-head{width:190px}}
+@media (max-width:640px){
+  #dash #callCard .call-head{width:170px}}
+
+/* v3.61 follow-ups (rn): media+volume ek row, volume symbol
+   mute red, battery % purani jagah, Connected ek jagah
+   Disconnect ke left phone-width edges par, Oppo naam bell
+   ke neeche, connected par wallpaper. */
+
+
+
+
+
+
+
+.phone-top-conn{display:none!important}
+/* Battery percent purani jagah (statusbar, notch ke neeche),
+   pakka dikhe — upar kheenchne se kat raha tha. */
+
+
+
+/* Media controls + volume −/bar/+ ek hi row, aligned. */
+#dash .media-controls{display:flex;align-items:center;gap:5px;
+  flex-wrap:nowrap;min-width:0}
+#dash .media-controls .media-btn{flex:0 0 34px;width:34px;
+  min-width:0;padding:7px 0;font-size:14px}
+#dash .media-controls .vol-icon-btn{flex:0 0 30px;width:30px;
+  min-width:0;padding:6px 0;font-size:15px;line-height:1;
+  background:transparent;border:1px solid transparent;
+  border-radius:8px;cursor:pointer;color:inherit}
+#dash .media-controls .vol-icon-btn.muted{color:#f0524f;
+  border-color:#f0524f;background:rgba(240,82,79,.14)}
+#dash .media-controls .vol-step{flex:0 0 26px;width:26px;
+  min-width:0;padding:6px 0;font-size:14px;line-height:1}
+#dash .media-controls #volBar{flex:1 1 auto;min-width:28px}
+#dash .media-controls .volpct{flex:0 0 auto;white-space:nowrap;
+  line-height:1;font-size:12px}
+
+
+
+/* Settings button Browser ke bagal se gaya (rn): Settings
+   sirf logo click se. Browser poori width. */
+
+
+/* Browser logo ke bagal bottom-right (rn), Settings sirf logo. */
+/* Browser Disconnect ke right, globe symbol (rn v3.62) */
+
+
+
+.browser-globe{width:17px;height:17px;flex:0 0 17px;display:block}
+
+/* v3.63 (rn): Connected Wi-Fi + Disconnect internet speed ke
+   bagal (top row: badge, Disconnect, globe, speed, Storage).
+   Volume bar chaudi + bada hit area taaki drag/click chale. */
+
+
+
+
+
+#dash .media-controls{gap:3px}
+#dash .media-controls .media-btn{flex:0 0 30px;width:30px}
+#dash .media-controls .vol-icon-btn{flex:0 0 26px;width:26px}
+#dash .media-controls .vol-step{flex:0 0 22px;width:22px}
+#dash .media-controls #volBar{flex:1 1 90px;min-width:72px;
+  height:32px;cursor:pointer;touch-action:none;margin:0}
+
+/* v3.63 (rn): dial section phone screen ke andar inbuilt,
+   neeche overlay; Call button green; search ke bagal call
+   symbol gaya. */
+#dash #callCard{position:absolute;left:0;right:0;bottom:0;
+  z-index:9;background:rgba(5,10,24,.88);backdrop-filter:blur(6px);
+  border-top:1px solid var(--border);border-radius:18px 18px 0 0;
+  padding:8px;box-sizing:border-box;cursor:default}
+#dash #callCard .call-head{width:100%}
+#dash #callCard .dialrow{width:100%}
+#dash #callCard .dialpad{width:100%;gap:5px;margin-top:6px}
+#dash #callCard .dialpad .btn{padding:6px 0;font-size:15px;
+  background:rgba(255,255,255,.08);color:#fff}
+#dash #callCard #dialNumber{background:rgba(255,255,255,.1);
+  color:#fff;border:1px solid var(--border)}
+#dash #callCard .call-search{width:100%}
+#dash #callCard #dialCallBtn{background:#22c55e!important;
+  border-color:#22c55e!important;color:#fff!important;font-weight:800}
+#dash #callCard .contacts-list{max-height:150px}
+
+/* Dial matches dialrow aur pad ke beech dikhein. */
+#dash #callCard{display:flex;flex-direction:column}
+#dash #callCard .call-head{order:1}
+#dash #callCard .dialrow{order:2}
+#dash #callCard #contactsList{order:3;max-height:132px;
+  overflow-y:auto;scrollbar-width:none}
+#dash #callCard .dialpad{order:4}
+#dash #callCard .contact-item{display:flex;width:100%;
+  justify-content:space-between;gap:8px;background:rgba(255,255,255,.08);
+  color:#fff;border:0;border-radius:8px;padding:6px 8px;margin-top:4px;
+  cursor:pointer;text-align:left}
+
+/* v3.64 (rn): ek hi dial/search field; phone screen sirf
+   camera notch click se khule, poori screen click se nahi. */
+#dash{cursor:default}
+
+
+#dash #callCard .dialrow{order:1}
+#dash #callCard #contactsList{order:2}
+#dash #callCard .dialpad{order:3}
+
+/* v3.64 (rn repeat): Connected Wi-Fi badge section gaya;
+   Disconnect internet speed ke bagal. */
+
+
+/* v3.64 (rn photo): Oppo + green dot + ms/cellular camera
+   notch ke neeche center; battery notch right-top chhoti. */
+
+
+
+
+
+
+
+/* v3.64 (rn): Ring top-left chhota. */
+
+
+/* v3.65 (rn reference): dial pad bottom grid icon, beech
+   green circle Call, right backspace; phone visual bada. */
+
+
+
+
+#dash #callCard{background:rgba(28,28,30,.94);padding:10px 12px 8px}
+#dash #callCard .dialrow{order:1}
+#dash #callCard #contactsList{order:2}
+#dash #callCard .dialpad{order:3;gap:2px 8px;margin-top:4px}
+#dash #callCard .dialpad .dial-key{background:transparent!important;
+  border:0!important;box-shadow:none!important;color:#fff;padding:3px 0 2px;
+  display:flex;flex-direction:column;align-items:center;line-height:1}
+#dash #callCard .dial-key span{font-size:25px;font-weight:500}
+#dash #callCard .dial-key small{font-size:8px;letter-spacing:1px;
+  color:rgba(255,255,255,.58);margin-top:2px;min-height:9px}
+#dash #callCard .dial-actions{order:4;display:grid;
+  grid-template-columns:1fr 1fr 1fr;align-items:center;margin-top:3px}
+#dash #callCard .dial-grid-icon{justify-self:center;color:#fff;
+  font-size:27px;line-height:1}
+#dash #callCard #dialCallBtn{justify-self:center;width:52px;height:52px;
+  flex:none;border-radius:50%;padding:0;font-size:23px;display:flex;
+  align-items:center;justify-content:center;background:#22c55e!important;
+  border-color:#22c55e!important;color:#fff!important}
+#dash #callCard #dialBackBtn{justify-self:center;background:transparent;
+  border:0;box-shadow:none;color:rgba(255,255,255,.72);font-size:25px;padding:4px}
+
+/* v3.65 follow-up (rn): Media/Send/Second bars chhote;
+   phone section width kam, phone height zyada. */
+
+
+
+
+
+
+
+
+
+
+#dash #mediaSection{margin-top:6px}
+#dash #mediaSection .card-title{font-size:14px;margin:0}
+#dash .media-head{gap:7px;margin:2px 0 0}
+#dash .media-thumb,#dash .media-thumb-fallback{width:30px;height:30px;flex-basis:30px;font-size:15px;border-radius:8px}
+#dash .media-title{font-size:13px}
+#dash #mediaArtist{font-size:11px}
+#dash .seekrow{margin:2px 0;gap:5px}
+#dash .seekrow span{font-size:11px;min-width:30px}
+#dash .media-controls{gap:2px}
+#dash .media-controls .media-btn{flex-basis:26px;width:26px;height:26px;padding:0;font-size:13px}
+#dash .media-controls .vol-icon-btn{flex-basis:23px;width:23px;height:26px;padding:0}
+#dash .media-controls .vol-step{flex-basis:19px;width:19px;height:26px;padding:0}
+#dash .media-controls #volBar{height:26px}
+
+/* v3.66 (rn): six dots click = compact floating dial pad,
+   dobara click = normal. Phone full height + width zyada.
+   Results phone top se pad tak scroll. Black dial area ki
+   width search bar ke barabar (phone edges se inset). */
+
+
+
+
+
+
+
+/* Black area search bar jitni chaudi: dono ke left/right
+   edges ek line mein. */
+#dash #callCard{left:12px;right:12px;bottom:0;
+  border-radius:18px 18px 0 0;transition:left .18s,right .18s,
+  bottom .18s,border-radius .18s,padding .18s}
+#dash #callCard .dial-grid-icon{background:transparent;border:0;
+  box-shadow:none;cursor:pointer;padding:4px 10px}
+#dash #callCard .dial-grid-icon:focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+/* Results: card phone ke top (notch ke neeche) tak badhe,
+   results upar full jagah mein scroll, search + pad neeche. */
+#dash #callCard.has-dial-results{top:40px}
+#dash #callCard.has-dial-results #contactsList{order:1;
+  flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto;
+  overscroll-behavior:contain;scrollbar-width:none}
+#dash #callCard.has-dial-results #contactsList::-webkit-scrollbar{
+  display:none;width:0;height:0}
+#dash #callCard.has-dial-results .dialrow{order:2;margin-top:6px}
+#dash #callCard.has-dial-results .dialpad{order:3}
+#dash #callCard.has-dial-results .dial-actions{order:4}
+/* Compact floating: chhota, kinaron se hata hua, gol kone,
+   halki shadow; number/keys/call sab compact. */
+#dash #callCard.dial-compact{left:34px;right:34px;bottom:12px;
+  top:auto;border-radius:22px;padding:7px 10px 6px;
+  box-shadow:0 14px 34px rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.14)}
+#dash #callCard.dial-compact.has-dial-results{top:64px}
+#dash #callCard.dial-compact #dialNumber{padding:5px 8px}
+#dash #callCard.dial-compact .dialpad{gap:0 6px;margin-top:2px}
+#dash #callCard.dial-compact .dial-key{padding:1px 0}
+#dash #callCard.dial-compact .dial-key span{font-size:18px}
+#dash #callCard.dial-compact .dial-key small{font-size:6.5px;
+  min-height:7px;margin-top:1px}
+#dash #callCard.dial-compact .dial-actions{margin-top:1px}
+#dash #callCard.dial-compact #dialCallBtn{width:40px;height:40px;
+  font-size:18px}
+#dash #callCard.dial-compact #dialBackBtn{font-size:19px;padding:2px}
+#dash #callCard.dial-compact .dial-grid-icon{font-size:21px;padding:2px 8px}
+#dash #callCard.dial-compact .contact-item{padding:4px 7px;
+  font-size:12px}
+
+/* v3.67 (rn): dial phone ki width se aligned, side gap nahi;
+   phone width aur zyada. Compact floating inset retain. */
+
+
+#dash #callCard{left:0;right:0;bottom:0;padding:10px 10px 8px;
+  border-radius:18px 18px 0 0;box-sizing:border-box}
+#dash #callCard .dialrow{width:100%;max-width:none;margin-left:0;margin-right:0}
+#dash #callCard .dialpad{width:100%;max-width:none;margin-left:0;margin-right:0}
+#dash #callCard #contactsList{width:100%}
+#dash #callCard.dial-compact{left:34px;right:34px;bottom:12px}
+
+
+
+/* v3.67 (rn): Notifications media control ke neeche inbuilt,
+   alag right card nahi; list andar scroll, height fixed. */
+
+
+#dash #notifCard{flex:1 1 auto;min-height:0;height:auto;max-height:none;
+  display:flex;flex-direction:column;margin-top:8px;padding:8px 10px;
+  border:1px solid var(--border);border-radius:14px;background:var(--surface2,transparent)}
+#dash #notifList{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+#dash .pair-card{flex:0 0 auto}
+
+/* v3.68 (rn): phone corners zyada round; dial window hamesha
+   phone ke half screen tak open. Results bhi isi half window
+   ke andar scroll; six-dots compact floating toggle retain. */
+
+
+#dash #callCard{top:50%;height:50%;bottom:0;
+  border-radius:28px 28px 0 0;display:flex;flex-direction:column}
+#dash #callCard .dialrow{flex:0 0 auto}
+#dash #callCard #contactsList{flex:0 1 auto;min-height:0;
+  max-height:34%;overflow-y:auto;scrollbar-width:none}
+#dash #callCard #contactsList::-webkit-scrollbar{display:none;width:0;height:0}
+#dash #callCard .dialpad{flex:1 1 auto;min-height:0;
+  grid-template-rows:repeat(4,minmax(0,1fr));align-items:stretch}
+#dash #callCard .dial-key{justify-content:center;min-height:0}
+#dash #callCard .dial-actions{flex:0 0 auto}
+#dash #callCard.has-dial-results{top:50%;height:50%}
+#dash #callCard.has-dial-results #contactsList{flex:1 1 auto;
+  max-height:none;overflow-y:auto}
+#dash #callCard.dial-compact{top:auto;height:auto;bottom:12px;
+  border-radius:22px}
+#dash #callCard.dial-compact.has-dial-results{top:64px;height:auto}
+#dash #callCard.dial-compact .dialpad{flex:none;
+  grid-template-rows:none}
+
+/* v3.69 (rn): phone size asal dimensions ke ratio mein
+   162.27mm height x 76.16mm width. Height full retain,
+   width isi ratio se banti hai. */
+
+
+.mirror-phone{aspect-ratio:76.16/162.27}
+
+
+
+/* v3.69 (rn): six dots toggle recent history / dial pad. */
+#dash #callCard .recents-list{order:3;flex:1 1 auto;
+  min-height:0;overflow-y:auto;scrollbar-width:none;width:100%}
+#dash #callCard .recents-list::-webkit-scrollbar{
+  display:none;width:0;height:0}
+#dash #callCard.show-recents .dialpad{display:none}
+#dash #callCard.show-recents #contactsList{display:none}
+#dash #callCard .recent-item{align-items:center}
+#dash #callCard .recent-main{display:flex;
+  flex-direction:column;min-width:0;text-align:left}
+#dash #callCard .recent-main small{
+  color:rgba(255,255,255,.55);font-size:10px;margin-top:1px}
+#dash #callCard .recent-item.missed .recent-main small{
+  color:#f87171}
+
+/* v3.69 reference UI (rn screenshots): history kaala,
+   All/Missed pill, Phone title, rows arrow/naam/number/
+   time/info; neeche Calls | Contacts bar; history mein
+   neela gol keypad button. Phone size exact retain. */
+#dash #callCard{background:#3a3a3c}
+#dash #callCard.show-recents,
+#dash #callCard.show-contacts{background:#000}
+#dash #callCard .dial-topbar{order:0;display:flex;
+  align-items:center;justify-content:space-between;gap:8px;
+  padding:2px 2px 6px}
+#dash #callCard .dial-title{color:#fff;font-size:22px;
+  font-weight:700}
+#dash #callCard .all-missed{display:inline-flex;
+  background:#2c2c2e;border-radius:999px;padding:2px}
+#dash #callCard .all-missed button{border:0;
+  background:transparent;color:#aeaeb2;font-size:11px;
+  padding:4px 12px;border-radius:999px;cursor:pointer}
+#dash #callCard .all-missed button.on{background:#636366;
+  color:#fff}
+#dash #callCard.show-recents .dialrow,
+#dash #callCard.show-contacts .dialrow{display:none}
+#dash #callCard.show-contacts .dialpad{display:none}
+#dash #callCard .recent-row{display:flex;width:100%;
+  align-items:center;gap:8px;background:transparent;border:0;
+  border-bottom:1px solid rgba(255,255,255,.14);color:#fff;
+  padding:8px 2px;cursor:pointer;text-align:left;
+  box-sizing:border-box}
+#dash #callCard .recent-arrow{flex:0 0 14px;
+  color:#aeaeb2;font-size:13px}
+#dash #callCard .recent-main{flex:1 1 auto;min-width:0;
+  display:flex;flex-direction:column}
+#dash #callCard .recent-name{font-size:15px;
+  font-weight:600;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+#dash #callCard .recent-main small{color:#8e8e93;
+  font-size:11px;margin-top:1px}
+#dash #callCard .recent-row.missed .recent-name{
+  color:#f87171}
+#dash #callCard .recent-time{flex:0 0 auto;
+  color:#8e8e93;font-size:11px}
+#dash #callCard .recent-info{flex:0 0 18px;width:18px;
+  height:18px;border:1.5px solid #aeaeb2;border-radius:50%;
+  color:#fff;font-size:11px;font-style:italic;display:flex;
+  align-items:center;justify-content:center}
+
+
+
+
+#dash #callCard .keypad-fab{position:absolute;right:14px;
+  bottom:64px;width:52px;height:52px;border-radius:50%;
+  border:0;background:#4f7cff;color:#fff;font-size:24px;
+  cursor:pointer;z-index:11;box-shadow:0 8px 20px rgba(0,0,0,.45);
+  display:flex;align-items:center;justify-content:center}
+#dash #callCard .keypad-fab.hidden{display:none}
+
+/* v3.70 (rn): phone screen patti/strip jaisi dikh rahi thi.
+   Wajah: visual flex-basis auto + screen width auto/height
+   100%/aspect-ratio gol chakkar, width collapse ho gayi.
+   Fix: visual ko pakki width (height se ratio 76.16/162.27,
+   zyada se zyada 320px, pehle 284px se zyada), screen usi
+   width ki 100% aur height ratio se. Size exact retain,
+   reference UI (history/dial/Calls/Contacts) retain. */
+
+
+
+
+
+
+/* v3.71 (rn photo): Phone history aur Contacts aadhe phone
+   par nahi, poori phone screen par. Dial pad reference ki
+   tarah neeche half grey sheet; upar history dikhti rahe.
+   History/Contacts mein green Call + white six-dots bilkul nahi; sirf blue keypad. Dial mein dono retain. */
+#dash #callCard{top:0;height:100%;bottom:0;left:0;right:0;
+  padding:0;border-radius:0;background:#000;overflow:hidden}
+#dash #callCard .dial-topbar{order:0;flex:0 0 auto;
+  padding:54px 16px 8px}
+#dash #callCard .dial-title{font-size:30px}
+#dash #callCard .recents-list{order:1;flex:1 1 auto;
+  min-height:0;overflow-y:auto;padding:0 16px 76px;
+  box-sizing:border-box}
+#dash #callCard .dial-sheet{display:none}
+#dash #callCard:not(.show-recents):not(.show-contacts) .dial-sheet{
+  order:2;display:flex;flex-direction:column;flex:0 0 50%;
+  min-height:0;background:#3a3a3c;border-radius:28px 28px 0 0;
+  padding:12px 12px 4px;box-sizing:border-box}
+#dash #callCard .dial-sheet .dialrow{order:0;flex:0 0 auto}
+#dash #callCard .dial-sheet #contactsList{order:1;
+  flex:0 1 auto;min-height:0;max-height:30%;overflow-y:auto;
+  scrollbar-width:none}
+#dash #callCard .dial-sheet #contactsList::-webkit-scrollbar{
+  display:none;width:0;height:0}
+#dash #callCard .dial-sheet .dialpad{order:2;flex:1 1 auto;
+  min-height:0;grid-template-rows:repeat(4,minmax(0,1fr))}
+#dash #callCard .dial-sheet .dial-actions{order:3;flex:0 0 auto}
+
+
+#dash #callCard.show-recents .dial-actions,
+#dash #callCard.show-contacts .dial-actions{display:none}
+#dash #callCard .keypad-fab{bottom:76px;right:16px}
+#dash #callCard.has-dial-results{top:0;height:100%}
+#dash #callCard.dial-compact{top:0;height:100%;bottom:0;
+  left:0;right:0;border-radius:0;padding:0}
+#dash #callCard.dial-compact:not(.show-recents):not(.show-contacts) .dial-sheet{
+  flex-basis:42%;margin:0 18px 10px;border-radius:24px;
+  box-shadow:0 14px 34px rgba(0,0,0,.5)}
+.all-missed.hidden{display:none!important}
+
+
+/* v3.72 (rn reference): number type karte hi upar black area
+   mein bada typed number, uske neeche related contacts/history;
+   matched digits blue. Dial sheet neeche half grey hi rahe. */
+#dash #callCard .typed-panel{display:none}
+#dash #callCard.has-typed-number .typed-panel{order:1;
+  display:flex;flex-direction:column;flex:1 1 auto;min-height:0;
+  background:#000;padding:58px 16px 0;box-sizing:border-box}
+#dash #callCard.has-typed-number .dial-topbar,
+#dash #callCard.has-typed-number .recents-list{display:none}
+#dash #callCard .typed-number{flex:0 0 auto;color:#fff;
+  text-align:center;font-weight:700;line-height:1.15;
+  letter-spacing:.5px;white-space:nowrap;overflow:hidden;
+  padding:18px 0 22px;cursor:text}
+#dash #callCard .typed-panel #contactsList{flex:1 1 auto;
+  min-height:0;overflow-y:auto;scrollbar-width:none;width:100%}
+#dash #callCard .typed-panel #contactsList::-webkit-scrollbar{
+  display:none;width:0;height:0}
+#dash #callCard .related-row{display:flex;align-items:center;
+  width:100%;gap:10px;background:transparent;border:0;
+  border-bottom:1px solid rgba(255,255,255,.14);color:#fff;
+  text-align:left;padding:10px 0;box-sizing:border-box;cursor:pointer}
+#dash #callCard .related-main{flex:1 1 auto;min-width:0;
+  display:flex;flex-direction:column;gap:2px}
+#dash #callCard .related-name{font-size:17px;font-weight:600;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dash #callCard .related-main small{color:#8e8e93;
+  font-size:14px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+#dash #callCard .related-place{flex:0 0 auto;color:#8e8e93;
+  font-size:13px;line-height:1.25;text-align:right}
+#dash #callCard .typed-match{background:transparent;
+  color:#0a84ff;font:inherit}
+#dash #callCard.has-typed-number .dial-sheet .dialrow{
+  position:absolute;opacity:0;pointer-events:none;height:0;
+  overflow:hidden;margin:0;padding:0}
+#dash #callCard .sim-badge{display:none}
+#dash #callCard.has-typed-number .dial-dots{display:none}
+#dash #callCard.has-typed-number .dial-grid-icon{
+  width:52px;height:52px;border-radius:50%;background:#2c2c2e;
+  display:flex;align-items:center;justify-content:center}
+#dash #callCard.has-typed-number .sim-badge{display:flex;
+  width:22px;height:26px;align-items:center;justify-content:center;
+  background:#22c55e;color:#fff;border-radius:4px 4px 8px 4px;
+  font-size:13px;font-weight:700}
+#dash #callCard.has-typed-number #dialCallBtn{position:relative}
+#dash #callCard.has-typed-number #dialCallBtn::after{
+  content:'1';position:absolute;top:7px;right:11px;
+  font-size:11px;font-weight:700;color:#fff}
+#dash #callCard.has-typed-number #dialBackBtn{color:#fff}
+
+
+/* v3.73 (rn): Search Contacts title ke bilkul bagal mein;
+   Mac mic/speaker call route ke liye koi extra bada UI nahi,
+   event notice ke Speaker/Mute hi route control hain. */
+#dash #callCard .contacts-search-btn{flex:0 0 auto;
+  width:34px;height:34px;border:0;border-radius:50%;
+  background:#2c2c2e;color:#fff;font-size:22px;line-height:1;
+  cursor:pointer;display:flex;align-items:center;
+  justify-content:center;margin-right:auto}
+#dash #callCard .contacts-search-btn.hidden{display:none}
+#dash #callCard .contacts-search-bar{order:1;flex:0 0 auto;
+  display:flex;align-items:center;gap:8px;margin:0 16px 8px;
+  background:#1c1c1e;border:1px solid rgba(255,255,255,.16);
+  border-radius:12px;padding:0 6px 0 12px;box-sizing:border-box}
+#dash #callCard .contacts-search-bar.hidden{display:none}
+#dash #callCard .contacts-search-bar input{flex:1 1 auto;
+  min-width:0;height:38px;border:0;outline:0;background:transparent;
+  color:#fff;font-size:16px}
+#dash #callCard .contacts-search-bar input::placeholder{
+  color:#8e8e93}
+#dash #callCard .contacts-search-bar button{flex:0 0 auto;
+  width:30px;height:30px;border:0;border-radius:50%;
+  background:#3a3a3c;color:#fff;font-size:20px;cursor:pointer}
+#dash #callCard.show-contacts .recents-list{order:2}
+
+/* v3.74 (rn): Contacts search right side par; number pad ke
+   upar search/dial bar nahi aur uski leftover gap bhi nahi.
+   Dial value hidden input mein rehti hai taaki pad/keyboard
+   typing, typed number aur related list pehle jaise chalein;
+   pad sheet ki poori bachi height le leta hai. */
+#dash #callCard .contacts-search-btn{
+  margin-left:auto;margin-right:0}
+#dash #callCard:not(.show-recents):not(.show-contacts) .dial-sheet{
+  padding-top:2px}
+#dash #callCard .dial-sheet .dialrow{
+  position:absolute;opacity:0;pointer-events:none;
+  height:0;min-height:0;overflow:hidden;
+  margin:0;padding:0;border:0}
+#dash #callCard .dial-sheet .dialpad{
+  margin-top:0;flex:1 1 auto;min-height:0}
+
+/* v3.74 (rn): battery notch line mein align, corner se
+   kategi nahi, percent poora dikhega; dialer ke peeche
+   poora black fill, upar blue/wallpaper strip nahi. */
+#dash:has(#callCard:not(.hidden)){background:#000}
+#dash #callCard{background:#000}
+
+
+
+
+
+/* v3.75 (rn): dial ka kala hissa phone ke sabse upar tak
+   poora fill kare. Purana margin-top:10px upar patti chhod
+   raha tha aur wallpaper photo us patti mein dikh rahi thi.
+   Ring bell Browser ke bilkul bagal mein. Phone display
+   sirf camera notch click se khulegi. */
+#dash:has(#callCard:not(.hidden)){
+  background:#000!important}
+
+#dash #callCard{inset:0!important;margin:0!important;
+  width:auto;height:auto;background:#000}
+
+
+
+
+
+/* v3.76 (rn): battery aur phone screen ke beech gap zyada
+   tha. Battery/notch line ke turant neeche se hi Phone/
+   Contacts/typed number shuru hoga; upar khaali kaala gap
+   nahi bachega. Home (dial) view mein recent sirf 4 dikhenge;
+   poori history six-dots/Calls wale full recents mein rahegi. */
+#dash{padding-top:30px}
+
+#dash #callCard .dial-topbar{padding:26px 16px 6px}
+#dash #callCard.has-typed-number .typed-panel{
+  padding:28px 16px 0}
+#dash #callCard .typed-number{padding:8px 0 16px}
+#dash #callCard:not(.show-recents):not(.show-contacts):not(.has-typed-number) .recents-list .recent-row:nth-child(n+5){display:none}
+
+/* v3.76 (rn): Calls aur Contacts ke beech Home button;
+   Home dabane par wallpaper wali home screen dikhe,
+   neeche Calls | Home | Contacts bar bana rahe. */
+
+#dash #callCard.show-home{background:transparent}
+#dash:has(#callCard.show-home:not(.hidden)){
+  background:transparent!important}
+
+#dash #callCard.show-home .dial-topbar,
+#dash #callCard.show-home .contacts-search-bar,
+#dash #callCard.show-home .typed-panel,
+#dash #callCard.show-home .recents-list,
+#dash #callCard.show-home .dial-sheet,
+#dash #callCard.show-home .keypad-fab{display:none!important}
+
+
+.voice-route{display:inline-flex;align-items:center;
+  background:rgba(255,255,255,.08);border-radius:999px;
+  padding:3px;gap:2px}
+.voice-route-btn{border:0;border-radius:999px;
+  padding:7px 13px;font-size:12.5px;font-weight:700;
+  background:transparent;color:var(--muted);cursor:pointer}
+.voice-route-btn.on{background:var(--accent2);color:#082f49}
+/* v3.76 (rn): Home recent aur Contacts mein sirf naam,
+   number neeche nahi dikhega. */
+#dash #callCard.show-contacts .recent-main small{display:none}
+#dash #callCard:not(.show-recents):not(.show-contacts):not(.has-typed-number) .recents-list .recent-main small{display:none}
+
+/* v3.77 (rn): Home par Calls/Contacts option nahi, poora
+   wallpaper full screen, kaala hissa nahi — sirf button. */
+#dash:has(#callCard.show-home:not(.hidden)){
+  background:transparent!important;padding-top:0}
+
+#dash #callCard.show-home{background:transparent!important}
+
+#dash #callCard.show-home #bottomCallsBtn,
+#dash #callCard.show-home #bottomContactsBtn{
+  display:none!important}
+
+
+/* v3.78 (rn): Contacts option gaya; sirf Calls | Home. */
+
+
+
+/* v3.79 (rn): jahan jahan call end karne ka option
+   hai, woh middle mein — event notice mein ringing par
+   Answer-End-Mute, ongoing par Speaker-End-Mute, aur
+   poora group bhi chaudaai ke beech mein. Dial sheet
+   ka Call pehle se middle hai. */
+#liveCallBtns{justify-content:center;align-items:center;
+  width:100%;box-sizing:border-box}
+
+/* v3.81 (rn): Calls section gaya, sirf numpad. Upar
+   Phone/All-Missed/history nahi; typed number upar,
+   numpad sheet neeche half mein. Home (wallpaper) par
+   Home button nahi — bottom-left call app symbol,
+   use dabane par numpad. Numpad mein Home bottom-left. */
+#dash #callCard:not(.show-home) .dial-sheet{
+  margin-top:auto}
+#dash #callCard .dial-actions-spacer{
+  width:52px;height:52px;justify-self:center}
+
+
+
+
+
+/* v3.82 (rn): dialpad open par 4 recent contacts,
+   sirf naam, number nahi. */
+#dash #callCard .recent-contacts{
+  display:flex;flex-direction:column;gap:2px;
+  margin-top:auto;padding:8px 14px 2px}
+#dash #callCard .recent-contacts.hidden{display:none}
+#dash #callCard .recent-contact{
+  border:0;background:transparent;color:#fff;
+  text-align:left;font-size:16px;padding:7px 4px;
+  border-bottom:1px solid rgba(255,255,255,.12);
+  cursor:pointer;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+#dash #callCard:not(.show-home) .dial-sheet{
+  margin-top:0}
+#dash #callCard.show-home .recent-contacts{
+  display:none!important}
+#dash #callCard.has-typed-number .recent-contacts{
+  display:none!important}
+#dash #callCard .recent-contact-hint{
+  color:#8e8e93;font-size:13px;padding:7px 4px}
+
+/* v3.83 (rn photo): UI phir kharab — dialpad upar chipka,
+   neeche bada kaala hissa, disconnected par QR ki jagah
+   dialpad par dashes. Jad app.js mein
+   state TDZ error thi (poll ruk gaya). Layout bhi pakka:
+   recent contacts na hon to bhi dial sheet neeche half
+   mein hi rahegi, upar kaala hissa typed/recent ke liye;
+   disconnected par call card bilkul nahi, sirf QR. */
+#dash #callCard:not(.show-home):has(
+  .recent-contacts.hidden) .dial-sheet{margin-top:auto}
+#dash #callCard:not(.show-home):not(
+  :has(.recent-contacts.hidden)) .dial-sheet{margin-top:0}
+body:not(.phone-connected) #dash #callCard{
+  display:none!important}
+
+body:not(.phone-connected) #dashQr{
+  position:absolute;inset:0;z-index:5;display:flex;
+  flex-direction:column;align-items:center;
+  justify-content:center;padding:34px 14px 18px;
+  box-sizing:border-box}
+
+
+/* v3.83 (rn): manual Wi-Fi find button gaya; Wi-Fi
+   discovery/auto-connect khud chalega. QR
+   ke bilkul neeche phone screen ke andar, tap = connect. */
+#dashQr .pair-card{width:100%;margin-top:14px;
+  padding:10px 12px;border-radius:14px;box-sizing:border-box}
+#dashQr .pair-left{align-items:flex-start}
+#dashQr .pair-code{font-size:22px}
+#dashQr .pair-tap{padding:8px 12px;font-size:13px}
+
+
+/* v3.83 (rn): connected hone tak baaki screen blur;
+   sirf QR saaf dikhega. */
+
+
+
+/* v3.84/v3.99 (rn): disconnected blur ke bawjood
+   Settings page hamesha saaf + clickable rahe — update
+   disconnected par bhi lagna chahiye. */
+body:not(.phone-connected) #page-settings{
+  filter:none!important;opacity:1!important;
+  pointer-events:auto!important}
+
+/* v3.86 (rn photo): Send file + Second monitor exact
+   symbol phone visual ke bottom-left green phone symbol
+   ke bagal ek hi bottom row mein. Bar/label wali purani
+   jagah gayi, duplicate nahi. Symbol only — button aur
+   image dono ke peeche background nahi. Kaala Send file
+   symbol dark wallpaper par dikhe, isliye exact shape
+   par halki safed drop-shadow outline; koi bhara
+   background nahi. */
+
+
+
+
+
+
+
+
+/* v3.87 (rn): Send file + Second monitor symbol sirf
+   home screen/wallpaper state par dikhenge. Dialpad
+   sahit kisi aur state par nahi. Bottom row ki height
+   green/Home button (52px) se waisi hi rehti hai,
+   isliye hide hone par layout gap/jump nahi aayega. */
+
+
+
+
+
+
+
+
+
+
+/* v3.88 (rn confirm): solid blue Home button dialpad
+   state mein bottom centre aligned, purane Home button
+   ki jagah par. Home screen row left arrangement waisi
+   hi (green phone, Send, Second, Storage). */
+
+
+/* v3.89 (rn): Home button ka size kam — solid blue
+   Home dialpad state mein 52px se 36px, bottom centre
+   align waisa hi, symbol only text nahi. Bottom row
+   ki kul height (70px) waisi hi rakhi hai taaki
+   dialpad layout jump na ho. Home screen row ke
+   green phone/Send/Second/Storage symbol size aur
+   layout bilkul nahi badle. */
+
+
+
+
+/* v3.89 (rn): Files/storage folder symbol click par
+   storage window phone visual ke area ke andar hi
+   khulegi — bahar alag badi window nahi. Modal ab
+   phone screen ke andar hai, poora phone area fit,
+   list andar scroll, close/undo/redo (back) waisa hi. */
+#dash #storageModal{
+  position:absolute;inset:0;z-index:40;
+  background:rgba(2,6,18,.72);display:flex;
+  align-items:stretch;justify-content:stretch}
+#dash #storageModal.hidden{display:none}
+#dash .storage-box{
+  width:100%;height:100%;max-height:none;flex:1;
+  box-sizing:border-box;border:0;border-radius:0;
+  padding:40px 12px 12px;gap:8px;overflow:hidden}
+#dash .storage-head{flex-wrap:wrap;gap:6px}
+#dash .storage-head b{font-size:16px}
+#dash .storage-head .btn{
+  padding:5px 9px;font-size:13px}
+#dash #storagePath{
+  flex:1 1 100%;order:5;font-size:12.5px}
+#dash #storageList{
+  flex:1 1 auto;min-height:0;overflow-y:auto}
+#dash .storage-item{padding:9px 4px}
+
+/* v3.90 (rn): Phone storage heading thoda aur upar,
+   upar blank area kam. Teen controls window ke upar
+   hi ek hi line mein align: Back, Forward, Close
+   (undo/redo ki jagah back/forward symbol). */
+#dash .storage-box{padding-top:18px}
+#dash .storage-head{
+  flex-wrap:nowrap;align-items:center;gap:6px}
+#dash .storage-head b{
+  font-size:15px;white-space:nowrap;flex:0 1 auto;
+  overflow:hidden;text-overflow:ellipsis}
+#dash .storage-head .storage-nav-btn{
+  flex:0 0 auto;width:30px;height:30px;padding:0;
+  display:flex;align-items:center;justify-content:center;
+  font-size:16px;line-height:1}
+#dash .storage-head .storage-nav-btn:disabled{
+  opacity:.35}
+#dash #storagePath{flex:1 1 100%;order:5}
+/* v3.90 (rn): Media control heading ka music symbol
+   rn ke bheje exact symbol se replace, duplicate nahi,
+   background nahi. Dark par dikhe isliye halki safed
+   outline-shadow, bhara background nahi. */
+.media-title-row{display:flex;align-items:center;gap:6px}
+.music-symbol{width:16px;height:18px;object-fit:contain;
+  filter:drop-shadow(0 0 1.5px rgba(255,255,255,.9))}
+
+/* v3.91 (rn): Music symbol file manager/storage folder
+   ke bagal home row mein, symbol only, background/text
+   nahi, sirf home screen par. Paanch symbol phone width
+   mein sahi align hon isliye home row compact hai. */
+
+
+
+
+
+
+/* v3.91 (rn): Media control main screen se gaya; music
+   symbol click par phone area ke andar aligned panel
+   khulta hai, saare media controls andar retain. */
+#dash .phone-panel{
+  position:absolute;inset:0;z-index:39;box-sizing:border-box;
+  padding:46px 14px 16px;overflow:hidden;color:#fff;
+  background:linear-gradient(180deg,rgba(10,14,28,.97),
+    rgba(18,22,38,.97));border-radius:0}
+#dash .phone-panel.hidden{display:none!important}
+body:not(.phone-connected) #dash .phone-panel{
+  display:none!important}
+#dash #mediaSection{display:flex;flex-direction:column;gap:10px}
+#dash #mediaSection .media-title-row{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:8px;margin:0;font-size:18px}
+#dash #mediaSection .media-title-label{
+  display:flex;align-items:center;gap:7px;min-width:0}
+#dash #mediaSection>.muted{display:block;margin:0}
+#dash #mediaSection .media-head{
+  display:flex;align-items:center;gap:12px;margin:4px 0 0;min-width:0}
+#dash #mediaSection .media-thumb,
+#dash #mediaSection .media-thumb-fallback{
+  width:64px;height:64px;flex:0 0 64px;border-radius:14px;
+  font-size:28px}
+#dash #mediaSection .media-title{
+  font-size:16px;line-height:1.3;overflow-wrap:anywhere}
+#dash #mediaSection #mediaArtist{font-size:12.5px}
+#dash #mediaSection .seekrow{
+  display:flex;align-items:center;gap:7px;margin:2px 0}
+#dash #mediaSection .seekrow input{flex:1 1 auto;min-width:0}
+#dash #mediaSection .media-controls{
+  display:flex;align-items:center;gap:3px;flex-wrap:nowrap;
+  width:100%;box-sizing:border-box}
+#dash #mediaSection .media-controls .media-btn{
+  flex:0 0 27px;width:27px;height:30px;padding:0;font-size:14px}
+#dash #mediaSection .media-controls .vol-icon-btn{
+  flex:0 0 24px;width:24px;height:30px;padding:0}
+#dash #mediaSection .media-controls .vol-step{
+  flex:0 0 19px;width:19px;height:30px;padding:0}
+#dash #mediaSection .media-controls #volBar{
+  flex:1 1 auto;min-width:42px;height:30px}
+#dash #mediaSection .volpct{flex:0 0 31px;text-align:right}
+#dash .panel-close-btn{
+  flex:0 0 auto;width:30px;height:30px;padding:0;
+  display:flex;align-items:center;justify-content:center}
+
+/* v3.91 (rn): Notifications bahar wale section se gaya;
+   phone ke upar se swipe/click par phone area ke andar
+   notification centre jaise khulta hai. History, Clear
+   all, reply, swipe-remove sab retain. */
+#dash #notifCard{
+  z-index:42;display:flex;flex-direction:column;gap:8px;
+  margin:0;height:auto;max-height:none;border:0}
+#dash #notifCard .card-title{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
+#dash #notifCard .card-title>span{
+  flex:1 1 auto;min-width:0;font-size:17px}
+#dash #notifCard .card-title .btn{
+  padding:5px 8px;font-size:12px}
+#dash #notifList{
+  flex:1 1 auto;min-height:0;overflow-y:auto;
+  overscroll-behavior:contain;padding-right:2px}
+
+
+/* v3.92 (rn): Notification centre fully transparent tha,
+   text dikh nahi raha tha. Panel ab solid dark background
+   + strong blur, cards solid, text high contrast — light
+   theme mein bhi waisa hi readable. */
+#dash #dash #notifCard{
+  background:linear-gradient(180deg,#0a1128 0%,#101a38 100%)!important;
+  -webkit-backdrop-filter:blur(22px) saturate(1.2);
+  backdrop-filter:blur(22px) saturate(1.2);
+  color:#ffffff!important;border:0!important;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+#dash #dash #notifCard .card-title,
+#dash #dash #notifCard .card-title>span{
+  color:#ffffff!important}
+#dash #dash #notifCard .btn{
+  background:#22335e!important;color:#ffffff!important;
+  border:1px solid #3d5796!important}
+#dash #dash #notifCard .btn.primary{
+  background:#38bdf8!important;color:#082f49!important;
+  border-color:#38bdf8!important}
+#dash #dash #notifCard .notif-item{
+  background:#1a2749!important;color:#ffffff!important;
+  border:1px solid #33497e;border-left:4px solid var(--notif-color,#38bdf8);
+  border-radius:14px;padding:11px 12px;margin:0 0 9px;
+  box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#dash #dash #notifCard .notif-title,
+#dash #dash #notifCard .notif-sender,
+#dash #dash #notifCard .notif-empty-title{
+  color:#ffffff!important}
+#dash #dash #notifCard .notif-text,
+#dash #dash #notifCard .notif-time,
+#dash #dash #notifCard .muted{
+  color:#d7e3fb!important}
+#dash #dash #notifCard .notif-app{
+  color:#7dd3fc!important}
+#dash #dash #notifCard .notif-reply-input{
+  background:#0d1734!important;color:#ffffff!important;
+  border:1px solid #3d5796!important}
+#dash #dash #notifCard .media-perm{
+  background:#1a2749!important;color:#ffffff!important;
+  border:1px solid #33497e;border-radius:14px;padding:12px}
+
+/* v3.93 (rn): Notification centre blank area/header ek
+   tap par home — heading/bell gaya, sirf History, Clear
+   all aur close button header mein right side. Solid
+   background v3.92 wala hi retain. */
+#dash #notifCard{cursor:pointer}
+#dash #notifCard .notif-item,
+#dash #notifCard .media-perm{cursor:default}
+#dash #notifCard .card-title{justify-content:flex-end}
+
+/* v3.94 (rn): Nayi notification phone jaise popup phone
+   visual ke upar, solid readable, sirf home screen par,
+   3 second. Media blank area tap home ke liye cursor. */
+#dash .notif-popup{
+  position:absolute;top:42px;left:12px;right:12px;z-index:45;
+  box-sizing:border-box;padding:12px 14px;border-radius:20px;
+  background:#101a38!important;color:#ffffff!important;
+  border:1px solid #3d5796;
+  border-left:5px solid var(--notif-color,#38bdf8);
+  box-shadow:0 14px 34px rgba(0,0,0,.55);
+  pointer-events:none;overflow-wrap:anywhere;
+  animation:notifPopupIn .22s ease-out}
+#dash .notif-popup.hidden{display:none!important}
+@keyframes notifPopupIn{
+  from{opacity:0;transform:translateY(-14px)}
+  to{opacity:1;transform:translateY(0)}}
+#dash .notif-popup-app{
+  color:#7dd3fc!important;font-size:11px;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase}
+#dash .notif-popup-title{
+  color:#ffffff!important;font-size:15px;font-weight:700;
+  line-height:1.3;margin-top:2px}
+#dash .notif-popup-sender{
+  color:#ffffff!important;font-size:13px;font-weight:600}
+#dash .notif-popup-text{
+  color:#d7e3fb!important;font-size:13px;line-height:1.4;
+  margin-top:2px;display:-webkit-box;-webkit-line-clamp:3;
+  -webkit-box-orient:vertical;overflow:hidden}
+#dash #mediaSection{cursor:pointer}
+#dash #mediaSection button,
+#dash #mediaSection input,
+#dash #mediaSection .media-head,
+#dash #mediaSection .media-perm{cursor:default}
+
+/* v3.94 correction (rn): Media control sirf neeche half
+   screen par khule; upar blank half tap par home. */
+#dash #mediaSection{
+  top:50%!important;bottom:0!important;height:50%!important;
+  padding:16px 14px 12px!important;gap:6px!important;
+  border-radius:26px 26px 0 0!important;
+  background:linear-gradient(180deg,#101a38,#0a1128)!important;
+  box-shadow:0 -14px 34px rgba(0,0,0,.45)}
+#dash #mediaSection .media-thumb,
+#dash #mediaSection .media-thumb-fallback{
+  width:48px;height:48px;flex-basis:48px;border-radius:12px}
+#dash .notif-popup{max-height:calc(50% - 54px)}
+
+/* v4.07 (rn): internet speed + Wi-Fi symbol removed; battery stays. */
+/* v3.98 (rn): Ring feature removed (bell + Ring/Mute).
+   Home row wrap: Browser upar wali row (v3.99). */
+
+
+/* v3.99 (rn correction): Browser phone app symbol ke
+   UPAR hai, neeche nahi — green phone symbol ke seedha
+   upar wali row mein, usi ke same size (46px), sirf
+   home screen par. Disconnect button phone visual ke
+   upar, phone ki chaudaai ke centre mein. */
+
+
+
+
+
+
+
+/* v3.99 (rn photo): corner three layer jaisa lag raha tha —
+   window ke andar card ki alag border/radius aur phone ki
+   moti cyan border. Home ab ek hi smooth layer hai: card
+   poori window tak full-bleed, uski border/radius/shadow
+   nahi; phone par sirf ek patli outline, wallpaper usi
+   ek radius mein clip hota hai, andar doosri line nahi. */
+
+
+
+
+
+
+
+/* v3.99 (rn): upar ka gap bhi remove — Disconnect phone ke
+   upar hi rahega, lekin card/top-row/layout ki extra khaali
+   jagah minimum, phone upar se chipka hua smooth lagega. */
+
+
+
+
+/* v4.00 (rn): Settings close/home option visible — header
+   upar sticky, Home + ✕ hamesha dikhe scroll par bhi. */
+#page-settings .settings-head{position:sticky;top:0;z-index:20;
+ display:flex;align-items:center;gap:10px;
+ background:var(--card,#0f1c3f);padding:8px 0 10px}
+#page-settings .settings-head .card-title{flex:1;margin:0}
+#page-settings .settings-head-btns{display:flex;gap:8px;flex:0 0 auto}
+#page-settings .settings-home-btn{font-weight:800}
+#page-settings .settings-close-btn{font-weight:800;min-width:42px}
+
+/* v4.01 (rn): Call popup phone screen ke andar inbuilt.
+   Dialpad/media/notification/storage ke upar (z 60),
+   solid readable card. End middle: ringing
+   Answer-End-Mute, ongoing Speaker-End-Mute; voice
+   toggle controls ke neeche apni line mein taaki End
+   exact centre rahe. App band/minimize par bahar wala
+   native preview retain hai. */
+#dash #callPopup.call-popup{
+  position:absolute;top:42px;left:12px;right:12px;z-index:60;
+  display:flex;gap:10px;align-items:flex-start;
+  box-sizing:border-box;margin:0;padding:12px 14px;
+  border-radius:20px;background:#101a38!important;
+  color:#ffffff!important;border:1px solid #3d5796;
+  border-left:5px solid #22c55e;
+  box-shadow:0 14px 34px rgba(0,0,0,.55);
+  overflow-wrap:anywhere;animation:notifPopupIn .22s ease-out}
+#dash #callPopup.call-popup.hidden{display:none!important}
+#dash #callPopup .call-popup-icon{
+  flex:0 0 34px;width:34px;height:34px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  background:#22c55e;font-size:17px}
+#dash #callPopup .call-popup-main{
+  flex:1 1 auto;min-width:0;display:flex;
+  flex-direction:column}
+#dash #callPopup .call-popup-label{
+  color:#7dd3fc;font-size:11px;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase}
+#dash #callPopup .call-popup-title{
+  color:#ffffff;font-size:16px;font-weight:800;
+  line-height:1.3;margin-top:2px}
+#dash #callPopup .call-popup-sub{
+  color:#d7e3fb;font-size:13px;line-height:1.4;margin-top:2px}
+#dash #callPopup #liveCallBtns{
+  display:flex;flex-wrap:wrap;justify-content:center;
+  align-items:center;width:100%;box-sizing:border-box;
+  margin-top:8px;padding:0}
+#dash #callPopup #liveCallBtns.hidden{display:none!important}
+#dash #callPopup #liveAnswerBtn{order:1}
+#dash #callPopup #liveSpeakerBtn{order:1}
+#dash #callPopup #liveEndBtn{order:2}
+#dash #callPopup #liveMuteBtn{order:3}
+#dash #callPopup #voiceRoute{
+  order:4;flex:0 0 100%;display:flex;
+  justify-content:center;margin-top:6px}
+#dash #callPopup #voiceRoute.hidden{display:none!important}
+/* v4.01 (rn): call options bade the — phone size ke
+   hisab se chhote gol button, End middle retain. */
+#dash #callPopup .call-btn{
+  width:40px;height:40px;flex:0 0 40px}
+#dash #callPopup .call-btn svg{
+  width:19px;height:19px}
+#dash #callPopup #liveCallBtns{gap:10px}
+#dash #callPopup .voice-route-btn{
+  padding:4px 12px;font-size:12px}
+
+/* v4.02 (rn photo): storage head Back/Forward left, cross right, no title/path */
+.storage-head-spacer{flex:1}
+
+
+main{display:flex;flex-direction:column;padding:0!important;
+  max-width:none}
+#appTitleBar{flex:0 0 38px;height:38px;display:grid;
+  grid-template-columns:84px 1fr 84px;align-items:center;
+  box-sizing:border-box;padding:0 10px;cursor:grab;
+  user-select:none;-webkit-user-select:none;
+  background:linear-gradient(180deg,rgba(125,211,252,.10),
+    rgba(125,211,252,.03));
+  border-bottom:1px solid var(--border);color:var(--text)}
+#appTitleBar:active{cursor:grabbing}
+.titlebar-title{display:flex;align-items:center;
+  justify-content:center;gap:7px;font-size:14px;
+  font-weight:800;letter-spacing:.02em;line-height:1;
+  pointer-events:none}
+.titlebar-logo{width:18px;height:18px;display:block}
+.titlebar-side{display:block}
+main>.page{flex:1 1 auto;min-height:0;height:auto;
+  max-height:none}
+
+
+
+
+#page-settings,#page-browser{padding:12px 16px;
+  box-sizing:border-box}
+body:not(.phone-connected) #appTitleBar{
+  filter:none!important;opacity:1!important;
+  pointer-events:auto!important}
+
+/* v4.03 (rn): Open MyDesk custom shortcut Settings row */
+.shortcut-controls{display:flex;gap:8px;align-items:center}
+.shortcut-record{min-width:130px;font-weight:800}
+.shortcut-status{padding:2px 0 8px;text-align:right}
+
+/* v4.04 (rn): default window phone screen + title bar
+   jitni hi (320x720). Phone visual poori chaudaai le,
+   height title bar (38px) ke baad bachi jagah se ratio
+   mein bane — side/upar-neeche extra khaali jagah nahi.
+   Resize karne par bhi phone hamesha centre mein aur
+   height ke hisab se fit rahega. */
+
+
+
+
+
+
+@media (max-width:640px){
+  #page-settings,#page-browser{padding:10px 12px}
+  .shortcut-record{min-width:104px}}
+
+/* v4.07 (rn correction): maximized window photo jaisi —
+   phone tall + centre, asal aspect retain, side dark gap
+   rahe, bottom icons left group, right gap rahe.
+   Responsive distribute / over-zoom fill nahi. */
+
+
+
+
+
+
+
+
+#dash .pdf-symbol,#dash .image-symbol{display:block;
+  filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))}
+/* v4.07 approved PDF/Image tools panel (English UI) */
+#dash #toolsPanel{z-index:41;display:flex;flex-direction:column;
+  gap:9px;background:linear-gradient(180deg,#07111f,#0b1830);
+  color:#fff;overflow-y:auto;scrollbar-width:none}
+#dash #toolsPanel::-webkit-scrollbar{display:none}
+#dash .tools-head{display:flex;align-items:center;gap:9px;
+  font-size:20px;font-weight:800}
+#dash .tools-head #toolsTitle{flex:1}
+#dash .tools-icon svg{width:42px;height:42px;display:block}
+#dash .tools-upload,#dash .tools-run{width:100%;
+  padding:11px;border-radius:12px;font-weight:800}
+#dash .tools-upload{background:#1d4ed8;color:#fff;border:0}
+#dash .tools-file{font-size:12px;color:#aebbd2;text-align:center;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dash .tools-options{display:flex;flex-direction:column;gap:7px}
+#dash .tools-option{width:100%;padding:10px;border-radius:11px;
+  background:#13233f;color:#fff;border:1px solid #2b4166;font-weight:700}
+#dash .tools-option.selected{background:#1d4ed8;border-color:#60a5fa}
+#dash .tools-fields{display:flex;flex-direction:column;gap:8px}
+#dash .tools-fields label{display:flex;flex-direction:column;
+  gap:4px;font-size:12px;color:#cbd5e1;font-weight:700}
+#dash .tools-fields input{box-sizing:border-box;width:100%;
+  padding:9px;border-radius:9px;border:1px solid #334155;
+  background:#0f172a;color:#fff;font-size:14px}
+#dash .tools-two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#dash .tools-status{font-size:12px;color:#aebbd2;text-align:center;
+  padding-bottom:4px}
+#dash .tools-preview{height:460px;border-radius:12px;
+  overflow:hidden;background:#fff;border:1px solid #2b4166}
+#dash .tools-preview iframe{width:100%;height:100%;border:0}
+#dash .tools-preview img{width:100%;height:100%;
+  object-fit:contain;display:block}
+#dash .tools-size{font-size:13px;color:#dbeafe;
+  text-align:center;font-weight:700}
+
+body:not(.phone-connected) #dash #toolsPanel:not(.hidden){display:flex!important}
+/* v4.08 (rn): 10 digit pure na hon tab tak Call blur/off */
+#dash #callCard #dialCallBtn.dial-call-off,
+#dash #callCard #dialCallBtn:disabled{opacity:.32!important;
+  filter:saturate(.25) blur(.4px);cursor:not-allowed!important;
+  pointer-events:none}
+
+#dash .tools-action-label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:#dbeafe}
+#dash select.tools-options{width:100%;padding:11px;border-radius:11px;background:#13233f;color:#fff;border:1px solid #2b4166;font-size:15px}
+#dash .tools-estimate{font-size:13px;color:#93c5fd;text-align:center}
+
+#dash .tools-preview{touch-action:none;overflow:hidden}
+/* v4.10 (rn): notification section poori phone screen */
+#dash #dash #notifCard.phone-panel{
+  position:absolute!important;inset:0!important;
+  width:100%!important;height:100%!important;
+  max-width:none!important;max-height:none!important;
+  margin:0!important;border-radius:inherit;
+  box-sizing:border-box}
+#dash #dash #notifCard #notifList{
+  flex:1 1 auto!important;min-height:0!important;
+  max-height:none!important;overflow-y:auto!important}
+
+/* v4.10 (rn photo): PDF/Image bottom mein chhote the.
+   Browser ke side wali upar row mein, sabhi apps ek hi
+   original size (button 38x42, symbol 34) — Browser bhi. */
+
+
+
+
+
+/* v4.11 (rn): PDF tool window fixed — preview Upload
+   section ke upar nahi jayega. Zoom/swipe sirf fixed
+   clipped preview area ke andar rahega, controls/text
+   override nahi honge. */
+#dash #toolsPanel>*{flex:0 0 auto}
+#dash #toolsPanel .tools-head,
+#dash #toolsPanel .tools-upload,
+#dash #toolsPanel .tools-file{position:relative;z-index:2}
+#dash .tools-preview{position:relative;z-index:0;
+  flex:0 0 460px;height:460px;overflow:hidden;
+  contain:paint;isolation:isolate}
+#dash .tools-preview iframe,
+#dash .tools-preview img{position:absolute;inset:0;
+  width:100%;height:100%}
+
+/* v4.11 (rn): PDF/Image Browser ke side barabar size nahi
+   dikhe. Button/symbol box pehle hi 38x42/34 tha, lekin
+   SVG viewBox ke andar khaali jagah se asal symbol chhota
+   pad raha tha (PDF/Image ~30px, Browser ~27px) jabki
+   baaki PNG symbol poora 34px box bharte hain. ViewBox
+   asal symbol par crop hai; yahan teeno button + symbol
+   baaki home apps ke exact original size par lock hain. */
+
+
+
+/* v4.11 (rn): PDF preview scrollbar nahi; Image full preview;
+   Save format + Save destination section. */
+#dash .tools-preview iframe{overflow:hidden;scrollbar-width:none}
+#dash .tools-preview::-webkit-scrollbar,
+#dash #toolsPanel::-webkit-scrollbar{display:none;width:0;height:0}
+  flex:0 0 auto;min-height:0;height:auto;max-height:460px}
+  width:100%;height:100%;object-fit:contain}
+#dash .tools-save-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+
+/* v4.12 (rn photo 26 Dec 2026): neeche wale icons poori
+   phone screen mein sahi align hon, right side gap bach
+   rahi hai; upar Browser/PDF/Image bhi sahi align. Dono
+   rows full phone width evenly aligned, equal size
+   (button 38x42, symbol 34), right gap khatam. Upar wali
+   row columns 1/3/5 par, neeche wali 1-5 par — columns
+   seedhe align, dono kinare padding barabar. */
+
+
+
+
+
+
+
+
+
+
+/* v4.13 (rn): PDF tool dropdown ki jagah clickable options
+   side-by-side — Choose action (teen), Save format,
+   Compress by, Quality. Selected chip highlighted. */
+#dash .tools-chip-row{display:flex;gap:7px;width:100%}
+#dash .tools-chip{flex:1 1 0;min-width:0;padding:10px 4px;
+  border-radius:11px;background:#13233f;color:#fff;
+  border:1px solid #2b4166;font-weight:700;font-size:13px;
+  cursor:pointer;white-space:normal;line-height:1.25}
+#dash .tools-chip.selected{background:#1d4ed8;border-color:#60a5fa}
+/* v4.13 (rn): process par auto-save nahi, final save
+   bottom mein Save to Mac / Save to Phone. */
+#dash .tools-save-row{display:flex;gap:8px;width:100%;
+  margin:0;padding:0}
+#dash #toolsPanel{padding-bottom:0;margin-bottom:0}
+#dash .tools-save-row.hidden{display:none}
+#dash .tools-save-btn{flex:1 1 0;padding:12px 4px;
+  border-radius:12px;background:#166534;color:#fff;border:0;
+  font-weight:800;font-size:14px;cursor:pointer}
+#dash .tools-save-btn:disabled{opacity:.5;cursor:default}
+/* v4.13 (rn): phone screen abhi jitni dikh rahi hai utni
+   hi by default, isse kam nahi — window chota ya bada
+   karne par bhi phone screen default (320x682) se kam
+   nahi hogi; bada karne par pehle ki tarah badhegi. */
+
+
+
+/* v4.14 (rn): estimated size original size ke bagal mein */
+#dash .tools-size-row{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:nowrap;white-space:nowrap}
+#dash .tools-size-row .tools-size,#dash .tools-size-row .tools-estimate{font-size:11.5px;white-space:nowrap}
+#dash .tools-lock{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#fff;color:#111827;padding:24px;box-sizing:border-box;text-align:center}
+#dash .tools-lock.hidden{display:none}
+#dash .tools-lock-icon{font-size:54px;line-height:1}
+#dash .tools-lock-title{font-size:16px;font-weight:700}
+#dash .tools-lock-sub{font-size:13px;color:#374151}
+#dash #toolsUnlockPassword{width:100%;box-sizing:border-box;padding:11px;border:2px solid #60a5fa;border-radius:10px;font-size:15px}
+#dash #toolsUnlockBtn{padding:10px 28px}
+#dash .tools-lock-error{font-size:12px;color:#dc2626;min-height:15px}
+#dash .tools-quality-row{display:flex;gap:8px;align-items:center}
+#dash .tools-quality-row input[type=range]{flex:1}
+/* v4.15 (rn repeat): quality manually enter box saaf
+   dikhe, bar ke bagal mein editable number box. */
+#dash .tools-quality-row input[type=range]{width:auto;min-width:0}
+#dash #toolsQualityNum{flex:0 0 76px;width:76px;padding:9px 6px;
+  border-radius:10px;background:#0f172a;color:#fff;
+  border:1px solid #60a5fa;text-align:center;font-weight:800}
+
+
+/* v4.19 sketch Image Tool */
+#dash #imageToolPanel .tools-preview img{width:100%;height:100%;object-fit:contain}
+#dash .image-size-head{display:flex;gap:10px;align-items:center;font-weight:700}
+#dash .image-pixel{border:1px solid #2b4166;border-radius:8px;padding:2px 8px;font-size:12px}
+#dash .image-dim-row{display:flex;gap:10px;align-items:end}
+#dash .image-dim-row label{flex:1}
+#dash .image-compress-row{display:flex;gap:8px;align-items:center}
+#dash .image-compress-row input[type=range]{flex:1;min-width:0}
+#dash .image-compress-row input[type=number]{width:76px}
+
+/* v4.20 (rn, sirf Mac Image Tool): title notch se attach
+   (thodi si gap), close right-top, poora content scroll
+   (mouse wheel + trackpad) taaki neeche ke options tak
+   pahuncha ja sake, preview image ke size/aspect jitna,
+   Size unit + on/off toggle. Save row sabse neeche,
+   uske neeche text/gap nahi. */
+#dash #imageToolPanel{display:flex;flex-direction:column;
+  gap:9px;padding-top:22px;padding-bottom:0;overflow-y:auto;
+  overflow-x:hidden;scrollbar-width:none;
+  -webkit-overflow-scrolling:touch}
+#dash #imageToolPanel::-webkit-scrollbar{display:none;
+  width:0;height:0}
+#dash #imageToolPanel>*{flex:0 0 auto}
+#dash #imageToolPanel .tools-head{margin:0}
+#dash #imageToolPanel .image-tool-title{flex:1 1 auto;
+  min-width:0}
+#dash #imageToolPanel #imageToolCloseBtn{
+  margin-left:auto;flex:0 0 auto}
+#dash #imageToolPanel .tools-preview{
+  flex:0 0 auto;height:auto;max-height:460px;
+  width:min(100%,calc(460px * var(--img-ratio,1)));
+  aspect-ratio:var(--img-ratio,1);margin-inline:auto}
+#dash #imageToolPanel .tools-preview img{
+  width:100%;height:100%;object-fit:contain}
+#dash .image-size-head #imageToolUnit{
+  padding:6px 8px;border-radius:8px;background:#13233f;
+  color:#fff;border:1px solid #2b4166;font-size:13px;
+  font-weight:700}
+#dash .image-size-head #imageToolUnit:disabled{
+  opacity:.45}
+#dash .image-size-toggle{margin-left:auto;flex:0 0 auto;
+  width:48px;height:28px;border-radius:999px;border:1px solid
+  #2b4166;background:#13233f;padding:2px;cursor:pointer;
+  display:flex;align-items:center}
+#dash .image-size-toggle .image-size-toggle-knob{
+  width:22px;height:22px;border-radius:50%;background:#93a4c3;
+  transition:transform .15s,background .15s}
+#dash .image-size-toggle[aria-checked="true"]{
+  background:#166534}
+#dash .image-size-toggle[aria-checked="true"]
+  .image-size-toggle-knob{transform:translateX(20px);
+  background:#fff}
+#dash #imageToolPanel input:disabled{opacity:.45}
+#dash #imageToolPanel .tools-chip:disabled{opacity:.45;
+  cursor:default}
+
+/* v4.20 (rn): PDF Tool poora UI Image Tool jaisa —
+   title notch attach, close right-top, scrollable,
+   preview page aspect, Compress row, Save bottom. */
+#dash #toolsPanel{padding-top:22px}
+#dash #toolsPanel .tools-head{margin:0}
+#dash #toolsPanel .image-tool-title{flex:1 1 auto;
+  min-width:0}
+#dash #toolsPanel #toolsCloseBtn{margin-left:auto;
+  flex:0 0 auto}
+#dash #toolsPanel .tools-preview{
+  flex:0 0 auto;height:auto;max-height:460px;
+  width:min(100%,calc(460px * var(--pdf-ratio,0.773)));
+  aspect-ratio:var(--pdf-ratio,0.773);margin-inline:auto}
+#dash #toolsPanel #toolsQualityNum{flex:0 0 52px;
+  width:52px}
+#dash #toolsPanel #toolsTargetKb{flex:0 0 64px;
+  width:64px}
+
+/* v4.22 (rn): MyDesk Plus naam + tagline title bar mein;
+   percentage bar gaya, Custom KB box lamba/wide taaki
+   "Custom" text pura visible; disconnected QR screen se
+   bhi PDF/Image tool khulein (offline/disconnect access). */
+.titlebar-name{display:flex;flex-direction:column;align-items:center;line-height:1.05}
+.titlebar-tag{font-size:8.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;white-space:nowrap}
+#dash .custom-kb-wide{flex:1 1 auto;width:auto;min-width:150px;box-sizing:border-box;
+  padding:10px 12px;border-radius:10px;background:#0f172a;color:#fff;
+  border:1px solid #334155;font-size:15px}
+#dash #toolsPanel #toolsTargetKb{flex:1 1 auto;width:auto;min-width:150px}
+.qr-tools-row{display:flex;gap:10px;width:100%;margin-top:14px}
+
+
+body:not(.phone-connected) #dash #imageToolPanel:not(.hidden){display:flex!important}
+#dash #imageToolPreview{transition:filter .12s}
+#dash #toolsPreview{transition:filter .12s}
+
+/* v4.23 (rn final design): MyDesk Plus Mac dashboard —
+   Phone + PC cards, link symbol, Tools tab, dark glass,
+   no glow. Purana phone visual neeche retain. */
+#dash{max-width:1180px;margin:0 auto;padding:6px 22px 18px;
+  color:#F8FAFC}
+.dash-head{display:flex;align-items:center;gap:14px;
+  padding:10px 0 12px}
+.dash-logo{width:46px;height:46px;border-radius:13px;flex:none}
+.dash-head-name{font-size:21px;font-weight:800;
+  letter-spacing:-.3px;white-space:nowrap;line-height:1.15}
+.dash-head-name small{display:block;font-size:11.5px;
+  font-weight:600;color:#94A3B8;white-space:nowrap}
+.dash-spacer{flex:1}
+.dash-tabs{display:flex;gap:6px;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.08);border-radius:999px;
+  padding:4px}
+.dash-tab{border:0;background:transparent;color:#94A3B8;
+  font-size:12.5px;font-weight:700;padding:7px 16px;
+  border-radius:999px;cursor:pointer;white-space:nowrap}
+.dash-tab.on{background:rgba(99,102,241,.28);color:#fff;
+  border:1px solid rgba(129,140,248,.5)}
+.dash-gear{width:38px;height:38px;border-radius:12px;
+  background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#E2E8F0;
+  font-size:17px;cursor:pointer;flex:none}
+.dash-main{display:grid;grid-template-columns:292px 1fr;
+  gap:16px;align-items:start}
+.dash-side{display:flex;flex-direction:column;gap:10px;
+  min-width:0}
+.dash-sec{font-size:10.5px;font-weight:800;letter-spacing:1.4px;
+  color:#7C8DA6;text-transform:uppercase;display:flex;
+  justify-content:space-between;align-items:center;
+  white-space:nowrap}
+.dash-sec-ok{color:#34D399;letter-spacing:0;
+  text-transform:none;font-size:11px}
+.dash-dev,.dash-card{background:linear-gradient(180deg,
+  rgba(20,27,45,.82),rgba(11,15,26,.92));
+  border:1px solid rgba(255,255,255,.08);border-radius:16px}
+.dash-dev{padding:11px 14px;cursor:pointer}
+.dash-dev.sel{border-color:rgba(129,140,248,.85);
+  background:linear-gradient(135deg,rgba(99,102,241,.24),
+  rgba(139,92,246,.1))}
+.dash-dev-row{display:flex;align-items:center;gap:11px}
+.dash-dev-ic{width:40px;height:40px;border-radius:12px;
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.09);display:flex;
+  align-items:center;justify-content:center;font-size:19px;
+  flex:none}
+.dash-dev-ic.big{width:44px;height:44px;border-radius:13px;
+  font-size:21px}
+.dash-dev-txt{min-width:0}
+.dash-dev-nm{font-size:14px;font-weight:800;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.dash-dev-mt{font-size:11px;color:#94A3B8;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.dash-dot{width:8px;height:8px;border-radius:50%;
+  background:#10B981;margin-left:auto;flex:none}
+.dash-dot.off{background:#64748B}
+.dash-chips{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.dash-chip{font-size:10.5px;font-weight:700;color:#CBD5E1;
+  background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.08);border-radius:999px;
+  padding:3px 9px;white-space:nowrap}
+.dash-beam{display:flex;align-items:center;gap:8px;padding:0 6px}
+.dash-beam-line{flex:1;height:2px;border-radius:2px;
+  background:linear-gradient(90deg,rgba(14,165,233,.5),
+  rgba(16,185,129,.8),rgba(99,102,241,.6))}
+.dash-beam-link{width:24px;height:24px;border-radius:50%;
+  background:rgba(16,185,129,.16);
+  border:1px solid rgba(52,211,153,.45);display:flex;
+  align-items:center;justify-content:center;font-size:11px;
+  flex:none}
+.dash-card{padding:14px 16px}
+.dash-cliprow{display:flex;align-items:center;gap:10px}
+.dash-clip-ic{font-size:18px}
+.dash-clip-nm{font-size:13.5px;font-weight:800;
+  white-space:nowrap}
+.dash-clip-mt{font-size:11px;color:#94A3B8;white-space:nowrap}
+.dash-toggle{width:42px;height:24px;border-radius:999px;
+  background:#2563EB;position:relative;cursor:pointer;
+  flex:none;margin-left:auto;border:0}
+.dash-toggle::after{content:'';position:absolute;top:3px;
+  right:3px;width:18px;height:18px;border-radius:50%;
+  background:#fff}
+.dash-toggle.off{background:rgba(255,255,255,.14)}
+.dash-toggle.off::after{right:auto;left:3px}
+.dash-panel{display:flex;flex-direction:column;gap:12px;
+  min-width:0}
+.dash-activehead{display:flex;align-items:center;gap:12px}
+.dash-active-nm{font-size:16px;font-weight:800;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-pill{font-size:11px;font-weight:800;padding:4px 11px;
+  border-radius:999px;background:rgba(99,102,241,.2);
+  border:1px solid rgba(129,140,248,.45);color:#C7D2FE;
+  white-space:nowrap}
+.dash-disc{margin-left:auto;background:rgba(239,68,68,.12);
+  border:1px solid rgba(239,68,68,.35);color:#FCA5A5;
+  font-size:12px;font-weight:800;padding:8px 14px;
+  border-radius:11px;cursor:pointer;white-space:nowrap}
+.dash-disc:disabled{opacity:.45;cursor:default}
+.dash-sendrow{display:grid;grid-template-columns:1.5fr 1fr 1fr;
+  gap:10px}
+.dash-btn{background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#F1F5F9;
+  border-radius:13px;padding:13px 10px;font-size:13px;
+  font-weight:800;cursor:pointer;white-space:nowrap;
+  text-align:center}
+.dash-btn:hover{background:rgba(255,255,255,.08)}
+.dash-btn:disabled{opacity:.45;cursor:default}
+.dash-grid{display:grid;grid-template-columns:repeat(4,1fr);
+  gap:10px}
+.dash-ctl{background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);border-radius:14px;
+  padding:13px 6px 11px;text-align:center;cursor:pointer;
+  color:#E2E8F0}
+.dash-ctl .i{font-size:19px;display:block;margin-bottom:5px}
+.dash-ctl .l{font-size:11.5px;font-weight:700;white-space:nowrap}
+.dash-ctl:disabled{opacity:.45;cursor:default}
+.dash-bars{display:grid;grid-template-columns:repeat(4,1fr);
+  gap:14px;margin:10px 0 12px}
+.dash-bar-l{display:flex;justify-content:space-between;
+  font-size:11px;font-weight:800;color:#94A3B8;white-space:nowrap}
+.dash-bar-l b{color:#F1F5F9}
+.dash-track{height:7px;border-radius:99px;
+  background:rgba(255,255,255,.08);margin-top:5px;overflow:hidden}
+.dash-fill{height:100%;border-radius:99px;
+  background:linear-gradient(90deg,#38BDF8,#818CF8)}
+.dash-proc{display:flex;align-items:center;gap:10px;
+  padding:7px 0;border-top:1px solid rgba(255,255,255,.05);
+  font-size:12.5px}
+.dash-proc-nm{font-weight:700;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:220px}
+.dash-proc-v{color:#94A3B8;white-space:nowrap}
+.dash-proc-btns{margin-left:auto;display:flex;gap:6px;flex:none}
+.dash-end{background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.12);color:#E2E8F0;
+  font-size:11px;font-weight:800;padding:5px 12px;
+  border-radius:9px;cursor:pointer;white-space:nowrap}
+.dash-end.force{color:#FCA5A5}
+.dash-tm-note{font-size:11.5px;color:#94A3B8;margin-top:8px;
+  line-height:1.5}
+.dash-tools{display:flex;flex-direction:column;gap:12px}
+.dash-tools-head{display:flex;align-items:center;gap:10px}
+.dash-fmt{display:flex;gap:6px}
+.dash-fmt button{background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#CBD5E1;
+  font-size:12px;font-weight:800;padding:9px 16px;
+  border-radius:10px;cursor:pointer;white-space:nowrap}
+.dash-fmt button.on{background:rgba(99,102,241,.28);color:#fff;
+  border-color:rgba(129,140,248,.55)}
+.dash-tools-note{font-size:12.5px;color:#CBD5E1;line-height:1.55}
+/* Activity popup beech screen par nahi, bottom middle
+   mein aaye (rn Change 20): Allow/Notifications/Clipboard/
+   Camera/Call sab sheets neeche se, beech mein aligned. */
+.dash-overlay{position:fixed;inset:0;background:rgba(3,6,12,.62);
+  display:flex;align-items:flex-end;justify-content:center;
+  z-index:60;padding:18px 18px 26px;box-sizing:border-box}
+.dash-sheet{width:560px;max-width:100%;max-height:88vh;
+  overflow:auto;border-radius:18px;padding:20px 22px;
+  background:linear-gradient(180deg,#141C30,#0B101E);
+  border:1px solid rgba(255,255,255,.12);color:#F8FAFC}
+.dash-sheet-head{display:flex;align-items:center;gap:10px}
+.dash-sheet h2{font-size:17px;font-weight:800;margin:0}
+.dash-sheet-sub{font-size:11.5px;color:#94A3B8;margin-top:2px}
+.dash-sheet-list{margin-top:8px}
+.dash-srow{display:flex;align-items:center;gap:11px;
+  padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);
+  font-size:13.5px;font-weight:700}
+.dash-srow .mt{font-size:11px;color:#94A3B8;font-weight:600;
+  white-space:normal;word-break:break-word}
+.dash-srow .right{margin-left:auto;font-size:11px;
+  color:#94A3B8;font-weight:700;flex:none}
+.dash-sheet-btns{display:flex;gap:10px;margin-top:14px}
+.dash-sheet-btns .dash-btn{flex:1}
+.dash-cam-video{width:100%;border-radius:14px;margin-top:12px;
+  background:#000;aspect-ratio:4/3;object-fit:cover}
+.dash-toast{position:fixed;left:50%;bottom:26px;
+  transform:translateX(-50%);background:#131B2E;
+  border:1px solid rgba(255,255,255,.14);color:#F1F5F9;
+  font-size:12.5px;font-weight:700;padding:10px 18px;
+  border-radius:999px;z-index:70;max-width:92vw;
+  text-align:center}
+@media (max-width:760px){
+  .dash-main{grid-template-columns:1fr}
+  .dash-grid{grid-template-columns:repeat(3,1fr)}
+  .dash-bars{grid-template-columns:repeat(2,1fr)}
+  .dash-head{flex-wrap:wrap}
+}
+.dash-e2ee{font-size:10px;font-weight:800;color:#34D399;
+  border:1px solid rgba(52,211,153,.45);
+  background:rgba(16,185,129,.12);padding:3px 9px;
+  border-radius:999px}
+.dash-setrows{color:#F8FAFC;margin-top:6px}
+.dash-setrows .dash-toggle{margin-left:10px;vertical-align:middle}
+
+/* ===== v4.24 (rn): purana phone visual gaya —
+   dial, storage, media, tools, notifications sab naye
+   dashboard ke panels/sheets mein hain. ===== */
+.dash-banners{position:relative;z-index:30}
+.transfer-bar{display:flex;align-items:center;gap:12px;
+  justify-content:space-between;padding:10px 14px;
+  border-radius:14px;background:#101a38;color:#fff;
+  border:1px solid #3d5796;font-size:13px;font-weight:700}
+.transfer-bar.hidden{display:none!important}
+.dash-banners .transfer-bar,.dash-banners .call-popup,
+.dash-banners .notif-popup{margin:10px 18px 0}
+.dash-pair{text-align:center}
+.dash-pair #dashQr{text-align:center}
+.dash-pair #qrBox{display:flex;justify-content:center;
+  margin:8px auto}
+.dash-pair .qr-title{font-size:17px;font-weight:700}
+.dash-pair .qr-sub{color:var(--muted,#93a4c3);margin:4px 0 8px}
+.dash-pair .connect-btn{margin-top:10px}
+.dash-dial-sheet{max-width:420px}
+.dash-dial-sheet #callCard{position:static;height:auto;
+  background:transparent}
+#dash #mediaSection,#dash #toolsPanel,#dash #imageToolPanel,
+#dash #notifCard{margin:14px 18px;padding:16px;
+  border-radius:18px;background:rgba(16,30,54,.72);
+  border:1px solid rgba(125,211,252,.18)}
+#dash #mediaSection.hidden,#dash #toolsPanel.hidden,
+#dash #imageToolPanel.hidden,#dash #notifCard.hidden,
+#dash #storageModal.hidden{display:none}
+.dash-head-btn{padding:6px 14px}
+.browser-head{display:flex;align-items:center;gap:10px}
+/* Connect card dashboard ke andar normal flow mein */
+.dash-pair #dashQr{position:static;display:block;padding:0}
+/* v4.25 (rn): connect panel device click par khulta hai;
+   visibility JS (paintDashConnect) se — connected phone par
+   QR/code nahi, PC panel phir bhi khul sakta hai. */
+.dash-settings-gear{background:none!important;border:none!important;
+  box-shadow:none!important;padding:0;display:flex;
+  align-items:center;justify-content:center}
+.settings-gear-icon{width:24px;height:24px;display:block;
+  color:#E2E8F0}
+.dash-connect-done{padding:10px 0 4px}
+.dash-account-row{cursor:pointer}
+.dash-account-detail{padding:8px 0 4px 8px}
+
+/* ===== v4.25 (rn): Light theme poora app — Dashboard,
+   Tools, Settings, panels/sheets sab. Text saaf padhne
+   layak (dark text, light surface). ===== */
+body.light #dash{color:#17203A}
+body.light .dash-head-name small{color:#5B6A8C}
+body.light .dash-tabs{background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.12)}
+body.light .dash-tab{color:#5B6A8C}
+body.light .dash-tab.on{background:rgba(99,102,241,.16);
+  color:#17203A;border-color:rgba(99,102,241,.45)}
+body.light .dash-gear{background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+body.light .dash-settings-gear{background:none!important;
+  border:none!important}
+body.light .settings-gear-icon{color:#17203A}
+body.light .dash-sec{color:#5B6A8C}
+body.light .dash-dev,body.light .dash-card{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.12)}
+body.light .dash-dev.sel{border-color:rgba(99,102,241,.7);
+  background:linear-gradient(135deg,rgba(99,102,241,.14),
+  rgba(139,92,246,.07))}
+body.light .dash-dev-ic{background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.1)}
+body.light .dash-dev-mt,body.light .dash-clip-mt,
+body.light .dash-sheet-sub,body.light .dash-tm-note,
+body.light .dash-proc-v{color:#5B6A8C}
+body.light .dash-chip{color:#33415E;
+  background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.1)}
+body.light .dash-disc{background:rgba(239,68,68,.08);
+  color:#B91C1C}
+body.light .dash-btn,body.light .dash-ctl,
+body.light .dash-fmt button,body.light .dash-end{
+  background:rgba(23,32,58,.045);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+body.light .dash-btn:hover{background:rgba(23,32,58,.08)}
+body.light .dash-fmt button.on{
+  background:rgba(99,102,241,.16);color:#17203A;
+  border-color:rgba(99,102,241,.5)}
+body.light .dash-tools-note{color:#33415E}
+body.light .dash-bar-l{color:#5B6A8C}
+body.light .dash-bar-l b{color:#17203A}
+body.light .dash-track{background:rgba(23,32,58,.1)}
+body.light .dash-proc{border-top-color:rgba(23,32,58,.08)}
+body.light .dash-end.force{color:#B91C1C}
+body.light .dash-sheet{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.14);color:#17203A}
+body.light .dash-srow{border-bottom-color:rgba(23,32,58,.09)}
+body.light .dash-srow .mt,body.light .dash-srow .right{
+  color:#5B6A8C}
+body.light .dash-toggle.off{background:rgba(23,32,58,.18)}
+body.light .dash-toast{background:#FFFFFF;color:#17203A;
+  border-color:rgba(23,32,58,.16)}
+body.light #dashQr{color:#17203A}
+body.light .qr-sub{color:#5B6A8C;border-top-color:#CFDAEF}
+body.light #dash #mediaSection,body.light #dash #toolsPanel,
+body.light #dash #imageToolPanel,body.light #dash #notifCard{
+  background:rgba(255,255,255,.92);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+body.light #dash .custom-kb-wide{background:#FFFFFF;
+  color:#17203A;border-color:#B9C6E2}
+body.light input,body.light select,body.light textarea{
+  background:#FFFFFF;color:#17203A;border-color:#B9C6E2}
+body.light .call-popup,
+body.light .notif-popup{color:#17203A}
+body.light .dash-setrows{color:#17203A}
+
+.dash-about-head{display:flex;align-items:center;gap:14px;
+  padding:8px 0 12px}
+.dash-about-logo{width:56px;height:56px;border-radius:15px;
+  flex:none}
+.dash-about-name{font-size:20px;font-weight:800}
+.dash-about-tag{font-size:12.5px;color:#94A3B8;font-weight:600}
+.dash-about-ver{font-size:12.5px;color:#94A3B8;margin-top:2px}
+body.light .dash-about-tag,body.light .dash-about-ver{
+  color:#5B6A8C}
+
+/* ===== v4.26 (rn): Settings khule to sirf Settings page.
+   Dashboard/Tools tabs hide, dashboard/tools views hide;
+   Settings gear header mein dikhta rahe taaki dusra click
+   Settings band kar sake (toggle). Settings list ke
+   options waise ke waise. ===== */
+#dash.settings-open{height:auto;max-height:none;
+  flex:0 0 auto;padding-bottom:0;overflow:visible}
+#dash.settings-open .dash-tabs{display:none!important}
+#dash.settings-open > :not(.dash-head){
+  display:none!important}
+#dash.settings-open .dash-settings-gear{
+  display:flex!important;visibility:visible!important;
+  opacity:1!important;pointer-events:auto!important}
+#dash.settings-open .dash-settings-gear .settings-gear-icon{
+  color:#818CF8}
+body.light #dash.settings-open
+  .dash-settings-gear .settings-gear-icon{color:#4F46E5}
+body.settings-open #page-settings{flex:1 1 auto;
+  min-height:0;overflow-y:auto}
+
+/* ===== v4.29 (rn) ===== */
+/* Connected/selected highlight green, purple nahi. */
+.dash-tab.on{background:rgba(16,185,129,.26);color:#fff;
+  border:1px solid rgba(52,211,153,.55)}
+.dash-dev.sel{border-color:rgba(52,211,153,.85);
+  background:linear-gradient(135deg,rgba(16,185,129,.22),
+  rgba(16,185,129,.07))}
+.dash-fmt button.on{background:rgba(16,185,129,.26);color:#fff;
+  border-color:rgba(52,211,153,.55)}
+#dash.settings-open .dash-settings-gear .settings-gear-icon{
+  color:#34D399}
+body.light .dash-tab.on{background:rgba(16,185,129,.18);
+  color:#17203A;border-color:rgba(16,185,129,.5)}
+body.light .dash-dev.sel{border-color:rgba(16,185,129,.75);
+  background:linear-gradient(135deg,rgba(16,185,129,.16),
+  rgba(16,185,129,.06))}
+body.light .dash-fmt button.on{background:rgba(16,185,129,.18);
+  color:#17203A;border-color:rgba(16,185,129,.55)}
+body.light #dash.settings-open
+  .dash-settings-gear .settings-gear-icon{color:#059669}
+/* Disconnect state: QR upar, Tap to
+   connect code ke neeche — sab centre aligned. */
+.dash-pair .pair-card-center{display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:3px;
+  text-align:center;margin-left:auto;margin-right:auto}
+.dash-pair .pair-card-center .pair-tap{display:block}
+/* PDF/Image Tool Tools ke neeche inline, usi window mein —
+   overlay/new-window nahi; disconnected par bhi chale. */
+#dash #dashViewTools #toolsPanel,
+#dash #dashViewTools #imageToolPanel{position:static;
+  inset:auto;margin:0;overflow:visible}
+body:not(.phone-connected) #dash #dashViewTools #toolsPanel,
+body:not(.phone-connected) #dash #dashViewTools #imageToolPanel{
+  display:block}
+body:not(.phone-connected) #dash #dashViewTools #toolsPanel.hidden,
+body:not(.phone-connected) #dash #dashViewTools #imageToolPanel.hidden{
+  display:none!important}
+/* Mac Task Manager Auto Clipboard ke neeche (sidebar):
+   bars 2 column mein saaf dikhein. */
+.dash-side .dash-tm .dash-bars{grid-template-columns:1fr 1fr}
+.dash-side .dash-tm .dash-proc{flex-wrap:wrap}
+.dash-ctl:disabled{opacity:.38;filter:grayscale(.7);
+  cursor:not-allowed}
+
+/* ===== v4.30 (rn) ===== */
+/* M2 fullscreen side gaps khatm: dashboard poori chaudaai,
+   koi max-width cap nahi. M1 chhoti window: dashboard
+   andar scroll hoga, Task Manager samet kuch bhi bottom
+   se cut nahi hoga. */
+#dash{flex:1 1 auto;min-height:0;height:auto;max-height:none;
+  width:100%;max-width:none;margin:0;box-sizing:border-box;
+  overflow-y:auto;overflow-x:hidden;
+  padding:6px clamp(12px,2vw,28px) 20px}
+.dash-main{grid-template-columns:minmax(260px,340px)
+  minmax(0,1fr);width:100%}
+.dash-panel,.dash-side{min-width:0}
+.dash-grid{grid-template-columns:repeat(4,minmax(0,1fr));
+  width:100%}
+.dash-ctl{min-width:0}
+.dash-ctl .l{white-space:normal;overflow-wrap:anywhere}
+.dash-sendrow{display:none}
+.dash-tm{display:flex;flex-direction:column;min-height:0}
+#dashTmProcs{overflow-y:auto;overflow-x:hidden;min-height:0;
+  max-height:min(42vh,420px);overscroll-behavior:contain}
+.dash-side .dash-tm .dash-bars{grid-template-columns:1fr 1fr}
+.dash-proc{flex-wrap:wrap}
+.dash-proc-nm{flex:1 1 90px;min-width:0}
+@media (max-width:980px){
+  .dash-main{grid-template-columns:minmax(230px,300px)
+    minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:760px){
+  .dash-main{grid-template-columns:minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .dash-head{flex-wrap:wrap}
+  #dashTmProcs{max-height:36vh}}
+@media (max-width:460px){
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dash-head-name{font-size:18px}}
+/* M4/G3: connected device hamesha green (dusra select ho
+   tab bhi); selected disconnected/not-paired red. */
+.dash-dev.dev-connected{border-color:rgba(52,211,153,.9);
+  background:linear-gradient(135deg,rgba(16,185,129,.24),
+  rgba(16,185,129,.08))}
+.dash-dev.sel-offline{border-color:rgba(248,113,113,.9);
+  background:linear-gradient(135deg,rgba(239,68,68,.22),
+  rgba(239,68,68,.07))}
+body.light .dash-dev.dev-connected{
+  border-color:rgba(16,185,129,.8);
+  background:linear-gradient(135deg,rgba(16,185,129,.18),
+  rgba(16,185,129,.07))}
+body.light .dash-dev.sel-offline{
+  border-color:rgba(220,38,38,.75);
+  background:linear-gradient(135deg,rgba(239,68,68,.16),
+  rgba(239,68,68,.06))}
+/* Connect card (no code, no QR) */
+.pair-entry-sub{color:#94A3B8;font-size:12.5px;
+  font-weight:600;margin:8px 0}
+body.light .pair-entry-sub{color:#5B6A8C}
+.pair-entry-row{display:flex;gap:10px;justify-content:center;
+  align-items:center;flex-wrap:wrap;margin:10px 0}
+.pair-entry-btn{font-size:15px;font-weight:800;
+  padding:13px 26px;border-radius:14px}
+.pair-entry-msg{min-height:18px;font-size:12.5px;
+  font-weight:700;color:#34D399;margin:4px 0}
+/* M6 popups deleted; call status Call section ke andar */
+.call-status-line{font-weight:800;font-size:14px;
+  text-align:center;padding:8px 6px 2px}
+#callCard #liveCallBtns{display:flex;justify-content:center;
+  align-items:center;gap:12px}
+#callCard #liveCallBtns.hidden{display:none!important}
+/* M7 (rn): Settings open = title bar ke neeche wali
+   duplicate MyDesk Plus logo+tagline + Settings symbol
+   header row poori hide; Settings content seedha title
+   bar ke neeche se shuru. Title bar khud unchanged
+   (drag/open waisa hi). Wapas Dashboard button Settings
+   ke andar hai. */
+#dash.settings-open{display:none!important}
+#dash.settings-open .dash-head,
+#dash.settings-open .dash-logo,
+#dash.settings-open .dash-head-name,
+#dash.settings-open .dash-settings-gear{display:none!important}
+body.settings-open #page-settings{flex:1 1 auto;min-height:0;
+  overflow-y:auto;margin-top:0;padding-top:12px}
+.connect-done-title{font-size:17px;font-weight:800}
+.connect-done-sub{color:#94A3B8;font-size:12.5px;margin-top:4px}
+
+/* ===== v4.31 (rn photo) =====
+   1) Bottom status text Task Manager ke process text ke
+      upar overlap aur window bottom se clip ho raha tha:
+      ab solid toast — centre, wrap, poora window ke
+      andar, content ke upar saaf padhne layak; khaali ho
+      to gayab. Dashboard toast uske upar rehta hai taaki
+      dono kabhi ek dusre par na chadhein. Scroll ke end
+      par reserved jagah taaki aakhri content toast ke
+      neeche na fase.
+   2) Narrow window mein right tiles (Send Files,
+      Notifications, Lock Mac) cut ho rahe the: sidebar
+      patla, grid columns kam, phir stack — har tile
+      hamesha poori dikhegi, label wrap hoga.
+   3) Task Manager ka process scroll card ke andar hi
+      contained rahega. */
+#homeStatus{position:fixed;left:50%;bottom:18px;
+  transform:translateX(-50%);z-index:900;margin:0;
+  width:max-content;max-width:min(92vw,640px);
+  box-sizing:border-box;padding:10px 18px;
+  background:#131B2E;color:#F1F5F9;
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:16px;box-shadow:0 10px 32px rgba(0,0,0,.45);
+  font-size:13px;font-weight:700;line-height:1.4;
+  text-align:center;white-space:normal;
+  overflow-wrap:anywhere;pointer-events:none}
+#homeStatus:empty{display:none!important}
+body.light #homeStatus{background:#FFFFFF;color:#17203A;
+  border-color:rgba(23,32,58,.18)}
+.dash-toast{bottom:92px;max-width:min(92vw,640px);
+  box-sizing:border-box;border-radius:16px;line-height:1.4;
+  white-space:normal;overflow-wrap:anywhere;z-index:890}
+/* Change 21 (rn): received-file popup Show in Finder button */
+.toast-reveal-btn{pointer-events:auto;cursor:pointer;
+  margin-left:6px;padding:4px 12px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.45);background:transparent;
+  color:inherit;font:inherit;font-weight:700;white-space:nowrap}
+.toast-reveal-btn:hover{background:rgba(255,255,255,.16)}
+body.light .toast-reveal-btn{border-color:rgba(23,32,58,.4)}
+#dash{padding-bottom:118px}
+.dash-main{width:100%;min-width:0}
+.dash-side,.dash-panel{min-width:0;max-width:100%}
+.dash-grid{width:100%}
+.dash-ctl{width:100%;min-width:0;box-sizing:border-box}
+.dash-ctl .l{display:block;white-space:normal;
+  overflow-wrap:anywhere;line-height:1.25}
+.dash-head{flex-wrap:wrap}
+.dash-head-name{min-width:0}
+.dash-activehead{flex-wrap:wrap}
+.dash-dev-txt{flex:1 1 auto;min-width:0}
+.dash-sec{flex-wrap:wrap;gap:4px 10px;white-space:normal}
+.dash-cliprow{min-width:0}
+.dash-cliprow>div{min-width:0}
+.dash-clip-nm,.dash-clip-mt{white-space:normal;
+  overflow-wrap:anywhere}
+.dash-tm{overflow:hidden}
+#dashTmProcs{overflow-y:auto;overflow-x:hidden;
+  max-height:min(38vh,380px);overscroll-behavior:contain;
+  scrollbar-gutter:stable}
+.dash-proc{min-width:0}
+.dash-proc-v{white-space:normal;overflow-wrap:anywhere}
+.dash-proc-btns{flex-wrap:wrap;justify-content:flex-end}
+.dash-tm-note{overflow-wrap:anywhere}
+.dash-tm-note .dash-end{margin-top:4px}
+.dash-srow{flex-wrap:wrap}
+.dash-srow .right{white-space:normal;text-align:right;
+  overflow-wrap:anywhere}
+.dash-sheet{width:min(560px,calc(100vw - 36px));
+  box-sizing:border-box}
+img,video,iframe{max-width:100%}
+@media (max-width:1080px){
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:900px){
+  .dash-main{grid-template-columns:minmax(215px,262px)
+    minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){
+  .dash-main{grid-template-columns:minmax(205px,248px)
+    minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dash-head{flex-wrap:wrap}}
+@media (max-width:640px){
+  .dash-main{grid-template-columns:minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .dash-head-name{font-size:18px}
+  .dash-head-name small{white-space:normal}
+  #dashTmProcs{max-height:34vh}}
+@media (max-width:640px) and (min-width:481px){
+  .dash-side .dash-tm .dash-bars{
+    grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:460px){
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dash-ctl{padding:11px 4px 9px}
+  #homeStatus{bottom:12px;padding:9px 14px;font-size:12.5px}
+  .dash-toast{bottom:86px}}
+.setrow{flex-wrap:wrap}
+.setrow>span{min-width:0;overflow-wrap:anywhere}
+@media (max-width:400px){
+  #appTitleBar{grid-template-columns:72px minmax(0,1fr) 72px}
+  .titlebar-tag{font-size:7px;letter-spacing:0}}
+
+/* ===== v4.32 (rn photo) =====
+   1) Task Manager process rows: name + CPU/RAM left,
+      Quit/Force Quit right, same aligned card/row —
+      buttons kabhi neeche alag line par nahi girenge.
+      Sidebar apne andar scroll karega, bottom par kuch
+      cut nahi hoga.
+   2) Right tiles narrow width par poori dikhengi (wrap).
+   3) PDF/Image Tool: Save to Mac/Phone sabse neeche,
+      uske neeche koi gap nahi; layout window height ke
+      saath responsive (preview bachi jagah leta hai).
+   4) Image preview crop selection box + Allow prompt. */
+.dash-main{align-items:start}
+.dash-side{position:sticky;top:0;min-width:0;
+  max-height:calc(100dvh - 150px);overflow-y:auto;
+  overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-width:none;padding-bottom:4px}
+.dash-side::-webkit-scrollbar{display:none;width:0;height:0}
+#dashTmProcs{display:flex;flex-direction:column;gap:8px;
+  overflow-y:auto;overflow-x:hidden;min-height:0;
+  max-height:min(34dvh,340px);overscroll-behavior:contain;
+  scrollbar-gutter:stable;padding-right:2px}
+.dash-proc{display:grid;grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;gap:6px 10px;min-width:0;
+  padding:9px 10px;border:1px solid rgba(255,255,255,.08);
+  border-radius:12px;background:rgba(255,255,255,.03)}
+body.light .dash-proc{border-color:rgba(23,32,58,.1);
+  background:rgba(23,32,58,.03)}
+.dash-proc-main{display:flex;flex-direction:column;gap:2px;
+  min-width:0}
+.dash-proc-nm{font-weight:800;font-size:13.5px;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-proc-v{font-size:11.5px;color:#94A3B8;font-weight:700;
+  white-space:normal;overflow-wrap:anywhere}
+.dash-proc-btns{display:flex;flex-wrap:nowrap;gap:6px;
+  align-items:center;justify-content:flex-end}
+.dash-proc-btns .dash-end{white-space:nowrap;padding:6px 10px}
+@media (max-width:400px){
+  .dash-proc{grid-template-columns:minmax(0,1fr)}
+  .dash-proc-btns{justify-content:flex-start}}
+/* Right tiles: kabhi right edge se cut nahi */
+.dash-panel{min-width:0;max-width:100%;overflow:hidden}
+.dash-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.dash-ctl{min-width:0;width:100%}
+.dash-active-meta,.dash-dev-mt{overflow-wrap:anywhere}
+@media (max-width:1100px){
+  .dash-main{grid-template-columns:minmax(230px,290px)
+    minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:860px){
+  .dash-main{grid-template-columns:minmax(205px,248px)
+    minmax(0,1fr)}
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){
+  .dash-main{grid-template-columns:minmax(0,1fr)}
+  .dash-side{position:static;max-height:none;overflow:visible}
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:460px){
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Tools: height-responsive, no gap below Save row */
+#dash:has(#dashViewTools:not(.hidden)){padding-bottom:14px}
+.dash-tools{min-height:calc(100dvh - 190px)}
+#dash #dashViewTools #toolsPanel,
+#dash #dashViewTools #imageToolPanel{
+  flex:1 1 auto;min-height:0;display:flex;
+  flex-direction:column;margin:0;padding-bottom:14px}
+#dash #dashViewTools #toolsPanel.hidden,
+#dash #dashViewTools #imageToolPanel.hidden{display:none!important}
+#dash #dashViewTools .tools-save-row{margin-top:auto;
+  padding-top:4px}
+#dash #dashViewTools .tools-status:empty{display:none}
+#dash #dashViewTools #toolsPanel .tools-preview,
+#dash #dashViewTools #imageToolPanel .tools-preview{
+  flex:1 1 auto;min-height:150px;max-height:none;
+  width:100%;aspect-ratio:auto;margin-inline:0}
+#dash #dashViewTools .tools-preview img{object-fit:contain}
+@media (max-height:700px){
+  .dash-tools{min-height:calc(100dvh - 160px)}
+  #dash #dashViewTools #toolsPanel .tools-preview,
+  #dash #dashViewTools #imageToolPanel .tools-preview{
+    min-height:110px}}
+/* Image crop */
+#imageToolPreviewWrap{position:relative;cursor:crosshair}
+.image-crop-box{position:absolute;border:2px solid #34D399;
+  background:rgba(52,211,153,.18);border-radius:4px;
+  pointer-events:none;z-index:3;box-sizing:border-box}
+.image-crop-row{display:flex;align-items:center;gap:8px;
+  flex-wrap:wrap}
+.image-crop-hint{flex:1 1 auto;font-size:12px;color:#94A3B8;
+  font-weight:700}
+.image-crop-btn{padding:8px 16px;font-weight:800}
+.image-crop-btn:disabled{opacity:.45;cursor:default}
+/* Allow prompt */
+.dash-allow-sheet{width:min(440px,calc(100vw - 36px))}
+.dash-allow-ok{background:rgba(16,185,129,.3)!important;
+  border-color:rgba(52,211,153,.7)!important;font-weight:800}
+.dash-allow-deny{font-weight:800}
+
+#dashAllowOverlay{z-index:950}
+
+/* ===== v4.33 (rn) =====
+   Connect toggle, TM/Settings bottom-attached, Storage/
+   Calls Clipboard-style sheets, compact Settings. */
+.dash-connect-toggle.is-connect{background:rgba(16,185,129,.22);
+  border-color:rgba(52,211,153,.75);color:#6EE7B7}
+body.light .dash-connect-toggle.is-connect{color:#047857;
+  background:rgba(16,185,129,.16)}
+.dash-connect-toggle.is-disconnect{background:rgba(239,68,68,.12);
+  border-color:rgba(239,68,68,.35);color:#FCA5A5}
+.save-sym{font-size:15px;margin-right:2px}
+.image-size-state{font-size:12px;font-weight:800;color:#94A3B8;
+  min-width:48px;text-align:right}
+body.light .image-size-state{color:#5B6A8C}
+.dial-match{background:transparent;color:#38BDF8;font-weight:900}
+.recent-number{display:block;font-size:11px;color:#94A3B8;
+  font-weight:700;margin-top:1px}
+/* Task Manager panel bottom se chipka, neeche gap nahi;
+   sidebar window height ke saath responsive, process
+   list panel ke andar scroll. */
+#dash{padding-bottom:0}
+.dash-main{align-items:stretch;
+  min-height:calc(100dvh - 132px)}
+.dash-side{position:sticky;top:0;
+  height:calc(100dvh - 132px);max-height:none;
+  overflow:hidden;padding-bottom:0}
+.dash-side .dash-tm{margin-top:auto;flex:1 1 auto;
+  min-height:0;display:flex;flex-direction:column;
+  border-bottom-left-radius:0;border-bottom-right-radius:0}
+#dashTmProcs{flex:1 1 auto;min-height:0;max-height:none}
+.dash-tm-btns{display:inline-flex;gap:6px;flex-wrap:wrap;
+  margin-top:4px;vertical-align:middle}
+.dash-end.on{border-color:rgba(52,211,153,.7);
+  background:rgba(16,185,129,.2);color:#6EE7B7}
+@media (max-width:640px){
+  .dash-main{min-height:0}
+  .dash-side{position:static;height:auto;overflow:visible}
+  #dashTmProcs{max-height:min(34dvh,340px)}}
+/* Settings bottom se chipki, compact consistent gaps */
+body.settings-open #page-settings{padding:10px 16px 0;
+  display:flex;flex-direction:column}
+#page-settings .card{flex:1 1 auto;min-height:0;
+  margin-bottom:0;border-bottom-left-radius:0;
+  border-bottom-right-radius:0;box-sizing:border-box}
+#page-settings .dash-srow{padding:8px 2px;gap:10px;
+  min-height:38px;box-sizing:border-box}
+#page-settings .setrow{padding:8px 2px;min-height:38px;
+  box-sizing:border-box}
+#page-settings .dash-setrows{margin-top:2px}
+#page-settings .dash-account-detail{padding:6px 0 8px 8px}
+.set-clip-sub{margin-right:2px}
+@media (max-width:640px){
+  body.settings-open #page-settings{padding:8px 10px 0}
+  #page-settings .dash-srow .right{flex:1 1 auto}}
+/* Storage + Calls: Clipboard jaisi sheet/window */
+#dash #storageModal{position:fixed;inset:0;z-index:60;
+  background:rgba(3,6,12,.62);display:flex;
+  align-items:flex-end;justify-content:center;
+  padding:18px 18px 26px;box-sizing:border-box}
+#dash #storageModal.hidden{display:none!important}
+#dash .storage-box{width:min(560px,calc(100vw - 36px));
+  height:auto;max-height:88dvh;flex:none;overflow:hidden;
+  border-radius:18px;padding:18px 20px;display:flex;
+  flex-direction:column;gap:8px;box-sizing:border-box}
+#dash #storageList{flex:1 1 auto;min-height:0;
+  overflow-y:auto;overscroll-behavior:contain}
+.dash-dial-sheet{width:min(400px,calc(100vw - 36px));
+  max-height:calc(100dvh - 36px);overflow-y:auto;
+  box-sizing:border-box}
+#dashCallOverlay .dialpad{grid-template-columns:repeat(3,1fr);
+  width:100%;gap:6px}
+#dashCallOverlay .dial-key{padding:12px 0;font-size:20px}
+
+/* ===== v4.37 (rn 26 Dec 2026 raat, 14 changes) ===== */
+/* 1: Task Manager tiles chhote (Phone/Windows/Mac) */
+.dash-bars{gap:8px 10px;margin:6px 0 8px}
+.dash-bar-l{font-size:10px}
+.dash-track{height:5px;margin-top:3px}
+.dash-side .dash-tm{padding:10px 12px}
+/* 13: Phone Task Manager left gap khatm */
+.dash-side .dash-tm{margin-left:0}
+.dash-side .dash-tm .dash-bars{padding-left:0;margin-left:0}
+/* 14: PDF/Image buttons logo aur Dashboard/Tools ke middle, bade, aligned */
+.dash-fmt-head{align-items:center}
+.dash-fmt-head button{padding:12px 26px;font-size:14.5px;border-radius:12px}
+.dash-fmt-head.hidden{display:none!important}
+.dash-tools-head{justify-content:flex-start}
+/* 10: Custom KB box chhota, centre */
+#dash .custom-kb-wide{flex:0 0 110px;width:110px;min-width:110px;
+  padding:8px 10px;font-size:14px;text-align:center}
+#dash #toolsPanel #toolsTargetKb{flex:0 0 110px;width:110px;min-width:110px}
+.image-compress-row{justify-content:center}
+/* 8/9: previews poore + bade, original quality */
+#dash #toolsPanel .tools-preview{width:min(100%,calc(58dvh * var(--pdf-ratio,0.773)));
+  max-height:58dvh}
+#dash #imageToolPanel .tools-preview{width:min(100%,calc(52dvh * var(--img-ratio,1)));
+  max-height:52dvh}
+#dash #imageToolPanel .tools-preview img{object-fit:contain;image-rendering:auto}
+#dash .tools-preview img,#dash .tools-preview iframe{filter:none!important}
+/* Compress/save bottom cut na ho */
+#dash #toolsPanel,#dash #imageToolPanel{overflow-y:auto;padding-bottom:16px}
+#dash .tools-save-row{position:sticky;bottom:0;padding-bottom:4px}
+/* 11: disabled options saaf grey */
+#dash .tools-chip:disabled,#dash .tools-run:disabled,
+#dash .custom-kb-wide:disabled{opacity:.4;cursor:default}
+/* 7: Calls usi window me phone-size dial pad */
+.dash-dial-sheet{width:min(360px,calc(100vw - 36px));padding:16px 18px}
+#dashCallOverlay .dialpad{width:min(300px,100%);margin-inline:auto}
+#dashCallOverlay .dial-key{padding:10px 0;font-size:19px}
+#dashCallOverlay .recent-contacts{width:min(300px,100%);margin-inline:auto}
+/* 12: Settings ek layer, bottom gap khatm */
+body.settings-open #page-settings{padding:0}
+#page-settings .card{border:0;border-radius:0;background:transparent;
+  box-shadow:none;margin:0;padding:14px 18px 0;min-height:100%}
+#page-settings .dash-setrows{margin-bottom:0}
+/* 5: history reply row */
+.notif-reply-row{display:flex;gap:6px;margin-top:6px}
+.notif-reply-row .notif-reply-input{flex:1;min-width:0;padding:7px 10px;
+  border-radius:9px;border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.05);color:inherit;font-size:13px}
+
+/* Change 23 (rn): Desktop Mode sheet */
+.dash-desktop-status{margin-top:12px;font-size:12.5px;
+  font-weight:700;color:#CBD5E1;line-height:1.5}
+.dash-desktop-steps{margin:10px 0 4px;padding-left:20px;
+  font-size:12.5px;color:#94A3B8;line-height:1.65}
+.dash-desktop-field{display:block;margin-top:10px;
+  font-size:11.5px;font-weight:700;color:#94A3B8}
+.dash-desktop-field input{display:block;width:100%;
+  margin-top:5px;padding:10px 12px;border-radius:10px;
+  border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.05);color:#F8FAFC;
+  font-size:14px;box-sizing:border-box}
+body.light .dash-desktop-status{color:#334155}
+body.light .dash-desktop-steps,
+body.light .dash-desktop-field{color:#5B6A8C}
+body.light .dash-desktop-field input{color:#17203A;
+  background:rgba(15,23,42,.05);
+  border-color:rgba(15,23,42,.16)}
+
+/* Change 27 (rn, 26 Dec 2026): Storage window right side
+   ki taraf khule taaki left panel poora visible rahe. */
+#storageModal{justify-content:flex-end;padding-right:24px;box-sizing:border-box}
+#storageModal .storage-box{width:min(680px,62vw)}
+#dashDevPc.drop-target{outline:2px solid #22c55e;outline-offset:2px}
+
+/* Change 29 (rn, 26 Dec 2026): baayein panel koi bhi
+   window/sheet open ho hamesha visible + clickable.
+   Sheets left panel (292px + gap/padding) ke right se
+   shuru hongi, panel upar layer me rahega. */
+.dash-side{position:sticky;z-index:1000}
+#dashAllowOverlay,#dashCallOverlay,#dashCamOverlay,
+#dashClipOverlay,#dashDesktopOverlay,#dashNotifOverlay,
+#storageModal,#previewOverlay{
+  left:324px!important;width:auto!important}
+@media (max-width:900px){
+  #dashAllowOverlay,#dashCallOverlay,#dashCamOverlay,
+  #dashClipOverlay,#dashDesktopOverlay,#dashNotifOverlay,
+  #storageModal,#previewOverlay{left:0!important}}

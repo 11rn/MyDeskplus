@@ -1,0 +1,7181 @@
+//! MyDesk Plus backend HTTP server (Rust port of
+//! mydesk-rebuild/server.js, priority endpoints first).
+//!
+//! One process, two faces, same as the Node original:
+//!   1. LAN hub the existing Android/Windows apps talk to
+//!      (X-Auth header, `{enc}` AES-256-GCM payloads), and
+//!   2. loopback-only local API behind the Tauri UI
+//!      (`/api/local/*`, `/api/settings`), reachable from the webview
+//!      at http://127.0.0.1:8765 with CORS for tauri://localhost.
+//!
+//! The socket binds 0.0.0.0:8765 because the phone/PC must reach the
+//! hub on the LAN; every `/api/local/*` and `/api/settings` request
+//! from a non-loopback peer is refused, exactly like server.js.
+//! Endpoints that are not ported yet return a clean
+//! `{ok:false, error:"not implemented in Tauri build yet"}` —
+//! never a fake success.
+
+use crate::crypto::{inspect_partial_blob, normalize_code, CryptoBox, FILE_CHUNK};
+use crate::desktop::DesktopMode;
+use crate::sysinfo;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const PORT: u16 = 8765;
+pub const DISCOVERY_PORT: u16 = 8766;
+const NOT_IMPLEMENTED: &str = "not implemented in Tauri build yet";
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn app_version() -> String {
+    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "0.1.0".to_string())
+}
+
+fn server_port() -> u16 {
+    std::env::var("MYDESK_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PORT)
+}
+
+// ------------------------------------------------------------- state
+
+#[derive(Clone)]
+struct ConnectRequest {
+    device_id: String,
+    name: String,
+    platform: String,
+    slot: String,
+    ip: String,
+    status: String,
+    at: u64,
+}
+
+#[derive(Clone)]
+struct Detected {
+    name: String,
+    model: String,
+    device_id: String,
+    app: String,
+    platform: String,
+    slot: String,
+    port: u16,
+    ip: String,
+    at: u64,
+}
+
+impl Detected {
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name, "model": self.model,
+            "deviceId": self.device_id, "app": self.app,
+            "platform": self.platform, "slot": self.slot,
+            "port": self.port, "ip": self.ip, "at": self.at,
+        })
+    }
+}
+
+struct Inner {
+    // pairing / identity (persisted in ~/.mydesk-pairing.json,
+    // the same file the Node app uses, so pairing survives)
+    pairing_code: String,
+    pc_pairing_code: String,
+    device_id: String,
+    allowed_devices: Map<String, Value>,
+    crypto: CryptoBox,
+    pc_crypto: Option<CryptoBox>,
+    connect_requests: HashMap<String, ConnectRequest>,
+    outgoing_connect: Map<String, Value>,
+    outgoing_gen: HashMap<String, u64>,
+    detected_phone: Option<Detected>,
+    detected_pc: Option<Detected>,
+    // hub presence
+    last_phone_seen: u64,
+    last_phone_ip: String,
+    last_transport: String,
+    phone_long_polls: u32,
+    pc_last_seen: u64,
+    pc_last_ip: String,
+    pc_name: String,
+    disconnect_suppress_until: u64,
+    // hub payloads (encrypted tokens, like server.js Hub)
+    clip_enc: Option<String>,
+    clip_seq: u64,
+    call_enc: Option<String>,
+    call_at: u64,
+    call_commands: Vec<String>,
+    notifications_enc: Vec<String>,
+    notification_history_enc: Vec<String>,
+    dismissed_notifs: HashMap<String, u64>,
+    active_notif_keys: Option<HashSet<String>>,
+    notification_popup: Option<Value>,
+    notification_popup_seq: u64,
+    notif_reply_result: Option<Value>,
+    devices_enc: HashMap<String, String>,
+    device_at: u64,
+    commands: HashMap<String, Vec<String>>,
+    media_enc: Option<String>,
+    media_at: u64,
+    file_meta: Map<String, Value>,
+    phone_files: Value,
+    phone_contacts: Value,
+    phone_recents: Value,
+    phone_apps: Value,
+    phone_wallpaper: Option<(Vec<u8>, u64)>,
+    mirror_frame: Option<(Vec<u8>, u32, u32, u64, u64)>, // data,w,h,at,seq
+    mirror_status: Value,
+    call_audio: CallAudio,
+    // local app state
+    settings: Map<String, Value>,
+    clipboard_history: Vec<Value>,
+    clipboard_next_id: u64,
+    browser_history: Vec<Value>,
+    bookmarks: Vec<Value>,
+    live_status: Value,
+    log: Vec<String>,
+    sync_enabled: bool,
+    bluetooth_bridge: Value,
+    bluetooth_connect_request_at: u64,
+    transfer_cancel_at: u64,
+    active_transfer_name: String,
+    saved_files: Vec<(String, u64)>, // (name, at) recent arrivals
+    pending_tools: HashMap<String, (String, Vec<u8>, u64)>,
+    // caches (state poll is every ~300 ms; do not fork per poll)
+    battery_cache: (u64, Option<i64>, bool),
+    disk_cache: (u64, (u64, u64, u64)),
+    lan_cache: (u64, Vec<String>, String),
+    mac_info_cache: Option<(String, String)>,
+    task_manager_cache: (u64, Value),
+    net_sample: Option<(u64, u64, u64, String)>, // at, rx, tx, iface
+    net_speed: Value,
+    last_storage_cleanup: Option<Value>,
+}
+
+#[derive(Default)]
+struct CallAudio {
+    active: bool,
+    session: u64,
+    mac_muted: bool,
+    mac_seq: u64,
+    phone_seq: u64,
+    mac_chunks: Vec<(u64, u64, Vec<u8>)>,
+    phone_chunks: Vec<(u64, u64, Vec<u8>)>,
+    route: String,
+    error: String,
+    source: String,
+}
+
+pub struct ServerState {
+    inner: Mutex<Inner>,
+    cond: Condvar,
+    desktop: DesktopMode,
+    pub port: u16,
+}
+
+impl ServerState {
+    pub fn new() -> Arc<Self> {
+        let mut inner = Inner::load();
+        inner.log_line("MyDesk Plus Rust backend starting".to_string());
+        Arc::new(Self {
+            inner: Mutex::new(inner),
+            cond: Condvar::new(),
+            desktop: DesktopMode::new(),
+            port: server_port(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn notify(&self) {
+        self.cond.notify_all();
+    }
+}
+
+// -------------------------------------------------------- persistence
+
+fn pairing_file() -> PathBuf {
+    if let Ok(f) = std::env::var("MYDESK_PAIRING_FILE") {
+        if !f.is_empty() {
+            return PathBuf::from(f);
+        }
+    }
+    sysinfo::home_dir().join(".mydesk-pairing.json")
+}
+
+fn enc_store_dir() -> PathBuf {
+    sysinfo::app_data_dir().join("enc_store")
+}
+
+fn write_json_atomic(path: &Path, value: &Value) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::write(&tmp, value.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn read_json_file(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn default_settings() -> Map<String, Value> {
+    // Same defaults as mydesk-rebuild/db.js.
+    let v = json!({
+        "appearance": "dark",
+        "launchAtLogin": false,
+        "autoStartSync": true,
+        "clipboardSync": true,
+        "fileSync": true,
+        "notificationsOnHome": true,
+        "notificationCount": 50,
+        "mediaControlOnHome": true,
+        "callControl": true,
+        "bluetoothFallback": true,
+        "dropboxShelf": true,
+        "ringAutoStopSec": 60,
+        "musicHistoryRecord": true,
+        "browserSearchEngine": "duckduckgo",
+        "browserHistorySave": true,
+        "autoUpdate": false,
+        "autoUpdatePhone": false,
+        "openShortcut": null,
+        "openShortcutStatus": "",
+        "cameraMaxDimension": 1600,
+        "cameraMaxWidth": 1600,
+        "cameraMaxHeight": 1600,
+        "cameraCropLeft": 0, "cameraCropTop": 0,
+        "cameraCropRight": 0, "cameraCropBottom": 0,
+        "cameraQuality": 80,
+        "cameraTargetKb": 500,
+        "cameraSaveFormat": "pdf",
+    });
+    v.as_object().cloned().unwrap_or_default()
+}
+
+impl Inner {
+    fn load() -> Self {
+        let data_dir = sysinfo::app_data_dir();
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::create_dir_all(enc_store_dir());
+        let _ = std::fs::create_dir_all(sysinfo::cache_dir());
+
+        // Pairing store (shared file/format with the Node app).
+        let saved = read_json_file(&pairing_file()).unwrap_or_else(|| json!({}));
+        let mut allowed_devices = saved
+            .get("allowedDevices")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut device_id = saved
+            .get("deviceId")
+            .and_then(|v| v.as_str())
+            .filter(|s| {
+                s.len() >= 4
+                    && s.len() <= 128
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            })
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        if device_id.is_empty() {
+            device_id = format!("mac-{}", crate::crypto::random_hex(12));
+        }
+        let pc_pairing_code = saved
+            .get("pcCode")
+            .and_then(|v| v.as_str())
+            .filter(|s| {
+                let n = normalize_code(s);
+                n.len() == 6 && n.chars().all(|c| c.is_ascii_digit())
+            })
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let pairing_code = std::env::var("MYDESK_CODE").ok().filter(|s| !s.is_empty())
+            .or_else(|| {
+                saved
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| {
+                        let n = normalize_code(s);
+                        n.len() == 6 && n.chars().all(|c| c.is_ascii_digit())
+                    })
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(crate::crypto::new_token);
+        // Drop remembered devices whose token no longer matches
+        // (rotated after Disconnect in the old app).
+        allowed_devices.retain(|_, entry| {
+            let token = entry.get("token").and_then(|t| t.as_str()).unwrap_or("");
+            let slot = entry.get("slot").and_then(|t| t.as_str()).unwrap_or("phone");
+            let current = if slot == "pc" {
+                &pc_pairing_code
+            } else {
+                &pairing_code
+            };
+            !token.is_empty() && normalize_code(token) == normalize_code(current)
+        });
+
+        let mut settings = default_settings();
+        if let Some(saved_settings) =
+            read_json_file(&data_dir.join("settings.json")).and_then(|v| v.as_object().cloned())
+        {
+            for (k, v) in saved_settings {
+                if settings.contains_key(&k) {
+                    settings.insert(k, v);
+                }
+            }
+        }
+        let clipboard_history = read_json_file(&data_dir.join("clipboard-history.json"))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let clipboard_next_id = clipboard_history
+            .iter()
+            .filter_map(|i| i.get("id").and_then(|id| id.as_u64()))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let browser = read_json_file(&data_dir.join("browser.json")).unwrap_or_else(|| json!({}));
+        let file_meta = read_json_file(&enc_store_dir().join("meta.json"))
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let notifications_enc = read_json_file(&enc_store_dir().join("notifications.json"))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .take(50)
+            .collect();
+        let notification_history_enc =
+            read_json_file(&enc_store_dir().join("notifications-history.json"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .take(200)
+                .collect();
+
+        let crypto = CryptoBox::new(&pairing_code);
+        let pc_crypto = if pc_pairing_code.is_empty() {
+            None
+        } else {
+            Some(CryptoBox::new(&pc_pairing_code))
+        };
+        let sync_enabled = settings
+            .get("autoStartSync")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let mut commands: HashMap<String, Vec<String>> = HashMap::new();
+        commands.insert("phone".to_string(), Vec::new());
+        commands.insert("desktop".to_string(), Vec::new());
+        commands.insert("pc".to_string(), Vec::new());
+
+        let inner = Self {
+            pairing_code,
+            pc_pairing_code,
+            device_id,
+            allowed_devices,
+            crypto,
+            pc_crypto,
+            connect_requests: HashMap::new(),
+            outgoing_connect: Map::new(),
+            outgoing_gen: HashMap::new(),
+            detected_phone: None,
+            detected_pc: None,
+            last_phone_seen: 0,
+            last_phone_ip: String::new(),
+            last_transport: String::new(),
+            phone_long_polls: 0,
+            pc_last_seen: 0,
+            pc_last_ip: String::new(),
+            pc_name: "Windows PC".to_string(),
+            disconnect_suppress_until: 0,
+            clip_enc: None,
+            clip_seq: 0,
+            call_enc: None,
+            call_at: 0,
+            call_commands: Vec::new(),
+            notifications_enc,
+            notification_history_enc,
+            dismissed_notifs: HashMap::new(),
+            active_notif_keys: None,
+            notification_popup: None,
+            notification_popup_seq: 0,
+            notif_reply_result: None,
+            devices_enc: HashMap::new(),
+            device_at: 0,
+            commands,
+            media_enc: None,
+            media_at: 0,
+            file_meta,
+            phone_files: json!({"files": [], "at": 0, "error": ""}),
+            phone_contacts: json!({"contacts": [], "at": 0, "error": "",
+                                   "needsContactsPermission": false}),
+            phone_recents: json!({"recents": [], "at": 0, "error": "",
+                                  "needsCallLogPermission": false}),
+            phone_apps: json!({"apps": [], "at": 0, "error": ""}),
+            phone_wallpaper: None,
+            mirror_frame: None,
+            mirror_status: json!({"state": "stopped", "message": "", "at": 0}),
+            call_audio: CallAudio::default(),
+            settings,
+            clipboard_history,
+            clipboard_next_id,
+            browser_history: browser
+                .get("history")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
+            bookmarks: browser
+                .get("bookmarks")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
+            live_status: json!({"text": "", "sub": "", "at": 0, "ok": true,
+                                "hold": false, "durationMs": 3000, "filePath": ""}),
+            log: Vec::new(),
+            sync_enabled,
+            bluetooth_bridge: json!({"connected": false, "systemConnected": false,
+                                     "device": "", "error": "", "at": 0}),
+            bluetooth_connect_request_at: 0,
+            transfer_cancel_at: 0,
+            active_transfer_name: String::new(),
+            saved_files: Vec::new(),
+            pending_tools: HashMap::new(),
+            battery_cache: (0, None, false),
+            disk_cache: (0, (0, 0, 0)),
+            lan_cache: (0, Vec::new(), String::new()),
+            mac_info_cache: None,
+            task_manager_cache: (0, Value::Null),
+            net_sample: None,
+            net_speed: json!({"downMbps": 0, "upMbps": 0, "downBps": 0,
+                              "upBps": 0, "at": 0, "iface": "", "error": "",
+                              "downText": "0 KB/s", "upText": "0 KB/s",
+                              "text": "0 KB/s\n0 KB/s"}),
+            last_storage_cleanup: None,
+        };
+        inner.save_pairing();
+        inner
+    }
+
+    fn save_pairing(&self) {
+        if std::env::var("MYDESK_CODE").map(|v| !v.is_empty()).unwrap_or(false) {
+            return; // test/dev override stays fixed on disk
+        }
+        write_json_atomic(
+            &pairing_file(),
+            &json!({
+                "code": self.pairing_code,
+                "pcCode": self.pc_pairing_code,
+                "deviceId": self.device_id,
+                "allowedDevices": self.allowed_devices,
+            }),
+        );
+    }
+
+    fn save_settings(&self) {
+        write_json_atomic(
+            &sysinfo::app_data_dir().join("settings.json"),
+            &Value::Object(self.settings.clone()),
+        );
+    }
+
+    fn save_clipboard_history(&self) {
+        write_json_atomic(
+            &sysinfo::app_data_dir().join("clipboard-history.json"),
+            &Value::Array(self.clipboard_history.clone()),
+        );
+    }
+
+    fn save_browser(&self) {
+        write_json_atomic(
+            &sysinfo::app_data_dir().join("browser.json"),
+            &json!({"history": self.browser_history, "bookmarks": self.bookmarks}),
+        );
+    }
+
+    fn save_file_meta(&self) {
+        write_json_atomic(
+            &enc_store_dir().join("meta.json"),
+            &Value::Object(self.file_meta.clone()),
+        );
+    }
+
+    fn save_notifications(&self) {
+        write_json_atomic(
+            &enc_store_dir().join("notifications.json"),
+            &json!(self.notifications_enc.iter().take(50).collect::<Vec<_>>()),
+        );
+        write_json_atomic(
+            &enc_store_dir().join("notifications-history.json"),
+            &json!(self
+                .notification_history_enc
+                .iter()
+                .take(200)
+                .collect::<Vec<_>>()),
+        );
+    }
+
+    fn log_line(&mut self, msg: String) {
+        let secs = now_ms() / 1000;
+        let line = format!(
+            "[{:02}:{:02}:{:02}] {}",
+            (secs / 3600) % 24,
+            (secs / 60) % 60,
+            secs % 60,
+            msg
+        );
+        eprintln!("{line}");
+        self.log.push(line);
+        if self.log.len() > 200 {
+            let drop = self.log.len() - 200;
+            self.log.drain(..drop);
+        }
+    }
+
+    fn set_live_status(&mut self, text: &str, sub: &str, ok: bool, hold: bool, duration_ms: u64, file_path: &str) {
+        self.live_status = json!({
+            "text": text, "sub": sub, "at": now_ms(), "ok": ok,
+            "hold": hold, "durationMs": duration_ms, "filePath": file_path,
+        });
+    }
+
+    fn phone_connected(&self) -> bool {
+        if now_ms() < self.disconnect_suppress_until {
+            return false;
+        }
+        let bt = &self.bluetooth_bridge;
+        if bt.get("connected").and_then(|v| v.as_bool()).unwrap_or(false)
+            && now_ms().saturating_sub(bt.get("at").and_then(|v| v.as_u64()).unwrap_or(0)) < 20_000
+        {
+            return true;
+        }
+        self.phone_long_polls > 0
+            || (self.last_phone_seen > 0 && now_ms() - self.last_phone_seen < 15_000)
+    }
+
+    fn pc_connected(&self) -> bool {
+        self.pc_last_seen > 0 && now_ms() - self.pc_last_seen < 20_000
+    }
+
+    #[allow(dead_code)]
+    fn slot_crypto(&self, slot: &str) -> CryptoBox {
+        if slot == "pc" {
+            if let Some(pc) = &self.pc_crypto {
+                return pc.clone();
+            }
+        }
+        self.crypto.clone()
+    }
+
+    fn slot_token(&mut self, slot: &str) -> String {
+        if slot == "pc" {
+            if self.pc_pairing_code.is_empty() {
+                self.pc_pairing_code = crate::crypto::new_token();
+                self.pc_crypto = Some(CryptoBox::new(&self.pc_pairing_code));
+                self.save_pairing();
+            }
+            normalize_code(&self.pc_pairing_code)
+        } else {
+            normalize_code(&self.pairing_code)
+        }
+    }
+
+    fn adopt_token(&mut self, slot: &str, raw: &str) -> Result<(), String> {
+        let digits = normalize_code(raw);
+        let valid = (digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()))
+            || (digits.len() >= 8
+                && digits.len() <= 64
+                && digits
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('A'..='Z').contains(&c)));
+        if !valid {
+            return Err(
+                "The other device did not send a valid connection token. \
+                 Tap Connect and Allow again."
+                    .to_string(),
+            );
+        }
+        let code = if digits.len() == 6 {
+            format!("{}-{}", &digits[..3], &digits[3..])
+        } else {
+            digits
+        };
+        if slot == "pc" {
+            if code != self.pc_pairing_code {
+                self.pc_pairing_code = code;
+                self.pc_crypto = Some(CryptoBox::new(&self.pc_pairing_code));
+            }
+        } else if code != self.pairing_code {
+            self.pairing_code = code;
+            self.crypto = CryptoBox::new(&self.pairing_code);
+            // Old encrypted state belongs to the old token.
+            self.clip_enc = None;
+            self.media_enc = None;
+            self.call_enc = None;
+            self.notifications_enc.clear();
+            self.devices_enc.clear();
+            self.commands.insert("phone".to_string(), Vec::new());
+            self.commands.insert("desktop".to_string(), Vec::new());
+            self.last_phone_seen = 0;
+            self.save_notifications();
+        }
+        self.save_pairing();
+        Ok(())
+    }
+
+    fn forget_allowed(&mut self, slot: Option<&str>) {
+        let before = self.allowed_devices.len();
+        self.allowed_devices.retain(|_, entry| {
+            slot.map(|s| entry.get("slot").and_then(|v| v.as_str()) != Some(s))
+                .unwrap_or(false)
+        });
+        if self.allowed_devices.len() != before {
+            self.save_pairing();
+        }
+    }
+
+    fn rotate_phone_token(&mut self, reason: &str) {
+        let mut next = crate::crypto::new_token();
+        while next == self.pairing_code {
+            next = crate::crypto::new_token();
+        }
+        self.pairing_code = next;
+        self.crypto = CryptoBox::new(&self.pairing_code);
+        self.clip_enc = None;
+        self.media_enc = None;
+        self.call_enc = None;
+        self.notifications_enc.clear();
+        self.devices_enc.clear();
+        self.commands.insert("phone".to_string(), Vec::new());
+        self.commands.insert("desktop".to_string(), Vec::new());
+        self.last_phone_seen = 0;
+        self.phone_wallpaper = None;
+        self.save_pairing();
+        self.save_notifications();
+        self.log_line(format!(
+            "Connection token changed after disconnect ({reason}) — \
+             tap Connect and Allow on the phone to reconnect"
+        ));
+    }
+
+    fn add_clipboard_history(&mut self, text: &str, source: &str) {
+        let text = text.trim_end_matches('\0');
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some(last) = self.clipboard_history.first() {
+            if last.get("text").and_then(|t| t.as_str()) == Some(text) {
+                return;
+            }
+        }
+        let id = self.clipboard_next_id;
+        self.clipboard_next_id += 1;
+        self.clipboard_history.insert(
+            0,
+            json!({
+                "id": id,
+                "text": text.chars().take(20_000).collect::<String>(),
+                "source": if source == "phone" { "phone" } else { "mac" },
+                "at": now_ms(),
+            }),
+        );
+        self.clipboard_history.truncate(50);
+        self.save_clipboard_history();
+    }
+
+    fn dec_primary(&self, token: &str) -> Option<Value> {
+        self.crypto.dec_obj(token)
+    }
+
+    fn queue_enc(&mut self, target: &str, token: String) -> Option<usize> {
+        let queue = self.commands.get_mut(target)?;
+        queue.push(token);
+        Some(queue.len())
+    }
+
+    fn add_command(&mut self, target: &str, action: &str, data: Value) -> Option<usize> {
+        // Coalesce live-status style commands: only the newest counts.
+        if [
+            "mac_status",
+            "mac_media",
+            "mac_levels",
+            "mac_wallpaper",
+            "phone_files_request",
+            "phone_contacts_request",
+            "phone_recents_request",
+        ]
+        .contains(&action)
+        {
+            if let Some(queue) = self.commands.get_mut(target) {
+                let crypto = self.crypto.clone();
+                queue.retain(|tok| {
+                    crypto
+                        .dec_obj(tok)
+                        .and_then(|c| {
+                            c.get("action")
+                                .and_then(|a| a.as_str())
+                                .map(|a| a != action)
+                        })
+                        .unwrap_or(true)
+                });
+            }
+        }
+        let token = self.crypto.enc_obj(&json!({
+            "action": action, "data": data, "ts": now_ms() / 1000,
+        }));
+        self.queue_enc(target, token)
+    }
+
+    fn report_desktop_result(&mut self, action: &str, ok: bool, message: &str, value: Value) {
+        self.add_command(
+            "phone",
+            "desktop_result",
+            json!({"action": action, "ok": ok, "message": message, "value": value}),
+        );
+    }
+}
+
+// ------------------------------------------------------------- helpers
+
+fn clean_field(v: Option<&Value>, max: usize) -> String {
+    v.and_then(|x| x.as_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max)
+        .collect()
+}
+
+fn identity_slot(app: &str, platform: &str) -> Option<&'static str> {
+    let phone_app = app == "MyDeskPhone";
+    let pc_app = ["MyDeskPC", "MyDeskWindows", "MyDeskPlusPC"].contains(&app);
+    let phone_pf = ["android", "phone"].contains(&platform.to_ascii_lowercase().as_str());
+    let pc_pf = ["pc", "windows", "win32"].contains(&platform.to_ascii_lowercase().as_str());
+    if (phone_app && pc_pf) || (pc_app && phone_pf) {
+        return None;
+    }
+    if phone_app || phone_pf {
+        Some("phone")
+    } else if pc_app || pc_pf {
+        Some("pc")
+    } else {
+        None
+    }
+}
+
+fn connect_slot(platform: &str) -> &'static str {
+    if ["pc", "windows", "win32"].contains(&platform.to_ascii_lowercase().as_str()) {
+        "pc"
+    } else {
+        "phone"
+    }
+}
+
+fn peer_slot_ok(device: &str, body: &Value) -> bool {
+    let platform = body.get("platform").and_then(|p| p.as_str()).unwrap_or("");
+    if platform.is_empty() {
+        return true;
+    }
+    let app = body.get("app").and_then(|p| p.as_str()).unwrap_or("");
+    identity_slot(app, platform) == Some(device)
+}
+
+pub fn safe_file_name(name: &str) -> String {
+    let base = name.replace('\\', "/");
+    let base = base.rsplit('/').next().unwrap_or("");
+    let base: String = base.chars().filter(|c| !c.is_control()).collect();
+    let base = base.trim().to_string();
+    if base.is_empty() || base == "." || base == ".." || base == ".enc_store" {
+        String::new()
+    } else {
+        base
+    }
+}
+
+pub fn safe_rel_path(name: &str) -> String {
+    name.replace('\\', "/")
+        .split('/')
+        .map(|seg| {
+            seg.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg != ".enc_store")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn parse_query(qs: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(url_decode(k), url_decode(v));
+    }
+    out
+}
+
+fn json_body(body: &[u8]) -> Result<Value, String> {
+    if body.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(body).map_err(|_| "bad json".to_string())
+}
+
+fn is_loopback(peer: SocketAddr) -> bool {
+    peer.ip().is_loopback()
+}
+
+// ------------------------------------------------------------ HTTP layer
+
+enum Response {
+    Bytes {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+        extra: Vec<(String, String)>,
+    },
+    File {
+        status: u16,
+        path: PathBuf,
+        start: u64,
+        len: u64,
+        content_type: String,
+        download_name: Option<String>,
+        total: u64,
+    },
+}
+
+fn json_response(status: u16, value: Value) -> Response {
+    Response::Bytes {
+        status,
+        content_type: "application/json; charset=utf-8".to_string(),
+        body: value.to_string().into_bytes(),
+        extra: Vec::new(),
+    }
+}
+
+fn ok_json(value: Value) -> Response {
+    json_response(200, value)
+}
+
+fn err_json(status: u16, error: &str) -> Response {
+    json_response(status, json!({"ok": false, "error": error}))
+}
+
+fn not_implemented() -> Response {
+    err_json(501, NOT_IMPLEMENTED)
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    peer: SocketAddr,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(&name.to_ascii_lowercase()).map(|s| s.as_str())
+    }
+    fn query_get(&self, name: &str) -> String {
+        self.query.get(name).cloned().unwrap_or_default()
+    }
+}
+
+struct BodyReader<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    remaining: Option<u64>, // None = chunked
+    chunk_left: u64,
+    done: bool,
+}
+
+impl<'a> BodyReader<'a> {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.done {
+            return Ok(0);
+        }
+        match self.remaining {
+            Some(0) => {
+                self.done = true;
+                Ok(0)
+            }
+            Some(left) => {
+                let want = (buf.len() as u64).min(left) as usize;
+                let n = self.reader.read(&mut buf[..want])?;
+                self.remaining = Some(left - n as u64);
+                if n == 0 {
+                    self.done = true;
+                }
+                Ok(n)
+            }
+            None => {
+                if self.chunk_left == 0 {
+                    // Read chunk-size line.
+                    let mut line = String::new();
+                    if self.reader.read_line(&mut line)? == 0 {
+                        self.done = true;
+                        return Ok(0);
+                    }
+                    let size_str = line.trim().split(';').next().unwrap_or("0");
+                    let size = u64::from_str_radix(size_str, 16).unwrap_or(0);
+                    if size == 0 {
+                        // Trailer lines until empty line.
+                        loop {
+                            let mut trailer = String::new();
+                            if self.reader.read_line(&mut trailer)? == 0
+                                || trailer == "\r\n"
+                                || trailer == "\n"
+                            {
+                                break;
+                            }
+                        }
+                        self.done = true;
+                        return Ok(0);
+                    }
+                    self.chunk_left = size;
+                }
+                let want = (buf.len() as u64).min(self.chunk_left) as usize;
+                let n = self.reader.read(&mut buf[..want])?;
+                self.chunk_left -= n as u64;
+                if self.chunk_left == 0 {
+                    // Trailing CRLF after the chunk.
+                    let mut crlf = [0u8; 2];
+                    let _ = self.reader.read_exact(&mut crlf);
+                }
+                if n == 0 {
+                    self.done = true;
+                }
+                Ok(n)
+            }
+        }
+    }
+
+    fn read_all(&mut self, limit: usize) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = self
+                .read_chunk(&mut buf)
+                .map_err(|e| format!("request body could not be read: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+            if out.len() > limit {
+                return Err("That file is too large".to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn copy_to_file(&mut self, path: &Path, append: bool) -> Result<u64, String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let mut total = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = self
+                .read_chunk(&mut buf)
+                .map_err(|e| format!("upload stopped: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            total += n as u64;
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        Ok(total)
+    }
+}
+
+fn cors_origin_allowed(origin: &str) -> bool {
+    origin == "tauri://localhost"
+        || origin == "http://tauri.localhost"
+        || origin == "https://tauri.localhost"
+        || origin.starts_with("http://localhost")
+        || origin.starts_with("http://127.0.0.1")
+        || origin.starts_with("https://localhost")
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    req: &Request,
+    response: Response,
+) -> std::io::Result<()> {
+    let reason = match &response {
+        Response::Bytes { status, .. } | Response::File { status, .. } => match status {
+            200 => "OK",
+            204 => "No Content",
+            206 => "Partial Content",
+            400 => "Bad Request",
+            403 => "Forbidden",
+            404 => "Not Found",
+            409 => "Conflict",
+            416 => "Range Not Satisfiable",
+            500 => "Internal Server Error",
+            501 => "Not Implemented",
+            503 => "Service Unavailable",
+            _ => "OK",
+        },
+    };
+    let mut head = String::new();
+    let (status, content_type, content_len) = match &response {
+        Response::Bytes {
+            status,
+            content_type,
+            body,
+            ..
+        } => (*status, content_type.clone(), body.len() as u64),
+        Response::File {
+            status,
+            len,
+            content_type,
+            ..
+        } => (*status, content_type.clone(), *len),
+    };
+    head.push_str(&format!("HTTP/1.1 {status} {reason}\r\n"));
+    head.push_str(&format!("Content-Type: {content_type}\r\n"));
+    head.push_str(&format!("Content-Length: {content_len}\r\n"));
+    head.push_str("Cache-Control: no-store\r\n");
+    head.push_str("Connection: close\r\n");
+    // CORS for the Tauri webview (tauri://localhost / tauri.localhost).
+    if let Some(origin) = req.header("origin") {
+        if cors_origin_allowed(origin) {
+            head.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+            head.push_str("Vary: Origin\r\n");
+            head.push_str(
+                "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n",
+            );
+            head.push_str(
+                "Access-Control-Allow-Headers: Content-Type, X-Auth, \
+                 X-Mydesk-Auth, X-Tool, X-File-Name, X-File-Path, \
+                 X-MyDesk-Filename, X-MyDesk-Token, Range\r\n",
+            );
+            head.push_str(
+                "Access-Control-Expose-Headers: Content-Disposition, \
+                 Content-Length, Content-Range\r\n",
+            );
+            head.push_str("Access-Control-Max-Age: 86400\r\n");
+            head.push_str("Access-Control-Allow-Private-Network: true\r\n");
+        }
+    }
+    match &response {
+        Response::Bytes { extra, .. } => {
+            for (k, v) in extra {
+                head.push_str(&format!("{k}: {v}\r\n"));
+            }
+        }
+        Response::File {
+            start,
+            len,
+            total,
+            download_name,
+            status,
+            ..
+        } => {
+            head.push_str("Accept-Ranges: bytes\r\n");
+            if *status == 206 && *total > 0 {
+                head.push_str(&format!(
+                    "Content-Range: bytes {}-{}/{}\r\n",
+                    start,
+                    start + len.saturating_sub(1),
+                    total
+                ));
+            }
+            if let Some(name) = download_name {
+                head.push_str(&format!(
+                    "Content-Disposition: attachment; filename=\"{}\"; \
+                     filename*=UTF-8''{}\r\n",
+                    name.replace('"', ""),
+                    url_encode(name)
+                ));
+            }
+        }
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    match response {
+        Response::Bytes { body, .. } => stream.write_all(&body)?,
+        Response::File {
+            path, start, len, ..
+        } => {
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(start))?;
+            let mut left = len;
+            let mut buf = [0u8; 64 * 1024];
+            while left > 0 {
+                let want = (buf.len() as u64).min(left) as usize;
+                let n = file.read(&mut buf[..want])?;
+                if n == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..n])?;
+                left -= n as u64;
+            }
+        }
+    }
+    stream.flush()
+}
+
+fn handle_connection(state: Arc<ServerState>, stream: TcpStream, peer: SocketAddr) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let mut writer = match stream.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, stream);
+    // Request line + headers.
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let raw_target = parts.next().unwrap_or("/").to_string();
+    let mut headers: HashMap<String, String> = HashMap::new();
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    headers.insert(
+                        k.trim().to_ascii_lowercase(),
+                        v.trim().to_string(),
+                    );
+                }
+                if headers.len() > 128 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let (raw_path, raw_query) = raw_target
+        .split_once('?')
+        .map(|(p, q)| (p.to_string(), q.to_string()))
+        .unwrap_or((raw_target.clone(), String::new()));
+    let req = Request {
+        method,
+        path: url_decode(&raw_path),
+        query: parse_query(&raw_query),
+        headers,
+        peer,
+    };
+    if req
+        .header("expect")
+        .map(|v| v.to_ascii_lowercase().contains("100-continue"))
+        .unwrap_or(false)
+    {
+        let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = writer.flush();
+    }
+    let chunked = req
+        .header("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    let content_length = req
+        .header("content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut body = BodyReader {
+        reader: &mut reader,
+        remaining: if chunked { None } else { Some(content_length) },
+        chunk_left: 0,
+        done: false,
+    };
+    let response = route(&state, &req, &mut body);
+    let _ = write_response(&mut writer, &req, response);
+}
+
+// --------------------------------------------------------------- routing
+
+#[derive(Clone, Copy, PartialEq)]
+enum Auth {
+    Phone,
+    Pc,
+    None,
+}
+
+fn authenticate(state: &ServerState, req: &Request) -> Auth {
+    let token = req.header("x-auth").or_else(|| req.header("x-mydesk-auth"));
+    let mut inner = state.lock();
+    // PC with its own token is the PC, never the phone (v4.30 rule).
+    let pc_ok = inner
+        .pc_crypto
+        .as_ref()
+        .map(|pc| pc.check_auth(token))
+        .unwrap_or(false);
+    let phone_ok = inner.crypto.check_auth(token);
+    if pc_ok && !phone_ok {
+        inner.pc_last_seen = now_ms();
+        inner.pc_last_ip = req.peer.ip().to_string();
+        return Auth::Pc;
+    }
+    if phone_ok {
+        inner.last_phone_seen = now_ms();
+        inner.last_phone_ip = req.peer.ip().to_string();
+        inner.last_transport = if req
+            .header("user-agent")
+            .unwrap_or("")
+            .contains("Bluetooth")
+        {
+            "Bluetooth".to_string()
+        } else {
+            "Wi-Fi".to_string()
+        };
+        return Auth::Phone;
+    }
+    Auth::None
+}
+
+fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Response {
+    let p = req.path.as_str();
+    let method = req.method.as_str();
+
+    if method == "OPTIONS" {
+        return Response::Bytes {
+            status: 204,
+            content_type: "text/plain".to_string(),
+            body: Vec::new(),
+            extra: Vec::new(),
+        };
+    }
+
+    // Allow handshake (LAN, no token yet — that is the point).
+    if p == "/api/connect-request" && method == "POST" {
+        return match body.read_all(64 * 1024).and_then(|b| json_body(&b)) {
+            Ok(d) => handle_connect_request(state, &d, &req.peer.ip().to_string()),
+            Err(e) => err_json(400, &e),
+        };
+    }
+    if p == "/api/connect-request/status" && method == "GET" {
+        return ok_json(connect_request_status(state, &req.query_get("deviceId")));
+    }
+    // Save-to-PC receiver (same contract as the Windows hub): raw
+    // body streamed into Downloads, token or known-IP auth.
+    if p == "/api/save-to-pc" && method == "POST" {
+        return handle_save_to_pc(state, req, body);
+    }
+
+    // Hub protocol (phone / PC over LAN, X-Auth + {enc}).
+    let hub_get = [
+        "/api/clip",
+        "/api/files",
+        "/api/call/state",
+        "/api/call/commands",
+        "/api/call/command",
+        "/api/call/audio/mac",
+        "/api/notifications",
+        "/api/devices",
+        "/api/device",
+        "/api/commands",
+        "/api/command",
+        "/api/media/state",
+        "/api/ping",
+        "/upload/status",
+        "/api/mac-screen",
+        "/update/version",
+        "/update/MyDesk.apk",
+        "/update/TwinDesk.apk",
+        "/api/windows-update",
+        "/api/windows-update/download",
+    ];
+    let hub_post = [
+        "/api/clip",
+        "/api/call/state",
+        "/api/call/command",
+        "/api/call/audio/phone",
+        "/api/call/commands",
+        "/api/notifications",
+        "/api/device",
+        "/api/devices",
+        "/api/command",
+        "/api/commands",
+        "/api/media/state",
+        "/upload",
+    ];
+    let is_hub = (method == "GET" && (hub_get.contains(&p) || p.starts_with("/files/")))
+        || (method == "POST" && hub_post.contains(&p))
+        || p == "/api/relay";
+    if is_hub {
+        let auth = authenticate(state, req);
+        // Ping from this computer itself needs no token (health check);
+        // from the LAN it does, exactly like server.js.
+        if auth == Auth::None && !(p == "/api/ping" && is_loopback(req.peer)) {
+            return err_json(403, "Connection not allowed");
+        }
+        return hub_route(state, req, body, auth);
+    }
+
+    // Local API + settings: loopback only.
+    if p.starts_with("/api/local/") || p == "/api/settings" || p == "/api/health"
+        || p.starts_with("/api/browser/")
+    {
+        if !is_loopback(req.peer) {
+            return err_json(
+                403,
+                "MyDesk local pages open only on this computer",
+            );
+        }
+        return local_route(state, req, body);
+    }
+
+    if p.starts_with("/api/") {
+        return not_implemented();
+    }
+    err_json(404, "not found")
+}
+
+// --------------------------------------------------- Connect + Allow
+
+fn connect_base(state: &ServerState, inner: &Inner) -> Value {
+    json!({
+        "name": sysinfo::hostname(),
+        "platform": if cfg!(target_os = "macos") { "mac" }
+                    else if cfg!(target_os = "windows") { "windows" }
+                    else { "linux" },
+        "deviceId": inner.device_id,
+        "port": state.port,
+    })
+}
+
+fn allowed_entry(inner: &Inner, device_id: &str) -> Option<(String, String)> {
+    // Returns (slot, token) for a remembered device with a live token.
+    let entry = inner.allowed_devices.get(device_id)?;
+    let token = entry.get("token").and_then(|t| t.as_str())?;
+    let slot = entry
+        .get("slot")
+        .and_then(|t| t.as_str())
+        .unwrap_or("phone")
+        .to_string();
+    let current = if slot == "pc" {
+        &inner.pc_pairing_code
+    } else {
+        &inner.pairing_code
+    };
+    if normalize_code(token) != normalize_code(current) {
+        return None;
+    }
+    Some((slot, token.to_string()))
+}
+
+fn handle_connect_request(state: &ServerState, body: &Value, ip: &str) -> Response {
+    let device_id = clean_field(body.get("deviceId"), 128);
+    let name = {
+        let n = clean_field(body.get("name"), 80);
+        if n.is_empty() { "Device".to_string() } else { n }
+    };
+    let platform = {
+        let p = clean_field(body.get("platform"), 32);
+        if p.is_empty() { "phone".to_string() } else { p }
+    };
+    if device_id.len() < 4
+        || !device_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return json_response(
+            400,
+            json!({"status": "denied", "error": "deviceId is required"}),
+        );
+    }
+    let mut inner = state.lock();
+    let mut base = connect_base(state, &inner);
+    if let Some((slot, token)) = allowed_entry(&inner, &device_id) {
+        if slot == connect_slot(&platform) {
+            base["status"] = json!("allowed");
+            base["token"] = json!(normalize_code(&token));
+            return ok_json(base);
+        }
+    }
+    let slot = connect_slot(&platform).to_string();
+    inner.connect_requests.insert(
+        device_id.clone(),
+        ConnectRequest {
+            device_id,
+            name: name.clone(),
+            platform: platform.clone(),
+            slot,
+            ip: ip.to_string(),
+            status: "pending".to_string(),
+            at: now_ms(),
+        },
+    );
+    inner.set_live_status(
+        &format!("{name} wants to connect"),
+        "Tap Allow or Deny on this Mac",
+        true,
+        false,
+        30_000,
+        "",
+    );
+    inner.log_line(format!(
+        "Connect request from {name} ({platform}, {ip}) — waiting for Allow on this Mac"
+    ));
+    base["status"] = json!("pending");
+    ok_json(base)
+}
+
+fn connect_request_status(state: &ServerState, device_id: &str) -> Value {
+    let inner = state.lock();
+    let mut base = connect_base(state, &inner);
+    let pending = inner.connect_requests.get(device_id);
+    if let Some((slot, token)) = allowed_entry(&inner, device_id) {
+        let conflict = pending
+            .map(|r| r.status == "pending" && r.slot != slot)
+            .unwrap_or(false);
+        if !conflict {
+            base["status"] = json!("allowed");
+            base["token"] = json!(normalize_code(&token));
+            return base;
+        }
+    }
+    match pending {
+        Some(r) if now_ms() - r.at <= 120_000 => {
+            base["status"] = json!(r.status);
+            base
+        }
+        _ => {
+            base["status"] = json!("denied");
+            base
+        }
+    }
+}
+
+fn respond_connect_request(
+    state: &Arc<ServerState>,
+    device_id: &str,
+    allow: bool,
+) -> Result<Value, String> {
+    let mut inner = state.lock();
+    let req = inner
+        .connect_requests
+        .get(device_id)
+        .cloned()
+        .ok_or_else(|| {
+            "That connect request has expired — tap Connect on the other \
+             device again."
+                .to_string()
+        })?;
+    if !allow {
+        if let Some(r) = inner.connect_requests.get_mut(device_id) {
+            r.status = "denied".to_string();
+            r.at = now_ms();
+        }
+        inner.set_live_status(
+            &format!("Connection denied for {}", req.name),
+            "",
+            false,
+            false,
+            3000,
+            "",
+        );
+        inner.log_line(format!("Connect request from {} denied on this Mac", req.name));
+        return Ok(json!({"ok": true, "status": "denied", "device": req.name}));
+    }
+    let token = inner.slot_token(&req.slot);
+    inner.allowed_devices.insert(
+        req.device_id.clone(),
+        json!({
+            "name": req.name, "platform": req.platform,
+            "slot": req.slot, "token": token, "at": now_ms(),
+        }),
+    );
+    inner.save_pairing();
+    inner.connect_requests.remove(device_id);
+    inner.set_live_status(
+        &format!("{} allowed", req.name),
+        "It will connect automatically on this Wi-Fi",
+        true,
+        false,
+        3000,
+        "",
+    );
+    inner.log_line(format!(
+        "Connect request from {} allowed on this Mac — device remembered \
+         for auto-connect",
+        req.name
+    ));
+    drop(inner);
+    broadcast_discovery(state);
+    Ok(json!({"ok": true, "status": "allowed", "device": req.name}))
+}
+
+fn pending_connect_request(inner: &Inner) -> Option<Value> {
+    inner
+        .connect_requests
+        .values()
+        .filter(|r| r.status == "pending" && now_ms() - r.at < 120_000)
+        .max_by_key(|r| r.at)
+        .map(|r| {
+            json!({
+                "deviceId": r.device_id, "name": r.name,
+                "platform": r.platform, "ip": r.ip, "at": r.at,
+            })
+        })
+}
+
+/// Small HTTP/1.1 JSON client for peer connect-request calls.
+fn peer_http_json(
+    method: &str,
+    ip: &str,
+    port: u16,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<(u16, Value), String> {
+    let addr: SocketAddr = format!("{ip}:{port}")
+        .parse()
+        .map_err(|_| "bad device address".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("device did not answer: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {ip}:{port}\r\nConnection: close\r\n"
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    req.push_str("\r\n");
+    req.push_str(&payload);
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
+    let (head, text) = raw
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "bad reply from device".to_string())?;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    // Chunked replies from the Node hub: take the JSON object span.
+    let json_text = match (text.find('{'), text.rfind('}')) {
+        (Some(a), Some(b)) if b >= a => &text[a..=b],
+        _ => text,
+    };
+    let value: Value = serde_json::from_str(json_text)
+        .map_err(|_| "bad reply from device".to_string())?;
+    Ok((status, value))
+}
+
+fn connect_candidates(state: &ServerState, device: &str, ip: &str) -> Vec<String> {
+    // Detected IP first, then the last known phone IP, then every
+    // subnet gateway .1 (phone-hotspot case, v4.37).
+    let mut out: Vec<String> = Vec::new();
+    let own = sysinfo::lan_ips();
+    let add = |v: &str, out: &mut Vec<String>| {
+        let v = v.trim().trim_start_matches("::ffff:");
+        if v.parse::<std::net::Ipv4Addr>().is_ok()
+            && !out.contains(&v.to_string())
+            && !own.contains(&v.to_string())
+        {
+            out.push(v.to_string());
+        }
+    };
+    add(ip, &mut out);
+    if device == "phone" {
+        let last = state.lock().last_phone_ip.clone();
+        add(&last, &mut out);
+    } else {
+        let last = state.lock().pc_last_ip.clone();
+        add(&last, &mut out);
+    }
+    for gw in sysinfo::gateway_candidates() {
+        add(&gw, &mut out);
+    }
+    out
+}
+
+fn wait_for_detected(state: &Arc<ServerState>, device: &str, ms: u64) -> Option<Detected> {
+    broadcast_discovery(state);
+    let deadline = now_ms() + ms;
+    loop {
+        {
+            let inner = state.lock();
+            let d = if device == "pc" {
+                &inner.detected_pc
+            } else {
+                &inner.detected_phone
+            };
+            if let Some(d) = d {
+                if now_ms() - d.at < 9000 {
+                    return Some(d.clone());
+                }
+            }
+        }
+        if now_ms() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn poll_outgoing_connect(
+    state: Arc<ServerState>,
+    device: String,
+    ip: String,
+    port: u16,
+    name: String,
+) {
+    let gen = {
+        let mut inner = state.lock();
+        let g = inner.outgoing_gen.entry(device.clone()).or_insert(0);
+        *g += 1;
+        *g
+    };
+    std::thread::spawn(move || {
+        let started = now_ms();
+        loop {
+            std::thread::sleep(Duration::from_millis(1500));
+            {
+                let inner = state.lock();
+                if inner.outgoing_gen.get(&device).copied().unwrap_or(0) != gen {
+                    return;
+                }
+            }
+            if now_ms() - started > 120_000 {
+                let mut inner = state.lock();
+                inner.outgoing_connect.insert(
+                    device.clone(),
+                    json!({"status": "denied", "at": now_ms(), "name": name}),
+                );
+                inner.set_live_status(
+                    &format!("No Allow from {name}"),
+                    "Tap Connect again and tap Allow on the other device",
+                    false,
+                    false,
+                    3000,
+                    "",
+                );
+                return;
+            }
+            let device_id = state.lock().device_id.clone();
+            let path = format!(
+                "/api/connect-request/status?deviceId={}",
+                url_encode(&device_id)
+            );
+            if let Ok((_, body)) =
+                peer_http_json("GET", &ip, port, &path, None, Duration::from_secs(3))
+            {
+                if !peer_slot_ok(&device, &body) {
+                    let mut inner = state.lock();
+                    inner.outgoing_connect.insert(
+                        device.clone(),
+                        json!({"status": "denied", "at": now_ms(), "name": name}),
+                    );
+                    inner.log_line(format!(
+                        "Connect reply identity mismatch for {device} from \
+                         {name} — token not adopted"
+                    ));
+                    return;
+                }
+                let status = body.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                if status == "allowed" {
+                    if let Some(token) = body.get("token").and_then(|t| t.as_str()) {
+                        let mut inner = state.lock();
+                        if inner.adopt_token(&device, token).is_ok() {
+                            inner.outgoing_connect.insert(
+                                device.clone(),
+                                json!({"status": "allowed", "at": now_ms(), "name": name}),
+                            );
+                            inner.set_live_status(
+                                &format!("{name} allowed"),
+                                "Connecting automatically on this Wi-Fi",
+                                true,
+                                false,
+                                3000,
+                                "",
+                            );
+                            return;
+                        }
+                    }
+                } else if status == "denied" {
+                    let mut inner = state.lock();
+                    inner.outgoing_connect.insert(
+                        device.clone(),
+                        json!({"status": "denied", "at": now_ms(), "name": name}),
+                    );
+                    inner.set_live_status(
+                        &format!("{name} denied the connection"),
+                        "Tap Connect again to ask once more",
+                        false,
+                        false,
+                        3000,
+                        "",
+                    );
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// POST /api/local/connect-device — selected-device only. The request
+/// goes to exactly the chosen slot (phone XOR pc): a detected device
+/// of the other kind at that address, or a reply whose identity does
+/// not match the selected slot, connects nothing.
+fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Value {
+    let device = if device == "pc" { "pc" } else { "phone" };
+    {
+        let inner = state.lock();
+        if device == "phone" && inner.phone_connected() {
+            return json!({"ok": true, "status": "allowed", "connected": true,
+                          "message": "Phone is already connected"});
+        }
+        if device == "pc" && inner.pc_connected() {
+            return json!({"ok": true, "status": "allowed", "connected": true,
+                          "message": "Windows PC is already connected"});
+        }
+    }
+    let mut ip = clean_field(opts.get("ip"), 64);
+    let mut port = opts.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+    let mut name = if device == "pc" {
+        "Windows PC".to_string()
+    } else {
+        "Phone".to_string()
+    };
+    // Wrong-device guard: the given IP is the *other* detected device.
+    if !ip.is_empty() {
+        let inner = state.lock();
+        let other = if device == "pc" {
+            &inner.detected_phone
+        } else {
+            &inner.detected_pc
+        };
+        if let Some(other) = other {
+            if other.ip == ip && now_ms() - other.at < 9000 {
+                return json!({"ok": false, "status": "denied", "detected": false,
+                    "error": if device == "pc" {
+                        "That address is your phone, not a Windows PC. Keep \
+                         MyDesk Plus open on the PC on the same Wi-Fi, then \
+                         tap Connect again."
+                    } else {
+                        "That address is your Windows PC, not a phone. Keep \
+                         MyDesk Plus open on your phone on the same Wi-Fi, \
+                         then tap Connect again."
+                    }});
+            }
+        }
+    }
+    if ip.is_empty() {
+        if let Some(d) = wait_for_detected(state, device, 2600) {
+            ip = d.ip.clone();
+            if port == 0 {
+                port = d.port;
+            }
+            if !d.name.is_empty() {
+                name = d.name.clone();
+            }
+        }
+    }
+    if ip.is_empty() {
+        return json!({"ok": false, "status": "denied", "detected": false,
+            "error": if device == "pc" {
+                "No Windows PC found yet. Keep MyDesk Plus open on the PC \
+                 on the same Wi-Fi, then tap Connect again."
+            } else {
+                "No phone found yet. Keep MyDesk Plus open on your phone \
+                 on the same Wi-Fi, then tap Connect again."
+            }});
+    }
+    if port == 0 {
+        port = PORT;
+    }
+    let my_id = state.lock().device_id.clone();
+    let request_body = json!({
+        "name": sysinfo::hostname(),
+        "platform": if cfg!(target_os = "macos") { "mac" } else { "windows" },
+        "deviceId": my_id,
+    });
+    let mut reply: Option<Value> = None;
+    let mut used_ip = ip.clone();
+    let mut last_err = String::new();
+    for candidate in connect_candidates(state, device, &ip) {
+        match peer_http_json(
+            "POST",
+            &candidate,
+            port,
+            "/api/connect-request",
+            Some(&request_body),
+            Duration::from_secs(3),
+        ) {
+            Ok((_, body)) => {
+                used_ip = candidate;
+                reply = Some(body);
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let Some(body) = reply else {
+        // Older phone app without the HTTP endpoint: UDP Allow
+        // notification on 8767 (token inside, never shown/typed).
+        let (token, my_ip) = {
+            let mut inner = state.lock();
+            let token = inner.slot_token(device);
+            (token, sysinfo::lan_ip())
+        };
+        let payload = json!({
+            "app": "MyDesk", "name": sysinfo::hostname(),
+            "platform": "mac", "deviceId": my_id,
+            "ip": my_ip, "port": state.port, "code": token,
+        })
+        .to_string();
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            let _ = sock.send_to(payload.as_bytes(), format!("{ip}:8767"));
+        }
+        let mut inner = state.lock();
+        inner.outgoing_connect.insert(
+            device.to_string(),
+            json!({"status": "pending", "at": now_ms(), "name": name}),
+        );
+        inner.set_live_status(
+            "Connect request sent",
+            &format!(
+                "Tap Allow on your {} to connect",
+                if device == "pc" { "Windows PC" } else { "phone" }
+            ),
+            true,
+            false,
+            3000,
+            "",
+        );
+        inner.log_line(format!(
+            "Connect request sent to {name} ({ip}) by UDP (HTTP handshake \
+             unavailable: {last_err})"
+        ));
+        return json!({"ok": true, "status": "pending", "device": name,
+            "message": format!("Connect request sent to {name} — tap Allow \
+                                on your {}",
+                               if device == "pc" { "Windows PC" } else { "phone" })});
+    };
+    if !peer_slot_ok(device, &body) {
+        let mut inner = state.lock();
+        inner.outgoing_connect.insert(
+            device.to_string(),
+            json!({"status": "denied", "at": now_ms(), "name": name}),
+        );
+        inner.log_line(format!(
+            "Connect reply identity mismatch for {device} from {name} \
+             ({used_ip}:{port}) — token not adopted"
+        ));
+        return json!({"ok": false, "status": "denied", "device": name,
+            "error": if device == "pc" {
+                "The device that answered is not a Windows PC, so nothing \
+                 was connected. Keep MyDesk Plus open on the PC and tap \
+                 Connect again."
+            } else {
+                "The device that answered is not a phone, so nothing was \
+                 connected. Keep MyDesk Plus open on your phone and tap \
+                 Connect again."
+            }});
+    }
+    match body.get("status").and_then(|s| s.as_str()).unwrap_or("") {
+        "allowed" => {
+            let token = body.get("token").and_then(|t| t.as_str()).unwrap_or("");
+            let mut inner = state.lock();
+            match inner.adopt_token(device, token) {
+                Ok(()) => {
+                    inner.outgoing_connect.insert(
+                        device.to_string(),
+                        json!({"status": "allowed", "at": now_ms(), "name": name}),
+                    );
+                    json!({"ok": true, "status": "allowed", "device": name,
+                           "message": format!("{name} allowed — connecting automatically")})
+                }
+                Err(e) => json!({"ok": false, "status": "denied", "device": name,
+                                 "error": e}),
+            }
+        }
+        "pending" => {
+            {
+                let mut inner = state.lock();
+                inner.outgoing_connect.insert(
+                    device.to_string(),
+                    json!({"status": "pending", "at": now_ms(), "name": name}),
+                );
+                inner.set_live_status(
+                    "Connect request sent",
+                    &format!(
+                        "Tap Allow on your {} to connect",
+                        if device == "pc" { "Windows PC" } else { "phone" }
+                    ),
+                    true,
+                    false,
+                    3000,
+                    "",
+                );
+                inner.log_line(format!(
+                    "Connect request sent to {name} ({used_ip}:{port}) — waiting for Allow"
+                ));
+            }
+            poll_outgoing_connect(
+                state.clone(),
+                device.to_string(),
+                used_ip,
+                port,
+                name.clone(),
+            );
+            json!({"ok": true, "status": "pending", "device": name,
+                "message": format!("Connect request sent to {name} — tap \
+                                    Allow on your {}",
+                                   if device == "pc" { "Windows PC" } else { "phone" })})
+        }
+        "denied" => {
+            let mut inner = state.lock();
+            inner.outgoing_connect.insert(
+                device.to_string(),
+                json!({"status": "denied", "at": now_ms(), "name": name}),
+            );
+            json!({"ok": false, "status": "denied", "device": name,
+                   "error": format!("{name} denied the connection. Tap \
+                                     Connect again to ask once more.")})
+        }
+        _ => json!({"ok": false, "status": "denied", "device": name,
+                    "error": "The device sent an unexpected reply — tap \
+                              Connect again."}),
+    }
+}
+
+// --------------------------------------------------------- discovery
+
+fn discovery_payload(state: &ServerState) -> String {
+    let inner = state.lock();
+    json!({
+        "app": "MyDesk",
+        "name": sysinfo::hostname(),
+        "platform": if cfg!(target_os = "macos") { "mac" }
+                    else if cfg!(target_os = "windows") { "windows" }
+                    else { "linux" },
+        "deviceId": inner.device_id,
+        "ip": sysinfo::lan_ip(),
+        "ips": sysinfo::lan_ips(),
+        "port": state.port,
+        "version": app_version(),
+        "mac": sysinfo::mac_address(),
+    })
+    .to_string()
+}
+
+fn broadcast_discovery(state: &ServerState) {
+    let payload = discovery_payload(state);
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        let _ = sock.set_broadcast(true);
+        for target in sysinfo::broadcast_targets() {
+            let _ = sock.send_to(payload.as_bytes(), format!("{target}:{DISCOVERY_PORT}"));
+            // Protocol v1 announce port (PROTOCOL.md §3 fallback).
+            let announce = json!({
+                "type": "announce", "v": 1,
+                "id": state.lock().device_id,
+                "name": sysinfo::hostname(),
+                "platform": if cfg!(target_os = "macos") { "macos" } else { "windows" },
+                "port": state.port,
+            })
+            .to_string();
+            let _ = sock.send_to(announce.as_bytes(), format!("{target}:47820"));
+        }
+    }
+}
+
+fn note_detected(state: &ServerState, msg: &str, ip: &str) -> bool {
+    let Ok(o) = serde_json::from_str::<Value>(msg) else {
+        return false;
+    };
+    let app = o.get("app").and_then(|v| v.as_str()).unwrap_or("");
+    let platform = o.get("platform").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(slot) = identity_slot(app, platform) else {
+        return false;
+    };
+    let port = o
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .filter(|p| *p > 0 && *p < 65536)
+        .unwrap_or(0) as u16;
+    let entry = Detected {
+        name: {
+            let n = o
+                .get("name")
+                .and_then(|v| v.as_str())
+                .or_else(|| o.get("model").and_then(|v| v.as_str()))
+                .unwrap_or(if slot == "pc" { "Windows PC" } else { "Android phone" });
+            n.chars().take(80).collect()
+        },
+        model: o
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(80)
+            .collect(),
+        device_id: o
+            .get("deviceId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(128)
+            .collect(),
+        app: app.chars().take(40).collect(),
+        platform: platform.chars().take(32).collect(),
+        slot: slot.to_string(),
+        port,
+        ip: ip.to_string(),
+        at: now_ms(),
+    };
+    let mut inner = state.lock();
+    if slot == "phone" {
+        inner.detected_phone = Some(entry);
+    } else {
+        inner.detected_pc = Some(entry);
+    }
+    true
+}
+
+fn start_discovery(state: Arc<ServerState>) {
+    // Listener on 8766 (existing apps) + 47820 (protocol v1).
+    for port in [DISCOVERY_PORT, 47820u16] {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let sock = match UdpSocket::bind(("0.0.0.0", port)) {
+                Ok(s) => s,
+                Err(e) => {
+                    state
+                        .lock()
+                        .log_line(format!("Auto-discovery could not start on {port}: {e}"));
+                    return;
+                }
+            };
+            let _ = sock.set_broadcast(true);
+            let mut buf = [0u8; 4096];
+            loop {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, addr)) => {
+                        let msg = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                        let ip = addr.ip().to_string();
+                        if note_detected(&state, &msg, &ip) {
+                            continue;
+                        }
+                        if msg == "MYDESK_DISCOVER" || msg == "TWINDESK_DISCOVER" {
+                            let payload = discovery_payload(&state);
+                            let _ = sock.send_to(payload.as_bytes(), addr);
+                        } else if msg.contains("\"discover\"") {
+                            let payload = discovery_payload(&state);
+                            let _ = sock.send_to(payload.as_bytes(), addr);
+                        }
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
+                }
+            }
+        });
+    }
+    // Presence broadcast every 2 s.
+    std::thread::spawn(move || loop {
+        broadcast_discovery(&state);
+        std::thread::sleep(Duration::from_secs(2));
+    });
+}
+
+// ------------------------------------------------------------ file store
+
+fn blob_path(file_id: &str) -> Option<PathBuf> {
+    let id: String = file_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    if id.is_empty() {
+        None
+    } else {
+        Some(enc_store_dir().join(format!("{id}.bin")))
+    }
+}
+
+fn part_path(file_id: &str) -> Option<PathBuf> {
+    blob_path(file_id).map(|p| p.with_extension("bin.part"))
+}
+
+/// Encrypt a file on disk into the staging store (streaming, any size)
+/// and register its metadata. Returns the safe relative name.
+fn store_shared_file(
+    state: &ServerState,
+    name: &str,
+    src: &Path,
+) -> Result<String, String> {
+    let safe = safe_rel_path(name);
+    if safe.is_empty() {
+        return Err("A file name is required".to_string());
+    }
+    let meta = std::fs::metadata(src).map_err(|e| e.to_string())?;
+    let (crypto, id) = {
+        let inner = state.lock();
+        (inner.crypto.clone(), inner.crypto.file_id(&safe))
+    };
+    let part = part_path(&id).ok_or("bad file id")?;
+    let blob = blob_path(&id).ok_or("bad file id")?;
+    if let Some(parent) = part.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    {
+        let mut input = std::fs::File::open(src).map_err(|e| e.to_string())?;
+        let mut output = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let base_vec = crate::crypto::random_bytes(12);
+        let mut base = [0u8; 12];
+        base.copy_from_slice(&base_vec);
+        output.write_all(&base_vec).map_err(|e| e.to_string())?;
+        let mut index = 0u32;
+        let mut buf = vec![0u8; FILE_CHUNK];
+        loop {
+            let mut filled = 0usize;
+            while filled < FILE_CHUNK {
+                let n = input
+                    .read(&mut buf[filled..])
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 && index > 0 {
+                break;
+            }
+            let frame = crypto.encrypt_frame(&base, index, &buf[..filled]);
+            output.write_all(&frame).map_err(|e| e.to_string())?;
+            index += 1;
+            if filled < FILE_CHUNK {
+                break;
+            }
+        }
+        output.flush().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&part, &blob).map_err(|e| e.to_string())?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(now_ms() / 1000);
+    let meta_obj = json!({
+        "name": safe, "size": meta.len(), "mtime": mtime, "origin": "computer",
+    });
+    {
+        let mut inner = state.lock();
+        inner
+            .file_meta
+            .insert(id, Value::String(crypto.enc_obj(&meta_obj)));
+        inner.save_file_meta();
+        inner.add_command("phone", "file_ready", json!({"name": safe}));
+    }
+    state.notify();
+    Ok(safe)
+}
+
+fn store_shared_bytes(
+    state: &ServerState,
+    name: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "mydesk-shared-{}-{}",
+        std::process::id(),
+        crate::crypto::random_hex(4)
+    ));
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    let result = store_shared_file(state, name, &tmp);
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+/// Stream-decrypt a stored blob to a file on disk.
+fn decrypt_blob_to_file(
+    crypto: &CryptoBox,
+    blob: &Path,
+    dest: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = dest.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        let mut input = std::fs::File::open(blob)
+            .map_err(|_| "File not found".to_string())?;
+        let mut output = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut base = [0u8; 12];
+        input
+            .read_exact(&mut base)
+            .map_err(|_| "The downloaded file is damaged or incomplete.".to_string())?;
+        let mut index = 0u32;
+        loop {
+            let mut len_buf = [0u8; 4];
+            match input.read_exact(&mut len_buf) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e.to_string()),
+            }
+            let n = u32::from_be_bytes(len_buf) as usize;
+            if n < 16 || n > FILE_CHUNK + 16 {
+                return Err("The downloaded file is damaged or incomplete.".to_string());
+            }
+            let mut frame = vec![0u8; n];
+            input
+                .read_exact(&mut frame)
+                .map_err(|_| "The downloaded file is damaged or incomplete.".to_string())?;
+            let plain = crypto.decrypt_frame(&base, index, &frame).ok_or_else(|| {
+                "The downloaded file is damaged or incomplete.".to_string()
+            })?;
+            output.write_all(&plain).map_err(|e| e.to_string())?;
+            index += 1;
+        }
+        output.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+fn file_list_plain(inner: &Inner) -> Vec<Value> {
+    let mut out: Vec<Value> = inner
+        .file_meta
+        .values()
+        .filter_map(|enc| enc.as_str())
+        .filter_map(|enc| inner.dec_primary(enc))
+        .filter(|m| m.get("name").and_then(|n| n.as_str()).is_some())
+        .collect();
+    out.sort_by_key(|m| {
+        std::cmp::Reverse(m.get("mtime").and_then(|t| t.as_u64()).unwrap_or(0))
+    });
+    out
+}
+
+/// A phone upload finished: decrypt into Downloads (folder zips are
+/// extracted), record the arrival, keep a relay copy for Change 28.
+fn save_received_upload(
+    state: &ServerState,
+    name: &str,
+    blob: &Path,
+) -> Result<PathBuf, String> {
+    let crypto = state.lock().crypto.clone();
+    let downloads = sysinfo::downloads_dir();
+    let _ = std::fs::create_dir_all(&downloads);
+    if let Some(preview_name) = name.strip_prefix(".mydesk-preview-") {
+        let dir = sysinfo::cache_dir().join("preview");
+        let dest = dir.join(safe_file_name(preview_name));
+        decrypt_blob_to_file(&crypto, blob, &dest)?;
+        return Ok(dest);
+    }
+    let rel = safe_rel_path(name);
+    let rel = if rel.is_empty() { "file".to_string() } else { rel };
+    let dest = downloads.join(&rel);
+    decrypt_blob_to_file(&crypto, blob, &dest)?;
+    let mut saved_path = dest.clone();
+    if rel.to_ascii_lowercase().ends_with(".mydesk-folder.zip") {
+        let folder_name = safe_file_name(
+            &rel[..rel.len() - ".mydesk-folder.zip".len()],
+        );
+        let folder_name = if folder_name.is_empty() {
+            "Folder".to_string()
+        } else {
+            folder_name
+        };
+        let mut folder_dest = downloads.join(&folder_name);
+        let mut i = 2;
+        while folder_dest.exists()
+            && std::fs::read_dir(&folder_dest)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false)
+        {
+            folder_dest = downloads.join(format!("{folder_name} {i}"));
+            i += 1;
+        }
+        let _ = std::fs::create_dir_all(&folder_dest);
+        extract_zip(&dest, &folder_dest)?;
+        // Relay copy for device-file-to-pc: the zip itself, renamed
+        // <folder>.zip, so the PC receives one file.
+        keep_relay_copy(state, &format!("{folder_name}.zip"), &dest);
+        let _ = std::fs::remove_file(&dest);
+        saved_path = folder_dest;
+    } else {
+        keep_relay_copy(state, &safe_file_name(&rel), &dest);
+    }
+    let record_name = saved_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.clone());
+    {
+        let mut inner = state.lock();
+        inner.saved_files.push((record_name.clone(), now_ms()));
+        inner.saved_files.retain(|(_, at)| now_ms() - at < 600_000);
+        inner.set_live_status(
+            &format!("File received from phone: {record_name}"),
+            &format!("Saved in {}", saved_path.display()),
+            true,
+            false,
+            10_000,
+            &saved_path.to_string_lossy(),
+        );
+        inner.log_line(format!(
+            "File received from phone and saved: {}",
+            saved_path.display()
+        ));
+    }
+    state.notify();
+    Ok(saved_path)
+}
+
+fn keep_relay_copy(state: &ServerState, name: &str, src: &Path) {
+    // Only keep copies someone is waiting to relay (Change 28 marks
+    // the name by touching the relay-wait file list in saved_files
+    // flow); simplest honest approach: keep the newest copy per name
+    // in our own cache, cleaned by storage clean. It is our cache,
+    // never the user's Downloads copy.
+    let _ = state;
+    if name.is_empty() {
+        return;
+    }
+    let dir = sysinfo::cache_dir().join("relay");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::copy(src, dir.join(safe_file_name(name)));
+}
+
+fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Folder zip could not be opened: {e}"))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Folder zip entry could not be read: {e}"))?;
+        let rel = safe_rel_path(entry.name());
+        if rel.is_empty() || entry.name().ends_with('/') {
+            continue;
+        }
+        let target = dest.join(&rel);
+        if !target.starts_with(dest) {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------- notifications
+
+fn clean_notif_text(value: &str) -> String {
+    // Android template class paths are not notification text.
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in value.lines() {
+        let mut cleaned = String::new();
+        for word in line.split_whitespace() {
+            let is_class_path = word.contains('$')
+                && word.contains('.')
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._$".contains(c));
+            if !is_class_path {
+                if !cleaned.is_empty() {
+                    cleaned.push(' ');
+                }
+                cleaned.push_str(word);
+            }
+        }
+        let cleaned = cleaned.trim().to_string();
+        if !cleaned.is_empty() {
+            out_lines.push(cleaned);
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn reply_allowed(n: &Value) -> bool {
+    let app = n.get("app").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    let pkg = n
+        .get("package")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["whatsapp", "instagram", "telegram"]
+        .iter()
+        .any(|k| app.contains(k) || pkg.contains(k))
+        || pkg.contains("thunderdog")
+}
+
+fn clean_notification(mut n: Value) -> Value {
+    for field in ["app", "title", "text", "sender"] {
+        if let Some(v) = n.get(field).and_then(|v| v.as_str()) {
+            let cleaned = clean_notif_text(v);
+            n[field] = json!(cleaned);
+        }
+    }
+    n
+}
+
+fn notif_sig(n: &Value) -> String {
+    let clean = |v: &str| -> String {
+        clean_notif_text(v)
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '#' } else { c })
+            .collect::<String>()
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "{}|{}|{}",
+        clean(n.get("app").and_then(|v| v.as_str()).unwrap_or("")),
+        clean(n.get("title").and_then(|v| v.as_str()).unwrap_or("")),
+        clean(n.get("text").and_then(|v| v.as_str()).unwrap_or(""))
+    )
+}
+
+impl Inner {
+    fn expire_notifications(&mut self) {
+        let now = now_ms();
+        let mut keep: Vec<String> = Vec::new();
+        let mut moved: Vec<Value> = Vec::new();
+        for tok in std::mem::take(&mut self.notifications_enc) {
+            let n = self.dec_primary(&tok);
+            let still_live = n
+                .as_ref()
+                .and_then(|n| n.get("key"))
+                .and_then(|k| k.as_str())
+                .map(|key| {
+                    self.active_notif_keys
+                        .as_ref()
+                        .map(|keys| keys.contains(key))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            let rx = n
+                .as_ref()
+                .and_then(|n| n.get("_rx"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if let Some(n) = n {
+                if !still_live && now.saturating_sub(rx) > 10_000 {
+                    moved.push(n);
+                    continue;
+                }
+            }
+            keep.push(tok);
+        }
+        self.notifications_enc = keep;
+        for n in moved {
+            self.add_to_notification_history(&n);
+        }
+        let before = self.notification_history_enc.len();
+        let crypto = self.crypto.clone();
+        self.notification_history_enc.retain(|tok| {
+            match crypto.dec_obj(tok) {
+                Some(h) => {
+                    let at = h
+                        .get("_histAt")
+                        .and_then(|v| v.as_u64())
+                        .or_else(|| h.get("_rx").and_then(|v| v.as_u64()))
+                        .unwrap_or(0);
+                    now.saturating_sub(at) < 24 * 60 * 60 * 1000
+                }
+                None => true,
+            }
+        });
+        self.notification_history_enc.truncate(200);
+        if self.notification_history_enc.len() != before {
+            self.save_notifications();
+        }
+    }
+
+    fn add_to_notification_history(&mut self, n: &Value) -> bool {
+        let has_app = n.get("app").and_then(|v| v.as_str()).is_some();
+        let has_title = n.get("title").and_then(|v| v.as_str()).is_some();
+        if !has_app && !has_title {
+            return false;
+        }
+        let sig = format!(
+            "{}|{}|{}",
+            n.get("key").and_then(|v| v.as_str()).unwrap_or(""),
+            n.get("ts").map(|v| v.to_string()).unwrap_or_default(),
+            notif_sig(n)
+        );
+        let crypto = self.crypto.clone();
+        let existing = self.notification_history_enc.iter().position(|tok| {
+            crypto
+                .dec_obj(tok)
+                .map(|h| {
+                    let h_sig = format!(
+                        "{}|{}|{}",
+                        h.get("key").and_then(|v| v.as_str()).unwrap_or(""),
+                        h.get("ts").map(|v| v.to_string()).unwrap_or_default(),
+                        notif_sig(&h)
+                    );
+                    h_sig == sig
+                })
+                .unwrap_or(false)
+        });
+        if existing.is_some() {
+            return false;
+        }
+        let mut entry = n.clone();
+        entry["_histAt"] = json!(now_ms());
+        self.notification_history_enc
+            .insert(0, crypto.enc_obj(&entry));
+        self.notification_history_enc.truncate(200);
+        self.save_notifications();
+        true
+    }
+
+    fn notifications_plain(&mut self) -> Vec<Value> {
+        self.expire_notifications();
+        let mut out = Vec::new();
+        for (i, tok) in self.notifications_enc.clone().iter().enumerate() {
+            if let Some(n) = self.dec_primary(tok) {
+                let mut n = clean_notification(n);
+                if let Some(key) = n.get("key").and_then(|k| k.as_str()) {
+                    if let Some(active) = &self.active_notif_keys {
+                        if !active.contains(key) {
+                            continue;
+                        }
+                    }
+                }
+                n["seq"] = json!(100_000 - i as u64);
+                if !reply_allowed(&n) {
+                    n["canReply"] = json!(false);
+                }
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    fn notification_history_plain(&mut self) -> Vec<Value> {
+        self.expire_notifications();
+        let mut out = Vec::new();
+        for (i, tok) in self.notification_history_enc.clone().iter().enumerate() {
+            if let Some(n) = self.dec_primary(tok) {
+                let mut n = clean_notification(n);
+                n["seq"] = json!(200_000 - i as u64);
+                let can_reply = reply_allowed(&n)
+                    && n.get("key").and_then(|k| k.as_str()).is_some()
+                    && self
+                        .active_notif_keys
+                        .as_ref()
+                        .map(|keys| {
+                            keys.contains(n.get("key").and_then(|k| k.as_str()).unwrap_or(""))
+                        })
+                        .unwrap_or(false);
+                n["canReply"] = json!(can_reply);
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    fn dismiss_notification(&mut self, key: &str, sig_source: &Value, tombstone: bool) -> Vec<String> {
+        let now = now_ms();
+        let want_sig = notif_sig(sig_source);
+        let mut keys: Vec<String> = Vec::new();
+        let crypto = self.crypto.clone();
+        let mut keep: Vec<String> = Vec::new();
+        for tok in std::mem::take(&mut self.notifications_enc) {
+            let n = crypto.dec_obj(&tok);
+            let hit = match &n {
+                Some(n) => {
+                    (!key.is_empty()
+                        && n.get("key").and_then(|k| k.as_str()) == Some(key))
+                        || notif_sig(n) == want_sig
+                }
+                None => false,
+            };
+            if hit {
+                if let Some(n) = &n {
+                    if let Some(k) = n.get("key").and_then(|k| k.as_str()) {
+                        keys.push(k.to_string());
+                        if tombstone {
+                            self.dismissed_notifs.insert(format!("key:{k}"), now);
+                        }
+                    }
+                    if tombstone {
+                        self.dismissed_notifs.insert(notif_sig(n), now);
+                    }
+                }
+            } else {
+                keep.push(tok);
+            }
+        }
+        self.notifications_enc = keep;
+        if tombstone {
+            if !key.is_empty() {
+                self.dismissed_notifs.insert(format!("key:{key}"), now);
+            }
+            self.dismissed_notifs.insert(want_sig, now);
+        }
+        self.dismissed_notifs
+            .retain(|_, at| now.saturating_sub(*at) <= 600_000);
+        self.save_notifications();
+        keys
+    }
+}
+
+// ------------------------------------------------------------ hub route
+
+fn reencrypt_for_pc(state: &ServerState, token: &str) -> String {
+    let inner = state.lock();
+    if let Some(pc) = &inner.pc_crypto {
+        if let Some(obj) = inner.dec_primary(token) {
+            return pc.enc_obj(&obj);
+        }
+    }
+    token.to_string()
+}
+
+fn wait_for_queue(
+    state: &Arc<ServerState>,
+    target: &str,
+    wait_ms: u64,
+    is_phone_poll: bool,
+) {
+    if wait_ms == 0 {
+        return;
+    }
+    let deadline = now_ms() + wait_ms.min(25_000);
+    let mut inner = state.lock();
+    if is_phone_poll {
+        inner.phone_long_polls += 1;
+    }
+    loop {
+        let has = if target == "call" {
+            !inner.call_commands.is_empty()
+        } else {
+            inner
+                .commands
+                .get(target)
+                .map(|q| !q.is_empty())
+                .unwrap_or(false)
+        };
+        if has || now_ms() >= deadline {
+            break;
+        }
+        let left = deadline - now_ms();
+        let (guard, _) = state
+            .cond
+            .wait_timeout(inner, Duration::from_millis(left.min(1000)))
+            .unwrap_or_else(|e| e.into_inner());
+        inner = guard;
+    }
+    if is_phone_poll {
+        inner.phone_long_polls = inner.phone_long_polls.saturating_sub(1);
+        inner.last_phone_seen = now_ms();
+    }
+}
+
+fn hub_route(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+    auth: Auth,
+) -> Response {
+    let p = req.path.as_str();
+    let method = req.method.as_str();
+
+    if method == "GET" {
+        match p {
+            "/api/ping" => {
+                return ok_json(json!({
+                    "ok": true, "app": "MyDesk",
+                    "name": sysinfo::hostname(),
+                    "version": app_version(),
+                    "mac": sysinfo::mac_address(),
+                    "port": state.port,
+                }));
+            }
+            "/api/clip" => {
+                let (enc, seq) = {
+                    let inner = state.lock();
+                    (inner.clip_enc.clone(), inner.clip_seq)
+                };
+                let enc = match (auth, enc) {
+                    (Auth::Pc, Some(token)) => Some(reencrypt_for_pc(state, &token)),
+                    (_, other) => other,
+                };
+                return ok_json(json!({"enc": enc, "seq": seq}));
+            }
+            "/api/files" => {
+                let inner = state.lock();
+                let list: Vec<Value> = inner
+                    .file_meta
+                    .iter()
+                    .map(|(id, enc)| json!({"id": id, "enc": enc}))
+                    .collect();
+                return ok_json(Value::Array(list));
+            }
+            "/api/call/state" => {
+                let inner = state.lock();
+                return ok_json(json!({"enc": inner.call_enc}));
+            }
+            "/api/call/commands" | "/api/call/command" => {
+                let wait = req
+                    .query_get("wait")
+                    .parse::<u64>()
+                    .unwrap_or(0)
+                    .min(25_000);
+                wait_for_queue(state, "call", wait, auth == Auth::Phone);
+                let mut inner = state.lock();
+                let cmds = std::mem::take(&mut inner.call_commands);
+                return ok_json(json!({"commands": cmds}));
+            }
+            "/api/call/audio/mac" => {
+                let since = req.query_get("since").parse::<u64>().unwrap_or(0);
+                let inner = state.lock();
+                let chunks: Vec<Value> = inner
+                    .call_audio
+                    .mac_chunks
+                    .iter()
+                    .filter(|(seq, _, _)| *seq > since)
+                    .map(|(seq, _, pcm)| {
+                        json!({"seq": seq, "pcm": crate::tools::encode_base64(pcm)})
+                    })
+                    .collect();
+                let obj = json!({
+                    "active": inner.call_audio.active,
+                    "session": inner.call_audio.session,
+                    "muted": inner.call_audio.mac_muted,
+                    "chunks": chunks,
+                });
+                return ok_json(json!({"enc": inner.crypto.enc_obj(&obj)}));
+            }
+            "/api/notifications" => {
+                let mut inner = state.lock();
+                inner.expire_notifications();
+                return ok_json(json!({"notifications": inner.notifications_enc}));
+            }
+            "/api/devices" | "/api/device" => {
+                let tokens: Vec<String> = {
+                    let inner = state.lock();
+                    inner.devices_enc.values().cloned().collect()
+                };
+                let tokens = if auth == Auth::Pc {
+                    tokens
+                        .iter()
+                        .map(|t| reencrypt_for_pc(state, t))
+                        .collect()
+                } else {
+                    tokens
+                };
+                return ok_json(json!({"devices": tokens}));
+            }
+            "/api/commands" | "/api/command" => {
+                let target = {
+                    let t = req.query_get("target");
+                    if t.is_empty() { "phone".to_string() } else { t }
+                };
+                let wait = req
+                    .query_get("wait")
+                    .parse::<u64>()
+                    .unwrap_or(0)
+                    .min(25_000);
+                wait_for_queue(state, &target, wait, auth == Auth::Phone);
+                let cmds: Vec<String> = {
+                    let mut inner = state.lock();
+                    inner
+                        .commands
+                        .get_mut(&target)
+                        .map(std::mem::take)
+                        .unwrap_or_default()
+                };
+                let cmds = if auth == Auth::Pc {
+                    cmds.iter()
+                        .map(|t| reencrypt_for_pc(state, t))
+                        .collect()
+                } else {
+                    cmds
+                };
+                return ok_json(json!({"commands": cmds}));
+            }
+            "/api/media/state" => {
+                let inner = state.lock();
+                return ok_json(json!({"enc": inner.media_enc}));
+            }
+            "/api/mac-screen" => {
+                // Live Mac screen capture is not ported yet.
+                return not_implemented();
+            }
+            "/update/version" => {
+                // No phone payload is bundled with the Tauri build yet;
+                // report that honestly instead of promising an update.
+                return ok_json(json!({
+                    "versionCode": 0, "versionName": "", "apk": false,
+                    "payload": null,
+                    "autoUpdate": state.lock().settings
+                        .get("autoUpdatePhone").and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                }));
+            }
+            "/update/MyDesk.apk" | "/update/TwinDesk.apk" => {
+                return err_json(404, "no update");
+            }
+            // Delivery rule: Mac, Windows and Android builds are
+            // three separate files. The Windows update payload is
+            // never embedded in (or served from) the Mac app.
+            "/api/windows-update" => {
+                return ok_json(json!({
+                    "ok": true, "versionName": "", "available": false,
+                    "payload": null,
+                }));
+            }
+            "/api/windows-update/download" => {
+                return err_json(404, "no update");
+            }
+            "/upload/status" => {
+                let id = req.query_get("id");
+                let want_size = req.query_get("size").parse::<u64>().ok();
+                let Some(part) = part_path(&id) else {
+                    return ok_json(json!({"received": 0, "validBytes": 0,
+                                          "plainBytes": 0, "frames": 0, "base": ""}));
+                };
+                if part.exists() {
+                    let meta_file = part.with_extension("bin.part.json");
+                    let saved_size = read_json_file(&meta_file)
+                        .and_then(|v| v.get("size").and_then(|s| s.as_u64()));
+                    if let (Some(want), Some(saved)) = (want_size, saved_size) {
+                        if want != saved {
+                            let _ = std::fs::remove_file(&part);
+                            let _ = std::fs::remove_file(&meta_file);
+                            return ok_json(json!({"received": 0, "validBytes": 0,
+                                                  "plainBytes": 0, "frames": 0,
+                                                  "base": ""}));
+                        }
+                    }
+                    let info = inspect_partial_blob(&part);
+                    return ok_json(json!({
+                        "received": std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
+                        "validBytes": info.valid_bytes,
+                        "plainBytes": info.plain_bytes,
+                        "frames": info.frames,
+                        "base": info.base
+                            .map(|b| crate::tools::encode_base64(&b))
+                            .unwrap_or_default(),
+                    }));
+                }
+                return ok_json(json!({"received": 0, "validBytes": 0,
+                                      "plainBytes": 0, "frames": 0, "base": ""}));
+            }
+            _ => {
+                if let Some(id) = p.strip_prefix("/files/") {
+                    let Some(blob) = blob_path(id) else {
+                        return err_json(404, "not found");
+                    };
+                    if !blob.exists() {
+                        return err_json(404, "not found");
+                    }
+                    let size = std::fs::metadata(&blob).map(|m| m.len()).unwrap_or(0);
+                    let range = req.header("range").unwrap_or("");
+                    let start = range
+                        .strip_prefix("bytes=")
+                        .and_then(|r| r.trim_end_matches('-').parse::<u64>().ok())
+                        .unwrap_or(0);
+                    if start >= size && size > 0 {
+                        return Response::Bytes {
+                            status: 416,
+                            content_type: "application/json".to_string(),
+                            body: json!({"ok": false, "error": "range not satisfiable"})
+                                .to_string()
+                                .into_bytes(),
+                            extra: vec![(
+                                "Content-Range".to_string(),
+                                format!("bytes */{size}"),
+                            )],
+                        };
+                    }
+                    return Response::File {
+                        status: if start > 0 { 206 } else { 200 },
+                        path: blob,
+                        start,
+                        len: size - start,
+                        content_type: "application/octet-stream".to_string(),
+                        download_name: None,
+                        total: size,
+                    };
+                }
+                return err_json(404, "not found");
+            }
+        }
+    }
+
+    // Hub POST: streamed encrypted upload first.
+    if p == "/upload" {
+        return handle_hub_upload(state, req, body, auth);
+    }
+    if p == "/api/relay" && method == "GET" {
+        return ok_json(json!([]));
+    }
+    let raw = match body.read_all(128 * 1024 * 1024) {
+        Ok(b) => b,
+        Err(e) => return err_json(400, &e),
+    };
+    let d = match json_body(&raw) {
+        Ok(v) => v,
+        Err(e) => return err_json(400, &e),
+    };
+    if p == "/api/relay" {
+        // Relay storage is not ported; do not pretend it was stored.
+        return not_implemented();
+    }
+    let Some(enc_token) = d.get("enc").and_then(|e| e.as_str()).map(|s| s.to_string())
+    else {
+        return err_json(400, "encrypted payload required");
+    };
+    // PC tokens are encrypted with the PC key; inside the hub
+    // everything is stored under the primary (phone) key.
+    let enc = if auth == Auth::Pc {
+        let inner = state.lock();
+        let Some(pc) = &inner.pc_crypto else {
+            return err_json(403, "Connection not allowed");
+        };
+        let Some(mut obj) = pc.dec_obj(&enc_token) else {
+            return err_json(403, "Connection not allowed");
+        };
+        if p == "/api/device" || p == "/api/devices" {
+            obj["kind"] = json!("windows-pc");
+            if obj.get("platform").is_none() {
+                obj["platform"] = json!("windows");
+            }
+        }
+        inner.crypto.enc_obj(&obj)
+    } else {
+        enc_token
+    };
+
+    match p {
+        "/api/clip" => {
+            let text = {
+                let inner = state.lock();
+                inner
+                    .dec_primary(&enc)
+                    .and_then(|o| o.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_default()
+            };
+            let (enc_out, seq) = {
+                let mut inner = state.lock();
+                if !text.trim().is_empty() {
+                    inner.add_clipboard_history(&text, "phone");
+                }
+                if inner.clip_enc.as_deref() != Some(&enc) {
+                    inner.clip_enc = Some(enc);
+                    inner.clip_seq += 1;
+                }
+                (inner.clip_enc.clone(), inner.clip_seq)
+            };
+            if !text.trim().is_empty() {
+                if sysinfo::clip_set(&text) {
+                    let mut inner = state.lock();
+                    inner.set_live_status(
+                        "Clipboard received from phone ✓",
+                        "Ready to paste on this Mac",
+                        true,
+                        false,
+                        3000,
+                        "",
+                    );
+                }
+            }
+            state.lock().log_line(format!(
+                "Clipboard received from phone ({} characters)",
+                text.chars().count()
+            ));
+            ok_json(json!({"enc": enc_out, "seq": seq}))
+        }
+        "/api/call/state" => {
+            let mut inner = state.lock();
+            inner.call_enc = Some(enc);
+            inner.call_at = now_ms();
+            ok_json(json!({"ok": true}))
+        }
+        "/api/call/command" | "/api/call/commands" => {
+            let queued = {
+                let mut inner = state.lock();
+                inner.call_commands.push(enc);
+                inner.call_commands.len()
+            };
+            state.notify();
+            ok_json(json!({"ok": true, "queued": queued}))
+        }
+        "/api/call/audio/phone" => {
+            let obj = state.lock().dec_primary(&enc);
+            let mut inner = state.lock();
+            let mut seq: Option<u64> = None;
+            if inner.call_audio.active {
+                if let Some(obj) = obj {
+                    if let Some(route) = obj.get("route").and_then(|r| r.as_str()) {
+                        inner.call_audio.route = route.chars().take(80).collect();
+                    }
+                    if let Some(error) = obj.get("error").and_then(|r| r.as_str()) {
+                        inner.call_audio.error = error.chars().take(300).collect();
+                    }
+                    if let Some(pcm_b64) = obj.get("pcm").and_then(|r| r.as_str()) {
+                        if let Ok(pcm) = crate::tools::decode_base64(pcm_b64) {
+                            if !pcm.is_empty() && pcm.len() <= 65_536 {
+                                inner.call_audio.phone_seq += 1;
+                                let s = inner.call_audio.phone_seq;
+                                inner
+                                    .call_audio
+                                    .phone_chunks
+                                    .push((s, now_ms(), pcm));
+                                let cut = now_ms().saturating_sub(2000);
+                                inner
+                                    .call_audio
+                                    .phone_chunks
+                                    .retain(|(_, at, _)| *at >= cut);
+                                seq = Some(s);
+                            }
+                        }
+                    }
+                }
+            }
+            ok_json(json!({"ok": seq.is_some(), "seq": seq,
+                           "active": inner.call_audio.active}))
+        }
+        "/api/notifications" => {
+            let mut inner = state.lock();
+            add_notification(&mut inner, &enc);
+            ok_json(json!({"ok": true}))
+        }
+        "/api/device" | "/api/devices" => {
+            let dev_id = d
+                .get("id")
+                .and_then(|i| i.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| req.query_get("id"));
+            let dev_id = if dev_id.is_empty() {
+                "device".to_string()
+            } else {
+                dev_id.chars().take(64).collect()
+            };
+            let mut inner = state.lock();
+            if auth == Auth::Pc {
+                if let Some(obj) = inner.dec_primary(&enc) {
+                    if let Some(name) = obj.get("name").and_then(|n| n.as_str()) {
+                        inner.pc_name = name.chars().take(80).collect();
+                    }
+                }
+                inner.pc_last_seen = now_ms();
+            }
+            inner.device_at = now_ms();
+            inner.devices_enc.insert(dev_id, enc);
+            ok_json(json!({"ok": true}))
+        }
+        "/api/command" | "/api/commands" => {
+            let target = d
+                .get("target")
+                .and_then(|t| t.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    let t = req.query_get("target");
+                    if t.is_empty() { "phone".to_string() } else { t }
+                });
+            let queued = {
+                let mut inner = state.lock();
+                inner.queue_enc(&target, enc.clone())
+            };
+            match queued {
+                Some(q) => {
+                    state.notify();
+                    if target == "desktop" {
+                        // Desktop commands run the moment they arrive.
+                        let state2 = state.clone();
+                        std::thread::spawn(move || {
+                            drain_desktop_commands(&state2);
+                        });
+                    }
+                    ok_json(json!({"ok": true, "queued": q}))
+                }
+                None => err_json(400, "unknown target"),
+            }
+        }
+        "/api/media/state" => {
+            let mut inner = state.lock();
+            inner.media_enc = Some(enc);
+            inner.media_at = now_ms();
+            ok_json(json!({"ok": true}))
+        }
+        _ => err_json(404, "not found"),
+    }
+}
+
+fn add_notification(inner: &mut Inner, token: &str) {
+    inner.expire_notifications();
+    let Some(n_raw) = inner.dec_primary(token) else {
+        inner.notifications_enc.insert(0, token.to_string());
+        inner.notifications_enc.truncate(50);
+        inner.save_notifications();
+        return;
+    };
+    let n = clean_notification(n_raw);
+    let has_app = n.get("app").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+    let has_title = n.get("title").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+    if !has_app && !has_title {
+        inner.notifications_enc.insert(0, token.to_string());
+        inner.notifications_enc.truncate(50);
+        inner.save_notifications();
+        return;
+    }
+    let now = now_ms();
+    let sig = notif_sig(&n);
+    let key = n.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string();
+    let dismissed_at = [
+        inner.dismissed_notifs.get(&sig).copied().unwrap_or(0),
+        if key.is_empty() {
+            0
+        } else {
+            inner
+                .dismissed_notifs
+                .get(&format!("key:{key}"))
+                .copied()
+                .unwrap_or(0)
+        },
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    if dismissed_at > 0 && now - dismissed_at < 600_000 {
+        return;
+    }
+    inner.add_to_notification_history(&n);
+    if !key.is_empty() {
+        if let Some(active) = &mut inner.active_notif_keys {
+            active.insert(key.clone());
+        }
+    }
+    // Duplicate within 10 minutes (group summary + child, hotspot
+    // repeats with changing numbers): update the one entry.
+    let crypto = inner.crypto.clone();
+    let dup_at = inner.notifications_enc.iter().position(|tok| {
+        let Some(old) = crypto.dec_obj(tok) else {
+            return false;
+        };
+        if old.get("app") != n.get("app") {
+            return false;
+        }
+        let same_body = notif_sig(&old) == sig;
+        let same_key = !key.is_empty()
+            && old.get("key").and_then(|k| k.as_str()) == Some(&key)
+            && old.get("text") == n.get("text");
+        (same_body || same_key)
+            && now.saturating_sub(old.get("_rx").and_then(|v| v.as_u64()).unwrap_or(0))
+                < 600_000
+    });
+    let mut entry = n.clone();
+    if let Some(at) = dup_at {
+        let old = crypto.dec_obj(&inner.notifications_enc[at]);
+        // Reply state / real key must never be lost to a summary copy.
+        if let Some(old) = &old {
+            if old.get("canReply").and_then(|v| v.as_bool()).unwrap_or(false)
+                && !entry.get("canReply").and_then(|v| v.as_bool()).unwrap_or(false)
+                && reply_allowed(&entry)
+            {
+                entry["canReply"] = json!(true);
+                if let Some(old_key) = old.get("key") {
+                    entry["key"] = old_key.clone();
+                }
+            }
+            // Same text again (sweep) must not refresh _rx, or the
+            // 10-second section expiry never completes.
+            let old_rx = old.get("_rx").and_then(|v| v.as_u64()).unwrap_or(0);
+            entry["_rx"] = json!(if old.get("text") == entry.get("text") && old_rx > 0 {
+                old_rx
+            } else {
+                now
+            });
+        } else {
+            entry["_rx"] = json!(now);
+        }
+        let updated = old
+            .as_ref()
+            .map(|old| {
+                old.get("text") != entry.get("text")
+                    || old.get("title") != entry.get("title")
+            })
+            .unwrap_or(false);
+        inner.notifications_enc[at] = crypto.enc_obj(&entry);
+        inner.save_notifications();
+        if updated {
+            set_notification_popup(inner, &entry);
+        }
+        return;
+    }
+    entry["_rx"] = json!(now);
+    inner
+        .notifications_enc
+        .insert(0, crypto.enc_obj(&entry));
+    inner.notifications_enc.truncate(50);
+    inner.save_notifications();
+    set_notification_popup(inner, &entry);
+    let app = entry.get("app").and_then(|v| v.as_str()).unwrap_or("Phone");
+    let sub = [
+        entry.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+        entry.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" — ");
+    inner.set_live_status(&format!("🔔 {app}"), &sub, true, false, 3000, "");
+}
+
+fn set_notification_popup(inner: &mut Inner, n: &Value) {
+    inner.notification_popup_seq += 1;
+    inner.notification_popup = Some(json!({
+        "id": inner.notification_popup_seq,
+        "at": now_ms(),
+        "durationMs": 3000,
+        "app": n.get("app").and_then(|v| v.as_str()).unwrap_or("Phone"),
+        "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+        "text": n.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+        "sender": n.get("sender").and_then(|v| v.as_str()).unwrap_or(""),
+        "color": n.get("color").cloned().unwrap_or(json!(0)),
+        "key": n.get("key").and_then(|v| v.as_str()).unwrap_or(""),
+    }));
+}
+
+/// POST /upload — phone/PC sends an encrypted file blob (streamed,
+/// resumable via offset + /upload/status). Lands in Downloads.
+fn handle_hub_upload(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+    _auth: Auth,
+) -> Response {
+    let id = req.query_get("id");
+    let meta_token = req.query_get("meta");
+    let offset = req.query_get("offset").parse::<u64>().unwrap_or(0);
+    let plain = state.lock().dec_primary(&meta_token);
+    let name = plain
+        .as_ref()
+        .and_then(|o| o.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or("file")
+        .to_string();
+    let total_size = plain
+        .as_ref()
+        .and_then(|o| o.get("size"))
+        .and_then(|s| s.as_u64());
+    let Some(part) = part_path(&id) else {
+        return json_response(
+            400,
+            json!({"ok": false, "saved": false, "message": "Bad file id"}),
+        );
+    };
+    let Some(blob) = blob_path(&id) else {
+        return err_json(400, "Bad file id");
+    };
+    let _ = std::fs::create_dir_all(enc_store_dir());
+    if offset == 0 {
+        let _ = std::fs::remove_file(&part);
+    } else if part.exists() {
+        let info = inspect_partial_blob(&part);
+        let keep = offset.min(info.valid_bytes);
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&part) {
+            let _ = file.set_len(keep);
+        }
+        if keep != offset {
+            return json_response(
+                409,
+                json!({"ok": false, "saved": false, "received": keep,
+                       "message": "Resume point changed — sending will \
+                                   continue automatically."}),
+            );
+        }
+    } else {
+        return json_response(
+            409,
+            json!({"ok": false, "saved": false, "received": 0,
+                   "message": "Resume data is gone — sending will restart \
+                               automatically."}),
+        );
+    }
+    let meta_file = part.with_extension("bin.part.json");
+    write_json_atomic(
+        &meta_file,
+        &json!({"size": total_size, "name": name}),
+    );
+    {
+        let mut inner = state.lock();
+        inner.active_transfer_name = name.clone();
+    }
+    match body.copy_to_file(&part, offset > 0) {
+        Ok(_) => {}
+        Err(e) => {
+            // Connection dropped mid-file: keep .part for resume,
+            // never pretend the file arrived.
+            state.lock().log_line(format!(
+                "File receive interrupted ({name}): {e} — partial kept for resume"
+            ));
+            return ok_json(json!({"ok": false, "saved": false,
+                "message": "Receiving stopped — it will resume."}));
+        }
+    }
+    let info = inspect_partial_blob(&part);
+    let complete = match total_size {
+        Some(size) => info.plain_bytes >= size && info.frames > 0,
+        None => info.frames > 0,
+    };
+    if !complete {
+        return json_response(
+            409,
+            json!({"ok": false, "saved": false, "received": info.valid_bytes,
+                   "message": "File is incomplete — sending will resume."}),
+        );
+    }
+    if std::fs::rename(&part, &blob).is_err() {
+        return err_json(500, "File could not be saved on this Mac");
+    }
+    let _ = std::fs::remove_file(&meta_file);
+    {
+        let mut inner = state.lock();
+        let clean_id: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        inner.file_meta.insert(clean_id, Value::String(meta_token));
+        inner.save_file_meta();
+    }
+    match save_received_upload(state, &name, &blob) {
+        Ok(saved) => ok_json(json!({
+            "ok": true, "saved": true, "path": saved.display().to_string(),
+            "message": format!("Saved on this Mac: {}", saved.display()),
+        })),
+        Err(e) => json_response(
+            400,
+            json!({"ok": false, "saved": false, "path": "",
+                   "message": format!("File received but could not be saved: {e}")}),
+        ),
+    }
+}
+
+/// POST /api/save-to-pc — raw file body into Downloads (receiver for
+/// the Windows app's Save to PC, and for our own relay target).
+fn handle_save_to_pc(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    let token = req
+        .header("x-mydesk-token")
+        .or_else(|| req.header("x-auth"))
+        .or_else(|| req.header("x-mydesk-auth"));
+    let peer_ip = req.peer.ip().to_string();
+    let authorized = {
+        let inner = state.lock();
+        match token {
+            Some(t) => {
+                inner.crypto.check_auth(Some(t))
+                    || inner
+                        .pc_crypto
+                        .as_ref()
+                        .map(|pc| pc.check_auth(Some(t)))
+                        .unwrap_or(false)
+                    || normalize_code(t) == normalize_code(&inner.pairing_code)
+                    || (!inner.pc_pairing_code.is_empty()
+                        && normalize_code(t) == normalize_code(&inner.pc_pairing_code))
+            }
+            None => {
+                // No token: only a known/paired IP (last phone/PC or
+                // a UDP-detected device), like the Windows receiver.
+                inner.last_phone_ip == peer_ip
+                    || inner.pc_last_ip == peer_ip
+                    || inner
+                        .detected_phone
+                        .as_ref()
+                        .map(|d| d.ip == peer_ip)
+                        .unwrap_or(false)
+                    || inner
+                        .detected_pc
+                        .as_ref()
+                        .map(|d| d.ip == peer_ip)
+                        .unwrap_or(false)
+            }
+        }
+    };
+    if !authorized {
+        return err_json(403, "Connection not allowed");
+    }
+    let raw_name = req
+        .header("x-mydesk-filename")
+        .map(|s| url_decode(s))
+        .unwrap_or_else(|| "file".to_string());
+    let clean = safe_file_name(&raw_name);
+    let clean = if clean.is_empty() { "file".to_string() } else { clean };
+    let downloads = sysinfo::downloads_dir();
+    let _ = std::fs::create_dir_all(&downloads);
+    // Never overwrite: name (1).ext, name (2).ext, ...
+    let (stem, ext) = match clean.rfind('.') {
+        Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
+        _ => (clean.clone(), String::new()),
+    };
+    let mut dest = downloads.join(&clean);
+    let mut final_name = clean.clone();
+    for n in 1..10000 {
+        if !dest.exists() {
+            break;
+        }
+        final_name = format!("{stem} ({n}){ext}");
+        dest = downloads.join(&final_name);
+    }
+    match body.copy_to_file(&dest, false) {
+        Ok(bytes) => {
+            let mut inner = state.lock();
+            inner.saved_files.push((final_name.clone(), now_ms()));
+            inner.set_live_status(
+                &format!("File received: {final_name}"),
+                &format!("Saved in {}", dest.display()),
+                true,
+                false,
+                10_000,
+                &dest.to_string_lossy(),
+            );
+            inner.log_line(format!(
+                "Save-to-PC file received: {} ({bytes} bytes)",
+                dest.display()
+            ));
+            drop(inner);
+            state.notify();
+            ok_json(json!({"ok": true, "path": final_name}))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&dest);
+            err_json(400, &format!("Save stopped: {e}"))
+        }
+    }
+}
+
+// --------------------------------------------------------- command queue
+
+const PHONE_COMMANDS: &[&str] = &[
+    "find_phone",
+    "find_phone_stop",
+    "disconnect",
+    "open_link",
+    "lock",
+    "media_play",
+    "media_pause",
+    "media_toggle",
+    "media_next",
+    "media_prev",
+    "media_vol_up",
+    "media_vol_down",
+    "media_seek",
+    "media_volume_set",
+    "open_notif_access",
+    "open_all_files_access",
+    "autorotate_toggle",
+    "bluetooth_toggle",
+    "ringer_cycle",
+    "phone_screenshot",
+    "screenshot_ready",
+    "update_check",
+    "ring_computer",
+    "phone_files_request",
+    "phone_file_request",
+    "file_ready",
+    "desktop_result",
+    "transfer_cancel",
+    "phone_contacts_request",
+    "phone_recents_request",
+    "open_call_permissions",
+    "notification_reply",
+    "notification_dismiss",
+    "open_second_monitor_permissions",
+    "set_call_control",
+    "volume_set",
+    "mac_wallpaper",
+    "mac_media",
+    "task_manager",
+    "apps_list_request",
+    "app_launch",
+    "mirror_start",
+    "mirror_stop",
+    "mirror_input",
+];
+
+fn queue_command(
+    state: &Arc<ServerState>,
+    action: &str,
+    data: Value,
+    target: &str,
+) -> Result<Value, String> {
+    let mut action = action.to_string();
+    let mut data = if data.is_null() { json!({}) } else { data };
+    if !["phone", "desktop", "pc"].contains(&target) {
+        return Err(format!("Unknown command target: {target}"));
+    }
+    let mac_action = action.starts_with("mac_")
+        && action[4..]
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '_');
+    if !PHONE_COMMANDS.contains(&action.as_str()) && !mac_action {
+        return Err(format!("Unknown command: {action}"));
+    }
+    if action == "media_volume_set" {
+        let raw = ["volumePercent", "percent", "value", "volume"]
+            .iter()
+            .find_map(|k| data.get(*k).and_then(|v| v.as_f64()));
+        let Some(raw) = raw else {
+            return Err("Phone volume must be between 0 and 100 percent".to_string());
+        };
+        let percent = raw.round() as i64;
+        if !(0..=100).contains(&percent) {
+            return Err("Phone volume must be between 0 and 100 percent".to_string());
+        }
+        if !state.lock().phone_connected() {
+            return Err(
+                "Phone is not connected — volume was not changed. Keep \
+                 MyDesk open on the phone on the same Wi-Fi."
+                    .to_string(),
+            );
+        }
+        data = json!({"volumePercent": percent, "percent": percent,
+                      "value": percent, "volume": percent});
+        action = "volume_set".to_string();
+    }
+    if (action == "media_vol_up" || action == "media_vol_down") && target == "phone" {
+        if !state.lock().phone_connected() {
+            return Err(
+                "Phone is not connected — volume was not changed. Keep \
+                 MyDesk open on the phone on the same Wi-Fi."
+                    .to_string(),
+            );
+        }
+    }
+    if action == "disconnect" && target == "phone" && !state.lock().phone_connected() {
+        return Err(
+            "Phone is not connected — there is nothing to disconnect. \
+             Open MyDesk on your phone to connect."
+                .to_string(),
+        );
+    }
+    if action == "open_link" {
+        let url = data.get("url").and_then(|u| u.as_str()).unwrap_or("");
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err("open_link needs an http(s) link".to_string());
+        }
+    }
+    if action == "app_launch" {
+        let pkg = data.get("package").and_then(|u| u.as_str()).unwrap_or("");
+        if pkg.is_empty()
+            || !pkg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            return Err("app_launch needs a valid app package name".to_string());
+        }
+    }
+    if action == "mirror_input" {
+        let kind = data.get("type").and_then(|u| u.as_str()).unwrap_or("");
+        if !["tap", "long_press", "swipe", "pinch", "text", "key"].contains(&kind) {
+            return Err(
+                "mirror_input needs type tap, long_press, swipe, pinch, \
+                 text or key"
+                    .to_string(),
+            );
+        }
+    }
+
+    let queued = {
+        let mut inner = state.lock();
+        if action == "find_phone" && target == "phone" {
+            inner.set_live_status(
+                "Ringing your phone",
+                "It will stop automatically",
+                true,
+                false,
+                3000,
+                "",
+            );
+            let secs = inner
+                .settings
+                .get("ringAutoStopSec")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(60);
+            let state2 = state.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(secs));
+                let mut inner = state2.lock();
+                inner.add_command("phone", "find_phone_stop", json!({}));
+                inner.set_live_status(
+                    "Phone ringing stopped",
+                    &format!("It stopped automatically after {secs} seconds"),
+                    true,
+                    false,
+                    3000,
+                    "",
+                );
+                drop(inner);
+                state2.notify();
+            });
+        }
+        if action == "find_phone_stop" && target == "phone" {
+            inner.set_live_status("Phone ringing stopped", "", true, false, 3000, "");
+        }
+        let queued = inner.add_command(target, &action, data);
+        if action == "disconnect" && target == "phone" {
+            inner.disconnect_suppress_until = now_ms() + 3000;
+            inner.forget_allowed(Some("phone"));
+            inner.set_live_status(
+                "Phone disconnected",
+                "Tap Connect and Allow on your phone to reconnect",
+                false,
+                false,
+                3000,
+                "",
+            );
+            // Rotate the internal token shortly after, so the old
+            // connection cannot rejoin by itself.
+            let state2 = state.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(4000));
+                state2.lock().rotate_phone_token("disconnect from Mac");
+            });
+        }
+        queued
+    };
+    state.notify();
+    match queued {
+        Some(q) => Ok(json!({"ok": true, "action": action, "target": target,
+                             "queued": q})),
+        None => Err(format!("Unknown command target: {target}")),
+    }
+}
+
+fn drain_desktop_commands(state: &Arc<ServerState>) {
+    let tokens: Vec<String> = {
+        let mut inner = state.lock();
+        inner
+            .commands
+            .get_mut("desktop")
+            .map(std::mem::take)
+            .unwrap_or_default()
+    };
+    for token in tokens {
+        let cmd = state.lock().dec_primary(&token);
+        if let Some(cmd) = cmd {
+            execute_desktop_command(state, &cmd);
+        }
+    }
+}
+
+fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
+    let action = cmd.get("action").and_then(|a| a.as_str()).unwrap_or("");
+    let data = cmd.get("data").cloned().unwrap_or_else(|| json!({}));
+    // Stale-command guard: a live command queued while the app was
+    // closed must not fire minutes later.
+    let ts = cmd.get("ts").and_then(|t| t.as_u64()).unwrap_or(0);
+    if ts > 0 && now_ms() / 1000 - ts > 60 {
+        let live = [
+            "lock",
+            "mac_lock",
+            "mac_unlock",
+            "mac_sleep",
+            "mac_restart",
+            "mac_shutdown",
+            "app_quit",
+            "open_link",
+            "ring_computer",
+        ]
+        .iter()
+        .any(|a| action == *a || action.starts_with("mac_media_"));
+        if live {
+            state.lock().log_line(format!(
+                "Old phone command ignored ({action}) — send it again if \
+                 you still want it"
+            ));
+            return;
+        }
+    }
+    match action {
+        "transfer_cancel" => {
+            cancel_transfer(state, "phone");
+        }
+        "notification_removed" => {
+            let key = data.get("key").and_then(|k| k.as_str()).unwrap_or("");
+            let mut inner = state.lock();
+            inner.dismiss_notification(key, &json!({}), false);
+        }
+        "notification_active_keys" => {
+            let keys: HashSet<String> = data
+                .get("keys")
+                .and_then(|k| k.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut inner = state.lock();
+            inner.active_notif_keys = Some(keys);
+            inner.expire_notifications();
+        }
+        "notification_reply_result" => {
+            let ok = data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let error = data
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut inner = state.lock();
+            inner.notif_reply_result = Some(json!({
+                "key": data.get("key").and_then(|k| k.as_str()).unwrap_or(""),
+                "ok": ok, "error": error, "at": now_ms(),
+            }));
+            if ok {
+                inner.set_live_status("Reply sent", "Sent from this Mac", true, false, 3000, "");
+            } else {
+                inner.set_live_status(
+                    "Reply could not be sent",
+                    if error.is_empty() { "Unknown error" } else { &error },
+                    false,
+                    false,
+                    3000,
+                    "",
+                );
+            }
+        }
+        "phone_contacts" => {
+            let mut inner = state.lock();
+            inner.phone_contacts = json!({
+                "contacts": data.get("contacts").and_then(|c| c.as_array())
+                    .map(|a| a.iter().take(500).cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                "at": now_ms(),
+                "error": data.get("error").and_then(|e| e.as_str()).unwrap_or(""),
+                "needsContactsPermission": data
+                    .get("needsContactsPermission")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            });
+        }
+        "phone_recents" => {
+            let mut inner = state.lock();
+            inner.phone_recents = json!({
+                "recents": data.get("recents").and_then(|c| c.as_array())
+                    .map(|a| a.iter().take(50).cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                "at": now_ms(),
+                "error": data.get("error").and_then(|e| e.as_str()).unwrap_or(""),
+                "needsCallLogPermission": data
+                    .get("needsCallLogPermission")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            });
+        }
+        "phone_files" => {
+            let mut inner = state.lock();
+            inner.phone_files = json!({
+                "files": data.get("files").cloned().unwrap_or_else(|| json!([])),
+                "at": now_ms(),
+                "error": data.get("error").and_then(|e| e.as_str()).unwrap_or(""),
+                "path": data.get("path").and_then(|e| e.as_str()).unwrap_or(""),
+                "needsAllFilesAccess": data
+                    .get("needsAllFilesAccess")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            });
+            drop(inner);
+            state.notify();
+        }
+        "phone_file_error" | "phone_error" => {
+            let message = data
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("That file could not be sent from the phone.")
+                .to_string();
+            let mut inner = state.lock();
+            inner.phone_files["error"] = json!(message);
+            inner.phone_files["at"] = json!(now_ms());
+            inner.set_live_status("Phone file error", &message, false, false, 5000, "");
+            drop(inner);
+            state.notify();
+        }
+        "phone_apps" => {
+            let apps: Vec<Value> = data
+                .get("apps")
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(500)
+                        .filter_map(|a| {
+                            let pkg = a.get("package").and_then(|p| p.as_str())?;
+                            if pkg.is_empty() {
+                                return None;
+                            }
+                            Some(json!({
+                                "name": a.get("name").and_then(|n| n.as_str())
+                                    .unwrap_or("").chars().take(120).collect::<String>(),
+                                "package": pkg.chars().take(200).collect::<String>(),
+                                "icon": a.get("icon").and_then(|n| n.as_str())
+                                    .unwrap_or("").chars().take(700_000).collect::<String>(),
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut inner = state.lock();
+            inner.phone_apps = json!({
+                "apps": apps, "at": now_ms(),
+                "error": data.get("error").and_then(|e| e.as_str()).unwrap_or(""),
+            });
+        }
+        "phone_wallpaper" => {
+            if let Some(img) = data
+                .get("image")
+                .and_then(|i| i.as_str())
+                .and_then(|s| crate::tools::decode_base64(s).ok())
+            {
+                if img.len() > 100 && img[0] == 0xff && img[1] == 0xd8 {
+                    let mut inner = state.lock();
+                    inner.phone_wallpaper = Some((img, now_ms()));
+                    inner.log_line("Phone wallpaper received".to_string());
+                }
+            }
+        }
+        "mirror_frame" => {
+            if let Some(img) = data
+                .get("image")
+                .and_then(|i| i.as_str())
+                .and_then(|s| crate::tools::decode_base64(s).ok())
+            {
+                let is_jpeg = img.len() > 100 && img[0] == 0xff && img[1] == 0xd8;
+                let is_png = img.len() > 100 && img[0] == 0x89 && img[1] == 0x50;
+                if is_jpeg || is_png {
+                    let mut inner = state.lock();
+                    let seq = inner.mirror_frame.as_ref().map(|f| f.4).unwrap_or(0) + 1;
+                    inner.mirror_frame = Some((
+                        img,
+                        data.get("width").and_then(|w| w.as_u64()).unwrap_or(0) as u32,
+                        data.get("height").and_then(|h| h.as_u64()).unwrap_or(0) as u32,
+                        now_ms(),
+                        seq,
+                    ));
+                    if inner.mirror_status.get("state").and_then(|s| s.as_str())
+                        != Some("started")
+                    {
+                        inner.mirror_status = json!({
+                            "state": "started", "message": "", "at": now_ms(),
+                        });
+                    }
+                }
+            }
+            state.notify();
+        }
+        "mirror_status" => {
+            let mut inner = state.lock();
+            inner.mirror_status = json!({
+                "state": data.get("state").and_then(|s| s.as_str()).unwrap_or(""),
+                "message": data.get("message").and_then(|s| s.as_str()).unwrap_or(""),
+                "at": now_ms(),
+            });
+            state.notify();
+        }
+        "clipboard_history_item" => {
+            if let Some(text) = data.get("text").and_then(|t| t.as_str()) {
+                state.lock().add_clipboard_history(text, "phone");
+            }
+        }
+        "task_manager_request" => {
+            let data_tm = task_manager_data(state, true);
+            let mut inner = state.lock();
+            inner.add_command("phone", "task_manager", data_tm);
+            drop(inner);
+            state.notify();
+        }
+        "app_quit" => {
+            let name = data.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let force = data.get("force").and_then(|f| f.as_bool()).unwrap_or(false);
+            match quit_app(name, force) {
+                Ok(message) => {
+                    state.lock().report_desktop_result(action, true, &message, Value::Null);
+                }
+                Err(e) => {
+                    state.lock().report_desktop_result(action, false, &e, Value::Null);
+                }
+            }
+            state.notify();
+        }
+        "lock" | "mac_lock" => {
+            let (ok, message) = lock_computer();
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_sleep" => {
+            let (ok, message) = sleep_computer();
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "open_link" => {
+            let url = data.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            let ok = (url.starts_with("http://") || url.starts_with("https://"))
+                && open_url(url);
+            state.lock().log_line(format!(
+                "Link received from phone: {url} ({})",
+                if ok { "opened" } else { "not opened" }
+            ));
+        }
+        "ring_computer" => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = sysinfo::spawn_detached(
+                    "osascript",
+                    &[
+                        "-e",
+                        "display notification \"Your phone is ringing this \
+                         computer\" with title \"MyDesk\"",
+                    ],
+                );
+                let _ = sysinfo::spawn_detached(
+                    "afplay",
+                    &["/System/Library/Sounds/Ping.aiff"],
+                );
+            }
+            let mut inner = state.lock();
+            inner.report_desktop_result(
+                action,
+                true,
+                "MacBook is ringing ✓",
+                Value::Null,
+            );
+            drop(inner);
+            state.notify();
+        }
+        "phone_disconnecting" => {
+            let mut inner = state.lock();
+            inner.last_phone_seen = 0;
+            inner.set_live_status(
+                "Phone disconnected",
+                "Tap Connect and Allow on your phone to reconnect",
+                false,
+                false,
+                3000,
+                "",
+            );
+        }
+        _ => {
+            // Not ported yet (second monitor, Mac screen control,
+            // media/volume/brightness keys, ...): tell the phone
+            // honestly instead of silently dropping it.
+            let mut inner = state.lock();
+            inner.log_line(format!(
+                "Desktop command '{action}' is {NOT_IMPLEMENTED}"
+            ));
+            inner.report_desktop_result(
+                action,
+                false,
+                &format!("This action is {NOT_IMPLEMENTED}"),
+                Value::Null,
+            );
+            drop(inner);
+            state.notify();
+        }
+    }
+}
+
+fn cancel_transfer(state: &ServerState, from: &str) {
+    let mut inner = state.lock();
+    inner.transfer_cancel_at = now_ms();
+    let name = inner.active_transfer_name.clone();
+    if let Ok(entries) = std::fs::read_dir(enc_store_dir()) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname.ends_with(".bin.part") || fname.ends_with(".bin.part.json") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    inner.set_live_status(
+        "Transfer cancelled",
+        "Partial file removed",
+        false,
+        false,
+        3000,
+        "",
+    );
+    inner.log_line(format!("Transfer cancelled ({from})"));
+    let _ = name;
+}
+
+fn lock_computer() -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        // pmset displaysleepnow locks when "require password after
+        // sleep" is on; CGSession -suspend is the direct lock.
+        let cg = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession";
+        if Path::new(cg).exists() {
+            if sysinfo::run_capture(cg, &["-suspend"], 5000).is_some() {
+                return (true, "MacBook is locked ✓".to_string());
+            }
+        }
+        if sysinfo::run_capture("pmset", &["displaysleepnow"], 5000).is_some() {
+            return (true, "MacBook display is off — locked if a password \
+                           is required after sleep".to_string());
+        }
+        (false, "This Mac could not be locked from MyDesk".to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if sysinfo::spawn_detached("rundll32.exe", &["user32.dll,LockWorkStation"]).is_ok() {
+            (true, "PC is locked ✓".to_string())
+        } else {
+            (false, "This PC could not be locked from MyDesk".to_string())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if sysinfo::run_capture("loginctl", &["lock-session"], 5000).is_some() {
+            (true, "Computer is locked ✓".to_string())
+        } else {
+            (false, "This computer could not be locked from MyDesk".to_string())
+        }
+    }
+}
+
+fn sleep_computer() -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        if sysinfo::run_capture("pmset", &["sleepnow"], 5000).is_some() {
+            (true, "MacBook is going to sleep ✓".to_string())
+        } else {
+            (false, "This Mac could not sleep from MyDesk".to_string())
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if sysinfo::spawn_detached(
+            "rundll32.exe",
+            &["powrprof.dll,SetSuspendState", "0,1,0"],
+        )
+        .is_ok()
+        {
+            (true, "PC is going to sleep ✓".to_string())
+        } else {
+            (false, "This PC could not sleep from MyDesk".to_string())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if sysinfo::run_capture("systemctl", &["suspend"], 5000).is_some() {
+            (true, "Computer is going to sleep ✓".to_string())
+        } else {
+            (false, "This computer could not sleep from MyDesk".to_string())
+        }
+    }
+}
+
+fn open_url(url: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        sysinfo::spawn_detached("open", &[url]).is_ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        sysinfo::spawn_detached("rundll32.exe", &["url.dll,FileProtocolHandler", url]).is_ok()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        sysinfo::spawn_detached("xdg-open", &[url]).is_ok()
+    }
+}
+
+const APP_QUIT_PROTECTED: &[&str] = &[
+    "kernel_task",
+    "launchd",
+    "WindowServer",
+    "loginwindow",
+    "Dock",
+    "Finder",
+    "MyDesk",
+    "MyDesk Plus",
+    "SystemUIServer",
+    "coreaudiod",
+];
+
+fn quit_app(name: &str, force: bool) -> Result<String, String> {
+    let clean = name.trim();
+    if clean.is_empty() || clean.contains(['/', '\\', '\n', '\r']) {
+        return Err("App name was not valid — nothing was quit.".to_string());
+    }
+    if APP_QUIT_PROTECTED.contains(&clean) {
+        return Err(format!("{clean} is a system app — MyDesk will not quit it."));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let pids = app_pids(clean);
+        if pids.is_empty() {
+            return Err(format!("{clean} is not running on this Mac."));
+        }
+        if force {
+            for pid in &pids {
+                let _ = sysinfo::run_capture("kill", &["-9", &pid.to_string()], 3000);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            if !app_pids(clean).is_empty() {
+                return Err(format!(
+                    "{clean} could not be force quit — macOS may be \
+                     protecting it. Try Force Quit on the Mac itself \
+                     (Apple menu > Force Quit)."
+                ));
+            }
+            return Ok(format!("{clean} force quit ✓"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let esc = clean.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!("tell application \"{esc}\" to quit");
+            if sysinfo::run_capture("osascript", &["-e", &script], 10_000).is_none() {
+                for pid in &pids {
+                    let _ = sysinfo::run_capture("kill", &[&pid.to_string()], 3000);
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for pid in &pids {
+                let _ = sysinfo::run_capture("kill", &[&pid.to_string()], 3000);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        if !app_pids(clean).is_empty() {
+            return Err(format!(
+                "{clean} is still open — it may be asking to save work \
+                 on the Mac. Save there, or use Force Quit."
+            ));
+        }
+        Ok(format!("{clean} quit ✓"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = force;
+        Err("App quit is not implemented in Tauri build yet on Windows".to_string())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn app_pids(name: &str) -> Vec<u32> {
+    let mut pids: Vec<u32> = Vec::new();
+    for args in [
+        vec!["-x", name],
+        vec!["-f", &format!("/{name}.app/")],
+    ] {
+        if let Some(out) = sysinfo::run_capture("pgrep", &args, 5000) {
+            for line in out.lines() {
+                if let Ok(pid) = line.trim().parse::<u32>() {
+                    if pid > 0 && pid != std::process::id() && !pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        if !pids.is_empty() {
+            break;
+        }
+    }
+    pids
+}
+
+fn task_manager_data(state: &ServerState, force: bool) -> Value {
+    {
+        let inner = state.lock();
+        if !force
+            && !inner.task_manager_cache.1.is_null()
+            && now_ms() - inner.task_manager_cache.0 < 1200
+        {
+            return inner.task_manager_cache.1.clone();
+        }
+    }
+    let data = sysinfo::task_manager(now_ms());
+    let mut inner = state.lock();
+    inner.task_manager_cache = (now_ms(), data.clone());
+    data
+}
+
+// ------------------------------------------------------------ local state
+
+fn sanitize_settings_patch(inner: &mut Inner, patch: &Value) {
+    let Some(patch) = patch.as_object() else {
+        return;
+    };
+    let defaults = default_settings();
+    for (key, value) in patch {
+        if !defaults.contains_key(key) {
+            continue; // unknown keys ignored
+        }
+        match key.as_str() {
+            "appearance" => {
+                if matches!(value.as_str(), Some("light") | Some("dark")) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "notificationCount" => {
+                if matches!(value.as_u64(), Some(10) | Some(25) | Some(50)) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "ringAutoStopSec" => {
+                if matches!(value.as_u64(), Some(30) | Some(60) | Some(120)) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "browserSearchEngine" => {
+                if matches!(
+                    value.as_str(),
+                    Some("duckduckgo") | Some("google") | Some("bing") | Some("brave")
+                ) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "cameraSaveFormat" => {
+                if matches!(
+                    value.as_str(),
+                    Some("png") | Some("jpg") | Some("jpeg") | Some("pdf") | Some("word")
+                ) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "openShortcut" => {
+                let clean = sanitize_shortcut(value);
+                match clean {
+                    Some(v) => {
+                        inner.settings.insert(key.clone(), v);
+                    }
+                    None => {
+                        inner.settings.insert(key.clone(), Value::Null);
+                        inner.settings.insert(
+                            "openShortcutStatus".to_string(),
+                            json!("That shortcut was not valid — shortcut not \
+                                   set. Use ⌘, ⌥ or ⌃ with a key."),
+                        );
+                    }
+                }
+            }
+            "openShortcutStatus" => {
+                if let Some(s) = value.as_str() {
+                    inner.settings.insert(
+                        key.clone(),
+                        json!(s.chars().take(200).collect::<String>()),
+                    );
+                }
+            }
+            _ => {
+                let default = &defaults[key];
+                if default.is_boolean() {
+                    if value.is_boolean() {
+                        inner.settings.insert(key.clone(), value.clone());
+                    }
+                } else if default.is_number() {
+                    if let Some(n) = value.as_f64() {
+                        let (lo, hi) = match key.as_str() {
+                            "cameraMaxDimension" => (320.0, 6000.0),
+                            "cameraMaxWidth" | "cameraMaxHeight" => (50.0, 8000.0),
+                            "cameraQuality" => (10.0, 100.0),
+                            "cameraTargetKb" => (0.0, 20000.0),
+                            _ => (0.0, 45.0), // camera crop %
+                        };
+                        if n >= lo && n <= hi {
+                            inner.settings.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    inner.save_settings();
+}
+
+fn sanitize_shortcut(v: &Value) -> Option<Value> {
+    if v.is_null() {
+        return Some(Value::Null);
+    }
+    let obj = v.as_object()?;
+    let key_code = obj.get("keyCode")?.as_i64()?;
+    if !(0..=127).contains(&key_code) {
+        return None;
+    }
+    let meta = obj.get("meta").and_then(|x| x.as_bool()).unwrap_or(false);
+    let alt = obj.get("alt").and_then(|x| x.as_bool()).unwrap_or(false);
+    let ctrl = obj.get("ctrl").and_then(|x| x.as_bool()).unwrap_or(false);
+    let shift = obj.get("shift").and_then(|x| x.as_bool()).unwrap_or(false);
+    if !meta && !alt && !ctrl {
+        return None;
+    }
+    let mut key = obj
+        .get("key")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(12)
+        .collect::<String>();
+    if key.is_empty() {
+        key = format!("Key {key_code}");
+    }
+    Some(json!({
+        "keyCode": key_code, "key": key,
+        "meta": meta, "alt": alt, "ctrl": ctrl, "shift": shift,
+    }))
+}
+
+fn net_counters() -> Option<(u64, u64, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        let text = sysinfo::run_capture("/usr/sbin/netstat", &["-ib"], 4000)
+            .or_else(|| sysinfo::run_capture("netstat", &["-ib"], 4000))?;
+        let mut rx_at = 6usize;
+        let mut tx_at = 9usize;
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.contains(&"Ibytes") && f.contains(&"Obytes") {
+                rx_at = f.iter().position(|x| *x == "Ibytes").unwrap();
+                tx_at = f.iter().position(|x| *x == "Obytes").unwrap();
+                break;
+            }
+        }
+        let mut best: Option<(u64, u64, String)> = None;
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() <= rx_at.max(tx_at) || f[0] == "lo0" {
+                continue;
+            }
+            if !f[0].starts_with("en") {
+                continue;
+            }
+            if let (Ok(rx), Ok(tx)) = (f[rx_at].parse::<u64>(), f[tx_at].parse::<u64>()) {
+                let replace = best
+                    .as_ref()
+                    .map(|(brx, btx, _)| rx + tx > brx + btx)
+                    .unwrap_or(true);
+                if replace {
+                    best = Some((rx, tx, f[0].to_string()));
+                }
+            }
+        }
+        return best;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/net/dev").ok()?;
+        let mut best: Option<(u64, u64, String)> = None;
+        for line in text.lines().skip(2) {
+            let Some((name, rest)) = line.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            if name == "lo" {
+                continue;
+            }
+            let f: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            if f.len() >= 9 {
+                let (rx, tx) = (f[0], f[8]);
+                let replace = best
+                    .as_ref()
+                    .map(|(brx, btx, _)| rx + tx > brx + btx)
+                    .unwrap_or(true);
+                if replace {
+                    best = Some((rx, tx, name.to_string()));
+                }
+            }
+        }
+        return best;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        None
+    }
+}
+
+fn fmt_speed(bps: f64) -> String {
+    let bytes = if bps > 0.0 { bps / 8.0 } else { 0.0 };
+    if bytes < 1_000_000.0 {
+        format!("{} KB/s", (bytes / 1000.0).round() as u64)
+    } else {
+        let mb = bytes / 1_000_000.0;
+        if mb >= 10.0 {
+            format!("{} MB/s", mb.round() as u64)
+        } else {
+            format!("{mb:.1} MB/s")
+        }
+    }
+}
+
+fn update_net_speed(inner: &mut Inner) -> Value {
+    let now = now_ms();
+    if let Some((rx, tx, iface)) = net_counters() {
+        let mut down_bps = 0f64;
+        let mut up_bps = 0f64;
+        if let Some((at, prev_rx, prev_tx, prev_iface)) = &inner.net_sample {
+            if *prev_iface == iface && now > *at && now - at >= 400 {
+                let secs = (now - at) as f64 / 1000.0;
+                down_bps = rx.saturating_sub(*prev_rx) as f64 * 8.0 / secs;
+                up_bps = tx.saturating_sub(*prev_tx) as f64 * 8.0 / secs;
+                inner.net_sample = Some((now, rx, tx, iface.clone()));
+            }
+        } else {
+            inner.net_sample = Some((now, rx, tx, iface.clone()));
+        }
+        inner.net_speed = json!({
+            "downBps": down_bps.round() as u64,
+            "upBps": up_bps.round() as u64,
+            "downMbps": (down_bps / 1e5).round() / 10.0,
+            "upMbps": (up_bps / 1e5).round() / 10.0,
+            "at": now, "iface": iface, "error": "",
+            "downText": fmt_speed(down_bps),
+            "upText": fmt_speed(up_bps),
+            "text": format!("{}\n{}", fmt_speed(down_bps), fmt_speed(up_bps)),
+        });
+    }
+    inner.net_speed.clone()
+}
+
+fn devices_plain(inner: &Inner) -> Vec<Value> {
+    inner
+        .devices_enc
+        .values()
+        .filter_map(|tok| inner.dec_primary(tok))
+        .collect()
+}
+
+fn local_state(state: &Arc<ServerState>) -> Value {
+    // Refresh slow readings outside the lock where possible.
+    let (battery, _charging, disk, lan, mac_info) = {
+        let inner = state.lock();
+        let now = now_ms();
+        let battery_fresh = now - inner.battery_cache.0 < 2000;
+        let disk_fresh = now - inner.disk_cache.0 < 5000;
+        let lan_fresh = now - inner.lan_cache.0 < 5000 && !inner.lan_cache.1.is_empty();
+        (
+            if battery_fresh {
+                Some((inner.battery_cache.1, inner.battery_cache.2))
+            } else {
+                None
+            },
+            (),
+            if disk_fresh {
+                Some(inner.disk_cache.1)
+            } else {
+                None
+            },
+            if lan_fresh {
+                Some((inner.lan_cache.1.clone(), inner.lan_cache.2.clone()))
+            } else {
+                None
+            },
+            inner.mac_info_cache.clone(),
+        )
+    };
+    let (battery_pct, charging) = match battery {
+        Some(v) => v,
+        None => {
+            let v = sysinfo::battery_info();
+            let mut inner = state.lock();
+            inner.battery_cache = (now_ms(), v.0, v.1);
+            v
+        }
+    };
+    let (disk_used, disk_total, disk_free) = match disk {
+        Some(v) => v,
+        None => {
+            let v = sysinfo::disk_info();
+            let mut inner = state.lock();
+            inner.disk_cache = (now_ms(), v);
+            v
+        }
+    };
+    let (lan_ips, lan_ip) = match lan {
+        Some(v) => v,
+        None => {
+            let ips = sysinfo::lan_ips();
+            let ip = ips
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            let mut inner = state.lock();
+            inner.lan_cache = (now_ms(), ips.clone(), ip.clone());
+            (ips, ip)
+        }
+    };
+    let _ = lan_ips;
+    let (model, os_version) = match mac_info {
+        Some(v) => v,
+        None => {
+            let v = sysinfo::mac_model_and_os();
+            let mut inner = state.lock();
+            inner.mac_info_cache = Some(v.clone());
+            v
+        }
+    };
+
+    let mut inner = state.lock();
+    let connected = inner.phone_connected();
+    let devices = devices_plain(&inner);
+    let is_pc = |d: &Value| {
+        d.get("kind").and_then(|k| k.as_str()) == Some("windows-pc")
+            || ["pc", "windows", "win32"].contains(
+                &d.get("platform")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str(),
+            )
+    };
+    let hostname = sysinfo::hostname();
+    let mut phone = devices
+        .iter()
+        .filter(|d| {
+            d.get("kind").and_then(|k| k.as_str()) != Some("computer")
+                && !is_pc(d)
+                && d.get("name").and_then(|n| n.as_str()) != Some(&hostname)
+        })
+        .max_by_key(|d| d.get("ts").and_then(|t| t.as_u64()).unwrap_or(0))
+        .cloned();
+    let pc_raw = devices
+        .iter()
+        .filter(|d| is_pc(d))
+        .max_by_key(|d| d.get("ts").and_then(|t| t.as_u64()).unwrap_or(0))
+        .cloned();
+    if let Some(phone) = &mut phone {
+        if phone.get("storage_total").is_none() {
+            if let Some(gb) = phone.get("storageTotalGB").and_then(|v| v.as_f64()) {
+                phone["storage_total"] = json!((gb * 1_073_741_824.0) as u64);
+            }
+        }
+        if phone.get("storage_used").is_none() {
+            if let Some(gb) = phone.get("storageUsedGB").and_then(|v| v.as_f64()) {
+                phone["storage_used"] = json!((gb * 1_073_741_824.0) as u64);
+            }
+        }
+        if phone.get("ringer").is_none() {
+            if let Some(mode) = phone.get("ringerMode").and_then(|v| v.as_str()) {
+                phone["ringer"] = json!(if mode == "silent" { "mute" } else { mode });
+            }
+        }
+        if phone.get("volumePercent").is_none() {
+            if let Some(v) = phone.get("musicVolumePercent").cloned() {
+                phone["volumePercent"] = v;
+            }
+        }
+        phone["at"] = json!(inner.device_at);
+        let total = phone.get("storage_total").and_then(|v| v.as_u64()).unwrap_or(0);
+        let used = phone.get("storage_used").and_then(|v| v.as_u64()).unwrap_or(0);
+        if connected && total > 0 {
+            phone["storage"] = json!(format!(
+                "{} of {}",
+                sysinfo::format_bytes(used),
+                sysinfo::format_bytes(total)
+            ));
+        } else {
+            phone["storage"] = json!("");
+        }
+        if !connected {
+            // No stale values, no fake zero: UI shows a dash.
+            phone["storage_used"] = json!(0);
+            phone["storage_total"] = json!(0);
+            phone["battery"] = Value::Null;
+            phone["charging"] = json!(false);
+            phone["cpu"] = json!(-1);
+            phone["gpu"] = json!(-1);
+            phone["ram"] = json!(-1);
+        }
+    }
+    let computer = json!({
+        "name": hostname, "kind": "computer",
+        "model": model, "osVersion": os_version,
+        "platform": std::env::consts::OS, "arch": std::env::consts::ARCH,
+        "appVersion": app_version(), "appVersionCode": 1,
+        "locked": false,
+        "unlockPasswordSaved": unlock_password_saved(),
+        "battery": battery_pct, "charging": charging,
+        "storage": if disk_total > 0 {
+            format!("{} of {}", sysinfo::format_bytes(disk_used),
+                    sysinfo::format_bytes(disk_total))
+        } else { String::new() },
+        "storage_used": disk_used,
+        "storage_total": disk_total,
+        "storage_free": disk_free,
+    });
+    let notifications: Vec<Value> =
+        inner.notifications_plain().into_iter().take(50).collect();
+    let notification_history: Vec<Value> = inner
+        .notification_history_plain()
+        .into_iter()
+        .take(100)
+        .collect();
+    let media_fresh = connected
+        && inner.media_at > 0
+        && now_ms() - inner.media_at < 4000;
+    let media = if media_fresh {
+        let mut m = inner
+            .media_enc
+            .as_deref()
+            .and_then(|tok| inner.dec_primary(tok))
+            .unwrap_or_else(|| json!({}));
+        if m.get("position").is_none() {
+            if let Some(v) = m.get("positionMs").cloned() {
+                m["position"] = v;
+            }
+        }
+        if m.get("duration").is_none() {
+            if let Some(v) = m.get("durationMs").cloned() {
+                m["duration"] = v;
+            }
+        }
+        if m.get("art").is_none() {
+            if let Some(v) = m.get("albumArt").cloned() {
+                m["art"] = v;
+            }
+        }
+        if !m.get("playing").and_then(|v| v.as_bool()).unwrap_or(false) {
+            m["title"] = json!("");
+            m["artist"] = json!("");
+            m["album"] = json!("");
+            m["app"] = json!("");
+            m["art"] = json!("");
+            m["position"] = json!(-1);
+            m["duration"] = json!(-1);
+        }
+        m["at"] = json!(inner.media_at);
+        m
+    } else {
+        json!({
+            "app": "", "title": "", "artist": "", "playing": false,
+            "position": -1, "duration": -1, "volumePercent": -1,
+            "notifAccess": null, "hasSession": false,
+            "error": if connected { "" } else { "Phone is not connected" },
+            "at": inner.media_at,
+        })
+    };
+    let call_control = inner
+        .settings
+        .get("callControl")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let raw_call = inner
+        .call_enc
+        .as_deref()
+        .and_then(|tok| inner.dec_primary(tok))
+        .unwrap_or_else(|| {
+            json!({"state": "idle", "number": "", "name": "",
+                   "speaker": false, "muted": false, "error": ""})
+        });
+    let call_fresh = raw_call.get("state").and_then(|s| s.as_str()) == Some("idle")
+        || (inner.call_at > 0 && now_ms() - inner.call_at < 45_000);
+    let mut call = if connected && call_control && call_fresh {
+        raw_call
+    } else {
+        json!({"state": "idle", "number": "", "name": "",
+               "speaker": false, "muted": false, "error": ""})
+    };
+    if call.get("state").and_then(|s| s.as_str()) != Some("idle") {
+        call["audioRoute"] = json!(if inner.call_audio.active { "mac" } else { "phone" });
+        call["macMuted"] = json!(inner.call_audio.mac_muted);
+        call["audioPhoneRoute"] = json!(inner.call_audio.route);
+        call["audioError"] = json!(inner.call_audio.error);
+    }
+    let transport = if connected {
+        phone
+            .as_ref()
+            .and_then(|p| p.get("transport"))
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if inner.last_transport.is_empty() {
+                    "Wi-Fi".to_string()
+                } else {
+                    inner.last_transport.clone()
+                }
+            })
+    } else {
+        String::new()
+    };
+    let bluetooth_connected = {
+        let bt = &inner.bluetooth_bridge;
+        let bridge_fresh = (bt.get("connected").and_then(|v| v.as_bool()).unwrap_or(false)
+            || bt
+                .get("systemConnected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false))
+            && now_ms()
+                .saturating_sub(bt.get("at").and_then(|v| v.as_u64()).unwrap_or(0))
+                < 15_000;
+        let phone_bt = phone
+            .as_ref()
+            .map(|p| {
+                p.get("bluetoothConnected")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || p.get("bluetoothSystemConnected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        bridge_fresh || phone_bt || (connected && transport == "Bluetooth")
+    };
+    let pc_connected = inner.pc_connected();
+    let pc = json!({
+        "paired": !inner.pc_pairing_code.is_empty(),
+        "connected": pc_connected,
+        "name": inner.pc_name,
+        "lastSeen": inner.pc_last_seen,
+        "cpu": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("cpu")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
+        "gpu": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("gpu")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
+        "ram": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("ram")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
+        "disk": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("disk")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
+        "battery": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("battery")).cloned().unwrap_or(Value::Null) } else { Value::Null },
+        "processes": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("processes").or_else(|| d.get("runningApps")))
+            .cloned().unwrap_or_else(|| json!([])) } else { json!([]) },
+    });
+    let detected_phone = inner
+        .detected_phone
+        .as_ref()
+        .filter(|d| now_ms() - d.at < 9000)
+        .map(|d| d.to_json());
+    let detected_pc = inner
+        .detected_pc
+        .as_ref()
+        .filter(|d| now_ms() - d.at < 9000)
+        .map(|d| d.to_json());
+    let internet_speed = update_net_speed(&mut inner);
+    let settings = Value::Object(inner.settings.clone());
+    let sync_enabled = inner.sync_enabled;
+    json!({
+        "ok": true,
+        "connected": connected,
+        "transport": transport,
+        "wifiStatus": if connected && transport == "Wi-Fi" {
+            "Connected" } else { "Not connected" },
+        "bluetoothStatus": if bluetooth_connected {
+            "Connected" } else { "Not connected" },
+        "bluetoothConnectRequestAt": inner.bluetooth_connect_request_at,
+        "bluetooth": inner.bluetooth_bridge,
+        "phone": phone,
+        "computer": computer,
+        "devices": devices,
+        "media": media,
+        "call": call,
+        "callAudio": {
+            "active": inner.call_audio.active,
+            "session": inner.call_audio.session,
+            "macMuted": inner.call_audio.mac_muted,
+            "route": inner.call_audio.route,
+            "error": inner.call_audio.error,
+            "source": inner.call_audio.source,
+        },
+        "contacts": inner.phone_contacts,
+        "recents": inner.phone_recents,
+        "notifications": notifications,
+        "notificationHistory": notification_history,
+        "notifReplyResult": inner.notif_reply_result,
+        "notificationPopup": inner.notification_popup,
+        "files": file_list_plain(&inner),
+        "myFiles": [],
+        "saveFolder": sysinfo::downloads_dir().display().to_string(),
+        "wallpaperAt": inner.phone_wallpaper.as_ref().map(|w| w.1).unwrap_or(0),
+        "internetSpeed": internet_speed,
+        "liveStatus": inner.live_status,
+        "secondMonitor": {"active": false, "state": "stopped",
+                          "message": "", "error": ""},
+        "detectedDevice": detected_phone,
+        "apps": {
+            "count": inner.phone_apps.get("apps")
+                .and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0),
+            "at": inner.phone_apps.get("at").cloned().unwrap_or(json!(0)),
+            "error": inner.phone_apps.get("error").cloned().unwrap_or(json!("")),
+            "apps": inner.phone_apps.get("apps").cloned().unwrap_or_else(|| json!([])),
+        },
+        "permissions": if cfg!(target_os = "macos") {
+            json!({"screen": null, "accessibility": null})
+        } else { Value::Null },
+        "mirror": {
+            "state": inner.mirror_status.get("state").cloned().unwrap_or(json!("stopped")),
+            "message": inner.mirror_status.get("message").cloned().unwrap_or(json!("")),
+            "at": inner.mirror_status.get("at").cloned().unwrap_or(json!(0)),
+            "frameAt": inner.mirror_frame.as_ref().map(|f| f.3).unwrap_or(0),
+            "frameSeq": inner.mirror_frame.as_ref().map(|f| f.4).unwrap_or(0),
+            "width": inner.mirror_frame.as_ref().map(|f| f.1).unwrap_or(0),
+            "height": inner.mirror_frame.as_ref().map(|f| f.2).unwrap_or(0),
+        },
+        "log": inner.log.iter().rev().take(80).rev().cloned().collect::<Vec<_>>(),
+        "connectRequest": pending_connect_request(&inner),
+        "outgoingConnect": inner.outgoing_connect,
+        "detectedPc": detected_pc,
+        "pcPaired": !inner.pc_pairing_code.is_empty(),
+        "pcConnected": pc_connected,
+        "pc": pc,
+        "ip": lan_ip,
+        "port": state.port,
+        "version": app_version(),
+        "versionCode": 1,
+        "syncEnabled": sync_enabled,
+        "autoSync": sync_enabled
+            && inner.settings.get("clipboardSync").and_then(|v| v.as_bool()).unwrap_or(false)
+            && inner.settings.get("fileSync").and_then(|v| v.as_bool()).unwrap_or(false),
+        "settings": settings,
+        "update": {
+            "versionCode": 0, "versionName": "", "apk": false,
+            "payload": null,
+            "phoneVersionName": "", "phoneVersionCode": 0,
+            "phonePayload": null,
+            "currentVersion": app_version(), "currentVersionCode": 1,
+            "autoUpdate": inner.settings.get("autoUpdate")
+                .and_then(|v| v.as_bool()).unwrap_or(false),
+            "autoUpdatePhone": inner.settings.get("autoUpdatePhone")
+                .and_then(|v| v.as_bool()).unwrap_or(false),
+        },
+    })
+}
+
+fn unlock_password_saved() -> bool {
+    // 10s cache: /api/local/state polls ~3x/sec and the Keychain
+    // lookup is a subprocess on macOS.
+    static CACHE: std::sync::Mutex<Option<(u64, bool)>> = std::sync::Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((at, value)) = *guard {
+            if now_ms() - at < 10_000 {
+                return value;
+            }
+        }
+    }
+    let value = unlock_password_saved_uncached();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((now_ms(), value));
+    }
+    value
+}
+
+fn unlock_password_saved_uncached() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // Keychain item existence only; the password itself is never
+        // read back or sent to the UI.
+        sysinfo::run_capture_input(
+            "security",
+            &["find-generic-password", "-s", "MyDesk Plus Unlock"],
+            None,
+            4000,
+        )
+        .map(|(_, ok)| ok)
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+// ------------------------------------------------------------ local route
+
+fn read_json_body(body: &mut BodyReader) -> Result<Value, Response> {
+    body.read_all(128 * 1024 * 1024)
+        .and_then(|b| json_body(&b))
+        .map_err(|e| err_json(400, &e))
+}
+
+fn drain_body(body: &mut BodyReader) {
+    let _ = body.read_all(1024 * 1024);
+}
+
+fn storage_status(state: &ServerState) -> Value {
+    let data_dir = sysinfo::app_data_dir();
+    let cache = sysinfo::cache_dir();
+    let enc = enc_store_dir();
+    let sizes = json!({
+        "appDataBytes": sysinfo::dir_size(&data_dir),
+        "cacheBytes": sysinfo::dir_size(&cache),
+        "encStoreBytes": sysinfo::dir_size(&enc),
+        "previewBytes": sysinfo::dir_size(&cache.join("preview")),
+        "relayBytes": sysinfo::dir_size(&cache.join("relay")),
+        "totalBytes": sysinfo::dir_size(&data_dir),
+    });
+    let last = state.lock().last_storage_cleanup.clone();
+    json!({"ok": true, "sizes": sizes, "lastCleanup": last})
+}
+
+/// Clean only this app's own cache (preview + relay copies + temp
+/// files inside app data). Pairing, settings, clipboard history,
+/// notification history, encrypted staging for undelivered files and
+/// Downloads are never touched.
+fn storage_clean(state: &ServerState) -> Value {
+    let cache = sysinfo::cache_dir();
+    let before = sysinfo::dir_size(&cache);
+    let mut errors: Vec<String> = Vec::new();
+    if cache.exists() {
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // Never follow symlinks out of our own cache.
+                let is_link = std::fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                let result = if is_link || !path.is_dir() {
+                    std::fs::remove_file(&path)
+                } else {
+                    std::fs::remove_dir_all(&path)
+                };
+                if let Err(e) = result {
+                    errors.push(format!("{}: {e}", path.display()));
+                }
+            }
+        }
+    }
+    // Stale partial uploads older than a day inside our enc store.
+    let mut partial_bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(enc_store_dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".bin.part") || name.ends_with(".bin.part.json") {
+                let old = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|age| age > Duration::from_secs(24 * 3600))
+                    .unwrap_or(false);
+                if old {
+                    partial_bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    let after = sysinfo::dir_size(&cache);
+    let reclaimed_bytes = before.saturating_sub(after) + partial_bytes;
+    let reclaimed = if reclaimed_bytes == 0 {
+        "0 B".to_string()
+    } else {
+        sysinfo::format_bytes(reclaimed_bytes)
+    };
+    let result = json!({
+        "ok": errors.is_empty(),
+        "bytesReclaimed": reclaimed_bytes,
+        "reclaimed": reclaimed,
+        "byReason": {"cache": before.saturating_sub(after),
+                     "stalePartials": partial_bytes},
+        "errors": errors,
+        "sizes": storage_status(state)["sizes"].clone(),
+        "message": if reclaimed_bytes > 0 {
+            format!("Cleaned {reclaimed}. Pairing, settings and your \
+                     files were not touched.")
+        } else {
+            "Already clean. Pairing, settings and your files were not \
+             touched.".to_string()
+        },
+    });
+    state.lock().last_storage_cleanup = Some(result.clone());
+    result
+}
+
+fn wait_saved_file(state: &Arc<ServerState>, name: &str, since: u64, timeout_ms: u64) -> bool {
+    let deadline = now_ms() + timeout_ms;
+    loop {
+        {
+            let inner = state.lock();
+            if inner
+                .saved_files
+                .iter()
+                .any(|(n, at)| n == name && *at >= since.saturating_sub(1000))
+            {
+                return true;
+            }
+        }
+        // Also accept the file already sitting in Downloads fresh.
+        let path = sysinfo::downloads_dir().join(safe_file_name(name));
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(d) = modified.duration_since(UNIX_EPOCH) {
+                    if d.as_millis() as u64 >= since.saturating_sub(1000) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if now_ms() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn local_route(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    let p = req.path.as_str();
+    let method = req.method.as_str();
+
+    match (method, p) {
+        ("GET", "/api/health") => {
+            return ok_json(json!({
+                "ok": true, "app": "MyDesk", "version": app_version(),
+                "versionCode": 1, "rebuild": 1, "tauri": true,
+                "port": state.port,
+            }));
+        }
+        ("GET", "/api/settings") => {
+            let inner = state.lock();
+            let mut out = inner.settings.clone();
+            out.insert(
+                "bluetoothConnectRequestAt".to_string(),
+                json!(inner.bluetooth_connect_request_at),
+            );
+            return ok_json(Value::Object(out));
+        }
+        ("POST", "/api/settings") => {
+            let patch = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let mut inner = state.lock();
+            let before_auto_phone = inner
+                .settings
+                .get("autoUpdatePhone")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            sanitize_settings_patch(&mut inner, &patch);
+            if let Some(v) = patch.get("autoStartSync").and_then(|v| v.as_bool()) {
+                inner.sync_enabled = v;
+            }
+            if patch.get("callControl").and_then(|v| v.as_bool()).is_some() {
+                let enabled = inner
+                    .settings
+                    .get("callControl")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                inner.add_command(
+                    "phone",
+                    "set_call_control",
+                    json!({"enabled": enabled}),
+                );
+            }
+            let now_auto_phone = inner
+                .settings
+                .get("autoUpdatePhone")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if now_auto_phone && !before_auto_phone {
+                inner.add_command("phone", "update_check", json!({}));
+            }
+            let out = Value::Object(inner.settings.clone());
+            drop(inner);
+            state.notify();
+            return ok_json(out);
+        }
+        ("GET", "/api/local/state") => return ok_json(local_state(state)),
+        ("POST", "/api/local/connect-device") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let device = d.get("device").and_then(|v| v.as_str()).unwrap_or("phone");
+            let result = connect_to_device(state, device, &d);
+            let status = if result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                200
+            } else {
+                400
+            };
+            return json_response(status, result);
+        }
+        ("POST", "/api/local/connect-request/respond") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let device_id = d.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+            let allow = d.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
+            return match respond_connect_request(state, device_id, allow) {
+                Ok(v) => ok_json(v),
+                Err(e) => err_json(400, &e),
+            };
+        }
+        ("POST", "/api/local/disconnect-pc") => {
+            drain_body(body);
+            let mut inner = state.lock();
+            inner.forget_allowed(Some("pc"));
+            let gen = inner.outgoing_gen.entry("pc".to_string()).or_insert(0);
+            *gen += 1;
+            inner.pc_pairing_code = String::new();
+            inner.pc_crypto = None;
+            inner.pc_last_seen = 0;
+            inner.save_pairing();
+            inner.set_live_status(
+                "Windows PC disconnected",
+                "Tap Connect and Allow on the PC to reconnect",
+                false,
+                false,
+                3000,
+                "",
+            );
+            inner.log_line(
+                "Windows PC disconnected from this Mac — reconnect needs \
+                 Connect + Allow on the PC"
+                    .to_string(),
+            );
+            return ok_json(json!({"ok": true,
+                                  "message": "Windows PC disconnected"}));
+        }
+        ("POST", "/api/local/find-phone") => {
+            drain_body(body);
+            let (connected, detected_name) = {
+                let inner = state.lock();
+                (
+                    inner.phone_connected(),
+                    inner
+                        .detected_phone
+                        .as_ref()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_default(),
+                )
+            };
+            if connected {
+                return ok_json(json!({"ok": true, "connected": true,
+                                      "detected": true, "device": detected_name,
+                                      "message": "Phone is already connected"}));
+            }
+            broadcast_discovery(state);
+            let found = wait_for_detected(state, "phone", 2600);
+            return match found {
+                Some(d) => ok_json(json!({
+                    "ok": true, "connected": false, "detected": true,
+                    "device": d.name, "ip": d.ip,
+                    "message": format!("{} found on this Wi-Fi — tap Connect", d.name),
+                })),
+                None => ok_json(json!({
+                    "ok": false, "connected": false, "detected": false,
+                    "error": "No phone found yet. Keep MyDesk Plus open on \
+                              your phone on the same Wi-Fi, then try again.",
+                })),
+            };
+        }
+        ("GET", "/api/local/task-manager") => {
+            let mut data = task_manager_data(state, false);
+            data["ok"] = json!(true);
+            return ok_json(data);
+        }
+        ("GET", "/api/local/storage") => return ok_json(storage_status(state)),
+        ("POST", "/api/local/storage/clean") => {
+            drain_body(body);
+            return ok_json(storage_clean(state));
+        }
+        ("POST", "/api/local/reveal-file") => {
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            let raw = d.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let downloads = sysinfo::downloads_dir();
+            let root = downloads
+                .canonicalize()
+                .unwrap_or_else(|_| downloads.clone());
+            let target = PathBuf::from(raw);
+            let canonical = target.canonicalize().ok();
+            let inside = canonical
+                .as_ref()
+                .map(|c| c.starts_with(&root) && c != &root)
+                .unwrap_or(false);
+            if !inside {
+                return ok_json(json!({"ok": false,
+                                      "error": "File not found in Downloads."}));
+            }
+            let target = canonical.unwrap();
+            return match sysinfo::reveal_file(&target) {
+                Ok(()) => ok_json(json!({"ok": true,
+                                         "path": target.display().to_string()})),
+                Err(e) => ok_json(json!({"ok": false, "error": e})),
+            };
+        }
+        ("POST", "/api/local/clip") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let text = d.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            {
+                let mut inner = state.lock();
+                let token = inner
+                    .crypto
+                    .enc_obj(&json!({"text": text, "from": sysinfo::hostname()}));
+                if inner.clip_enc.as_deref() != Some(&token) {
+                    inner.clip_enc = Some(token);
+                    inner.clip_seq += 1;
+                }
+                if !text.trim().is_empty() {
+                    inner.add_clipboard_history(&text, "mac");
+                }
+                inner.log_line("Clipboard sent to phone".to_string());
+            }
+            let _ = sysinfo::clip_set(&text);
+            return ok_json(json!({"ok": true}));
+        }
+        ("GET", "/api/local/clipboard-history") => {
+            let inner = state.lock();
+            return ok_json(json!({"ok": true, "items": inner.clipboard_history}));
+        }
+        ("POST", "/api/local/clipboard-history/clear") => {
+            drain_body(body);
+            let mut inner = state.lock();
+            inner.clipboard_history.clear();
+            inner.save_clipboard_history();
+            inner.log_line("Clipboard history cleared".to_string());
+            return ok_json(json!({"ok": true, "items": []}));
+        }
+        ("POST", "/api/local/clipboard-history/copy") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let mut text = d.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if text.is_empty() {
+                if let Some(id) = d.get("id").and_then(|i| i.as_u64()) {
+                    let inner = state.lock();
+                    text = inner
+                        .clipboard_history
+                        .iter()
+                        .find(|i| i.get("id").and_then(|x| x.as_u64()) == Some(id))
+                        .and_then(|i| i.get("text"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+            if text.is_empty() {
+                return err_json(400, "Nothing to copy — choose a history item first");
+            }
+            if !sysinfo::clip_set(&text) {
+                return ok_json(json!({"ok": false,
+                    "error": "Could not copy to this Mac clipboard"}));
+            }
+            let mut inner = state.lock();
+            let token = inner
+                .crypto
+                .enc_obj(&json!({"text": text, "from": sysinfo::hostname()}));
+            inner.clip_enc = Some(token);
+            inner.clip_seq += 1;
+            return ok_json(json!({"ok": true}));
+        }
+        ("POST", "/api/local/notification-reply") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let key = d.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string();
+            let text = d
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if key.is_empty() || text.is_empty() {
+                return ok_json(json!({"ok": false, "error": "Write a reply first."}));
+            }
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected, so the reply cannot \
+                              be sent yet."}));
+            }
+            let (since, found) = {
+                let mut inner = state.lock();
+                let since = inner
+                    .notif_reply_result
+                    .as_ref()
+                    .and_then(|r| r.get("at"))
+                    .and_then(|a| a.as_u64())
+                    .unwrap_or(0);
+                let all: Vec<Value> = inner
+                    .notifications_plain()
+                    .into_iter()
+                    .chain(inner.notification_history_plain())
+                    .collect();
+                let found = all
+                    .into_iter()
+                    .find(|n| n.get("key").and_then(|k| k.as_str()) == Some(&key))
+                    .unwrap_or_else(|| json!({}));
+                (since, found)
+            };
+            if let Err(e) = queue_command(
+                state,
+                "notification_reply",
+                json!({
+                    "key": key, "text": text,
+                    "package": found.get("package").and_then(|v| v.as_str()).unwrap_or(""),
+                    "title": found.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    "textBody": found.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                }),
+                "phone",
+            ) {
+                return ok_json(json!({"ok": false, "error": e}));
+            }
+            // Wait for the phone to confirm (12 s, like server.js).
+            let deadline = now_ms() + 12_000;
+            loop {
+                {
+                    let inner = state.lock();
+                    if let Some(result) = &inner.notif_reply_result {
+                        if result.get("at").and_then(|a| a.as_u64()).unwrap_or(0) > since {
+                            return ok_json(json!({
+                                "ok": result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                                "error": result.get("error").and_then(|v| v.as_str()).unwrap_or(""),
+                            }));
+                        }
+                    }
+                }
+                if now_ms() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            return ok_json(json!({"ok": false,
+                "error": "The phone did not confirm the reply. Check the \
+                          app on the phone before sending again."}));
+        }
+        ("POST", "/api/local/notification-dismiss") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let connected = state.lock().phone_connected();
+            if d.get("all").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let keys: Vec<String> = {
+                    let mut inner = state.lock();
+                    let crypto = inner.crypto.clone();
+                    let mut keys = Vec::new();
+                    for tok in std::mem::take(&mut inner.notifications_enc) {
+                        if let Some(n) = crypto.dec_obj(&tok) {
+                            if let Some(k) = n.get("key").and_then(|k| k.as_str()) {
+                                keys.push(k.to_string());
+                                inner
+                                    .dismissed_notifs
+                                    .insert(format!("key:{k}"), now_ms());
+                            }
+                            inner.dismissed_notifs.insert(notif_sig(&n), now_ms());
+                        }
+                    }
+                    inner.save_notifications();
+                    keys
+                };
+                if connected {
+                    let unique: HashSet<&String> = keys.iter().collect();
+                    for key in unique {
+                        let _ = queue_command(
+                            state,
+                            "notification_dismiss",
+                            json!({"key": key}),
+                            "phone",
+                        );
+                    }
+                }
+                return ok_json(json!({"ok": true, "removed": keys.len()}));
+            }
+            let key = d.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string();
+            let keys = {
+                let mut inner = state.lock();
+                inner.dismiss_notification(&key, &d, true)
+            };
+            if connected {
+                let mut all: Vec<String> = keys.clone();
+                if !key.is_empty() && !all.contains(&key) {
+                    all.push(key);
+                }
+                for k in all {
+                    let _ = queue_command(
+                        state,
+                        "notification_dismiss",
+                        json!({"key": k}),
+                        "phone",
+                    );
+                }
+            }
+            return ok_json(json!({"ok": true, "removed": keys.len()}));
+        }
+        ("POST", "/api/local/command") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action").and_then(|a| a.as_str()).unwrap_or("");
+            let target = d.get("target").and_then(|a| a.as_str()).unwrap_or("phone");
+            let data = d.get("data").cloned().unwrap_or_else(|| json!({}));
+            return match queue_command(state, action, data, target) {
+                Ok(v) => {
+                    state.lock().log_line(format!(
+                        "Command sent to {target}: {action}"
+                    ));
+                    ok_json(v)
+                }
+                Err(e) => err_json(400, &e),
+            };
+        }
+        ("POST", "/api/local/volume") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected — volume was not \
+                              changed. Keep MyDesk open on the phone."}));
+            }
+            let current = {
+                let inner = state.lock();
+                devices_plain(&inner)
+                    .iter()
+                    .find_map(|dev| {
+                        dev.get("volumePercent")
+                            .and_then(|v| v.as_f64())
+                            .or_else(|| {
+                                dev.get("musicVolumePercent").and_then(|v| v.as_f64())
+                            })
+                    })
+            };
+            let target = if let Some(p) = d.get("percent").and_then(|v| v.as_f64()) {
+                p.round() as i64
+            } else {
+                let delta = if d.get("delta").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
+                    10
+                } else {
+                    -10
+                };
+                let cur = current
+                    .map(|c| (c / 10.0).round() as i64 * 10)
+                    .unwrap_or(50);
+                cur + delta
+            }
+            .clamp(0, 100);
+            let send = |state: &Arc<ServerState>| {
+                let mut inner = state.lock();
+                inner.add_command(
+                    "phone",
+                    "volume_set",
+                    json!({"percent": target, "volume": target,
+                           "value": target, "volumePercent": target}),
+                );
+                drop(inner);
+                state.notify();
+            };
+            send(state);
+            // One delayed repeat in case a poll was missed.
+            let state2 = state.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1200));
+                let mut inner = state2.lock();
+                inner.add_command(
+                    "phone",
+                    "volume_set",
+                    json!({"percent": target, "volume": target,
+                           "value": target, "volumePercent": target}),
+                );
+                drop(inner);
+                state2.notify();
+            });
+            let mut inner = state.lock();
+            inner.set_live_status(
+                &format!("Phone volume {target}%"),
+                "Sent to your phone just now",
+                true,
+                false,
+                3000,
+                "",
+            );
+            return ok_json(json!({"ok": true, "percent": target}));
+        }
+        ("POST", "/api/local/sync") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let mut inner = state.lock();
+            inner.sync_enabled = d
+                .get("on")
+                .and_then(|v| v.as_bool())
+                .or_else(|| d.get("enabled").and_then(|v| v.as_bool()))
+                .unwrap_or(!inner.sync_enabled);
+            let enabled = inner.sync_enabled;
+            inner.log_line(format!(
+                "Sync {}",
+                if enabled { "started" } else { "stopped" }
+            ));
+            return ok_json(json!({"ok": true, "syncEnabled": enabled}));
+        }
+        _ => {}
+    }
+    local_route2(state, req, body)
+}
+
+fn mime_for(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "apk" => "application/vnd.android.package-archive",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+fn local_route2(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    let p = req.path.as_str();
+    let method = req.method.as_str();
+
+    match (method, p) {
+        // Mac -> phone file send (streamed, encrypted staging).
+        ("POST", "/api/local/upload") => {
+            let raw_name = req
+                .header("x-file-path")
+                .or_else(|| req.header("x-file-name"))
+                .map(|s| url_decode(s))
+                .unwrap_or_else(|| req.query_get("name"));
+            if safe_rel_path(&raw_name).is_empty() {
+                return err_json(400, "A file name is required");
+            }
+            let tmp = std::env::temp_dir().join(format!(
+                "mydesk-upload-{}-{}",
+                std::process::id(),
+                crate::crypto::random_hex(4)
+            ));
+            let size = match body.copy_to_file(&tmp, false) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return ok_json(json!({"ok": false,
+                        "error": format!("File could not be sent: {e}")}));
+                }
+            };
+            let result = store_shared_file(state, &raw_name, &tmp);
+            let _ = std::fs::remove_file(&tmp);
+            return match result {
+                Ok(saved) => {
+                    let mut inner = state.lock();
+                    inner.set_live_status(
+                        &format!("File sent to phone: {saved}"),
+                        "Saved in the phone Downloads folder",
+                        true,
+                        false,
+                        3000,
+                        "",
+                    );
+                    inner.log_line(format!(
+                        "File sent to phone: {saved} ({} KB)",
+                        size / 1024
+                    ));
+                    ok_json(json!({"ok": true, "name": saved, "size": size}))
+                }
+                Err(e) => ok_json(json!({"ok": false,
+                    "error": format!("File could not be sent: {e}")})),
+            };
+        }
+        ("GET", "/api/local/download") => {
+            let name = safe_file_name(&req.query_get("name"));
+            if name.is_empty() {
+                return err_json(400, "A file name is required");
+            }
+            let in_downloads = sysinfo::downloads_dir().join(&name);
+            let path = if in_downloads.exists() {
+                in_downloads
+            } else {
+                // Decrypt the staging blob to a temp file first.
+                let (crypto, id) = {
+                    let inner = state.lock();
+                    (inner.crypto.clone(), inner.crypto.file_id(&name))
+                };
+                let Some(blob) = blob_path(&id) else {
+                    return err_json(404, "not found");
+                };
+                if !blob.exists() {
+                    return err_json(404, "not found");
+                }
+                let tmp = sysinfo::cache_dir().join("download").join(&name);
+                if decrypt_blob_to_file(&crypto, &blob, &tmp).is_err() {
+                    return err_json(404, "not found");
+                }
+                tmp
+            };
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            return Response::File {
+                status: 200,
+                path,
+                start: 0,
+                len: size,
+                content_type: mime_for(&name).to_string(),
+                download_name: Some(name),
+                total: size,
+            };
+        }
+        ("GET", "/api/local/my-files") => {
+            let downloads = sysinfo::downloads_dir();
+            let mut files: Vec<Value> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&downloads) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            files.push(json!({
+                                "name": name,
+                                "size": meta.len(),
+                                "mtime": meta.modified().ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs()).unwrap_or(0),
+                                "source": "mac",
+                            }));
+                        }
+                    }
+                }
+            }
+            files.sort_by_key(|f| {
+                std::cmp::Reverse(f.get("mtime").and_then(|m| m.as_u64()).unwrap_or(0))
+            });
+            return ok_json(json!({
+                "ok": true,
+                "folder": downloads.display().to_string(),
+                "files": files,
+            }));
+        }
+        ("GET", "/api/local/device-files") => {
+            let req_path = req.query_get("path");
+            let connected = state.lock().phone_connected();
+            let needs_access = {
+                let inner = state.lock();
+                devices_plain(&inner)
+                    .iter()
+                    .find_map(|d| d.get("allFilesAccess").and_then(|v| v.as_bool()))
+                    .map(|v| !v)
+                    .unwrap_or(false)
+            };
+            if !connected {
+                return ok_json(json!({
+                    "ok": false, "connected": false, "files": [],
+                    "path": req_path,
+                    "needsAllFilesAccess": needs_access,
+                    "error": "Phone is not connected. Keep MyDesk open on \
+                              the phone on the same Wi-Fi, then try again.",
+                }));
+            }
+            // Ask the phone, wait for its phone_files reply (retry a
+            // few times like server.js; Bluetooth can be slow).
+            for attempt in 0..3 {
+                let since = state
+                    .lock()
+                    .phone_files
+                    .get("at")
+                    .and_then(|a| a.as_u64())
+                    .unwrap_or(0);
+                let _ = queue_command(
+                    state,
+                    "phone_files_request",
+                    json!({"path": req_path}),
+                    "phone",
+                );
+                let wait_ms = [6000, 10000, 12000][attempt];
+                let deadline = now_ms() + wait_ms;
+                loop {
+                    {
+                        let inner = state.lock();
+                        let at = inner
+                            .phone_files
+                            .get("at")
+                            .and_then(|a| a.as_u64())
+                            .unwrap_or(0);
+                        let got_path = inner
+                            .phone_files
+                            .get("path")
+                            .and_then(|p| p.as_str())
+                            .unwrap_or("")
+                            .trim_matches('/')
+                            .to_string();
+                        if at > since && got_path == req_path.trim_matches('/') {
+                            let got = inner.phone_files.clone();
+                            let error = got
+                                .get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            return ok_json(json!({
+                                "ok": error.is_empty(),
+                                "connected": true,
+                                "files": got.get("files").cloned()
+                                    .unwrap_or_else(|| json!([])),
+                                "path": got.get("path").cloned()
+                                    .unwrap_or_else(|| json!(req_path)),
+                                "needsAllFilesAccess": got
+                                    .get("needsAllFilesAccess")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                "error": error,
+                            }));
+                        }
+                    }
+                    if now_ms() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            return ok_json(json!({
+                "ok": false, "connected": true, "files": [],
+                "path": req_path,
+                "needsAllFilesAccess": needs_access,
+                "error": "Phone did not send its storage list. Open MyDesk \
+                          on the phone, then try again.",
+            }));
+        }
+        ("POST", "/api/local/device-file-save") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let name = safe_file_name(d.get("name").and_then(|n| n.as_str()).unwrap_or(""));
+            if name.is_empty() {
+                return err_json(400, "A file name is required");
+            }
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false, "saved": false,
+                    "error": "Phone is not connected. Keep MyDesk open on \
+                              the phone on the same Wi-Fi, then try again."}));
+            }
+            let since = now_ms();
+            {
+                let mut inner = state.lock();
+                inner.set_live_status(
+                    &format!("Copying from phone: {name}"),
+                    "Copying to Mac Downloads…",
+                    true,
+                    true,
+                    3000,
+                    "",
+                );
+            }
+            let _ = queue_command(
+                state,
+                "phone_file_request",
+                json!({
+                    "name": name,
+                    "path": d.get("path").and_then(|p| p.as_str()).unwrap_or(""),
+                    "dir": d.get("dir").and_then(|v| v.as_bool()).unwrap_or(false),
+                }),
+                "phone",
+            );
+            if wait_saved_file(state, &name, since, 20_000) {
+                let full = sysinfo::downloads_dir().join(&name);
+                return ok_json(json!({
+                    "ok": true, "saved": true,
+                    "path": full.display().to_string(),
+                    "message": format!("Saved on this Mac: {}", full.display()),
+                }));
+            }
+            return ok_json(json!({
+                "ok": true, "saved": false, "pending": true,
+                "message": format!(
+                    "{name} is on its way from the phone — it will save \
+                     automatically in {} and appear in My Files.",
+                    sysinfo::downloads_dir().display()),
+            }));
+        }
+        // Change 28: phone storage file -> Mac relay -> Windows PC
+        // Downloads (PC receiver POST /api/save-to-pc).
+        ("POST", "/api/local/device-file-to-pc") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            return device_file_to_pc(state, &d);
+        }
+        ("POST", "/api/local/device-file-preview") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let name = safe_file_name(d.get("name").and_then(|n| n.as_str()).unwrap_or(""));
+            if name.is_empty() || !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                                      "error": "Phone is not connected."}));
+            }
+            let preview_path = sysinfo::cache_dir().join("preview").join(&name);
+            let since = now_ms();
+            let _ = queue_command(
+                state,
+                "phone_file_request",
+                json!({
+                    "name": format!(".mydesk-preview-{name}"),
+                    "path": d.get("path").and_then(|p| p.as_str()).unwrap_or(""),
+                    "preview": true,
+                }),
+                "phone",
+            );
+            let deadline = now_ms() + 30_000;
+            loop {
+                if preview_path.exists() {
+                    if let Ok(meta) = std::fs::metadata(&preview_path) {
+                        let fresh = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as u64 >= since.saturating_sub(1000))
+                            .unwrap_or(false);
+                        if fresh && meta.len() > 0 {
+                            return ok_json(json!({
+                                "ok": true,
+                                "url": format!("/api/local/preview-file?name={}",
+                                               url_encode(&name)),
+                            }));
+                        }
+                    }
+                }
+                if now_ms() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            return ok_json(json!({"ok": false,
+                "error": "Preview did not arrive from the phone. Keep \
+                          MyDesk open on the phone and try again."}));
+        }
+        ("GET", "/api/local/preview-file") => {
+            let name = safe_file_name(&req.query_get("name"));
+            let path = sysinfo::cache_dir().join("preview").join(&name);
+            if name.is_empty() || !path.exists() {
+                return err_json(404, "not found");
+            }
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            return Response::File {
+                status: 200,
+                path,
+                start: 0,
+                len: size,
+                content_type: mime_for(&name).to_string(),
+                download_name: None,
+                total: size,
+            };
+        }
+        ("GET", "/api/local/wallpaper") => {
+            let inner = state.lock();
+            return match &inner.phone_wallpaper {
+                Some((data, _)) => Response::Bytes {
+                    status: 200,
+                    content_type: "image/jpeg".to_string(),
+                    body: data.clone(),
+                    extra: Vec::new(),
+                },
+                None => err_json(404, "No phone wallpaper yet"),
+            };
+        }
+        ("POST", "/api/local/tool") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let tool = req
+                .header("x-tool")
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    d.get("tool").and_then(|t| t.as_str()).map(|s| s.to_string())
+                })
+                .unwrap_or_default();
+            return run_local_tool(state, &tool, &d);
+        }
+        ("POST", "/api/local/tool-save") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let pending_id = d
+                .get("pendingId")
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
+            let destination = d
+                .get("destination")
+                .and_then(|p| p.as_str())
+                .unwrap_or("mac")
+                .to_string();
+            let item = {
+                let mut inner = state.lock();
+                let now = now_ms();
+                inner
+                    .pending_tools
+                    .retain(|_, (_, _, at)| now - *at <= 30 * 60 * 1000);
+                inner.pending_tools.remove(&pending_id)
+            };
+            let Some((name, data, _)) = item else {
+                return err_json(400, "Nothing to save — process the file again");
+            };
+            if destination == "phone" {
+                return match store_shared_bytes(state, &name, &data) {
+                    Ok(saved) => {
+                        let connected = state.lock().phone_connected();
+                        ok_json(json!({
+                            "ok": true, "files": [saved],
+                            "message": if connected {
+                                format!("Saved to Phone: {saved}")
+                            } else {
+                                format!("Phone is disconnected — will save \
+                                         to Phone Downloads when it \
+                                         connects: {saved}")
+                            },
+                        }))
+                    }
+                    Err(e) => err_json(400, &e),
+                };
+            }
+            // Save to Mac Downloads, never overwriting silently.
+            let downloads = sysinfo::downloads_dir();
+            let _ = std::fs::create_dir_all(&downloads);
+            let (stem, ext) = match name.rfind('.') {
+                Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+                _ => (name.clone(), String::new()),
+            };
+            let mut dest = downloads.join(&name);
+            let mut final_name = name.clone();
+            for n in 1..10000 {
+                if !dest.exists() {
+                    break;
+                }
+                final_name = format!("{stem} ({n}){ext}");
+                dest = downloads.join(&final_name);
+            }
+            return match std::fs::write(&dest, &data) {
+                Ok(()) => ok_json(json!({
+                    "ok": true, "files": [final_name],
+                    "message": format!("Saved to Mac Downloads: {final_name}"),
+                })),
+                Err(e) => err_json(500, &format!("Save failed: {e}")),
+            };
+        }
+        ("GET", "/api/local/desktop-mode/status") => {
+            return ok_json(state.desktop.status());
+        }
+        ("POST", "/api/local/desktop-mode/start") => {
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            let result = state.desktop.start(&d);
+            let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            state.lock().log_line(format!(
+                "Desktop Mode start: {}",
+                if ok {
+                    result
+                        .get("serial")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("open")
+                        .to_string()
+                } else {
+                    result
+                        .get("error")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("failed")
+                        .to_string()
+                }
+            ));
+            return ok_json(result);
+        }
+        ("POST", "/api/local/desktop-mode/stop") => {
+            drain_body(body);
+            return ok_json(state.desktop.stop());
+        }
+        ("POST", "/api/local/contacts") => {
+            drain_body(body);
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected."}));
+            }
+            let _ = queue_command(state, "phone_contacts_request", json!({}), "phone");
+            return ok_json(json!({"ok": true}));
+        }
+        ("POST", "/api/local/recents") => {
+            drain_body(body);
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected."}));
+            }
+            let _ = queue_command(state, "phone_recents_request", json!({}), "phone");
+            return ok_json(json!({"ok": true}));
+        }
+        ("GET", "/api/local/apps") => {
+            let inner = state.lock();
+            return ok_json(json!({
+                "ok": true,
+                "apps": inner.phone_apps.get("apps").cloned()
+                    .unwrap_or_else(|| json!([])),
+                "at": inner.phone_apps.get("at").cloned().unwrap_or(json!(0)),
+                "error": inner.phone_apps.get("error").cloned().unwrap_or(json!("")),
+            }));
+        }
+        ("POST", "/api/local/apps/launch") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let package = d.get("package").and_then(|p| p.as_str()).unwrap_or("");
+            return match queue_command(
+                state,
+                "app_launch",
+                json!({"package": package}),
+                "phone",
+            ) {
+                Ok(v) => ok_json(v),
+                Err(e) => err_json(400, &e),
+            };
+        }
+        ("GET", "/api/local/mirror") => {
+            let since = req.query_get("since").parse::<u64>().unwrap_or(0);
+            // Short long-poll for a fresh frame.
+            let deadline = now_ms() + 1500;
+            loop {
+                {
+                    let inner = state.lock();
+                    let seq = inner.mirror_frame.as_ref().map(|f| f.4).unwrap_or(0);
+                    if seq > since || now_ms() >= deadline {
+                        let (image, width, height, at) =
+                            match &inner.mirror_frame {
+                                Some((data, w, h, at, _)) if seq > since => (
+                                    crate::tools::encode_base64(data),
+                                    *w,
+                                    *h,
+                                    *at,
+                                ),
+                                _ => (String::new(), 0, 0, 0),
+                            };
+                        return ok_json(json!({
+                            "ok": true,
+                            "state": inner.mirror_status.get("state")
+                                .cloned().unwrap_or(json!("stopped")),
+                            "message": inner.mirror_status.get("message")
+                                .cloned().unwrap_or(json!("")),
+                            "seq": seq, "at": at,
+                            "width": width, "height": height,
+                            "image": image,
+                        }));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        ("POST", "/api/local/mirror") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action").and_then(|a| a.as_str()).unwrap_or("");
+            return match action {
+                "start" => {
+                    if !state.lock().phone_connected() {
+                        return ok_json(json!({"ok": false,
+                            "error": "Phone is not connected."}));
+                    }
+                    let _ = queue_command(state, "mirror_start", json!({}), "phone");
+                    let mut inner = state.lock();
+                    inner.mirror_status = json!({
+                        "state": "starting", "message": "", "at": now_ms(),
+                    });
+                    ok_json(json!({"ok": true, "state": "starting"}))
+                }
+                "stop" => {
+                    let _ = queue_command(state, "mirror_stop", json!({}), "phone");
+                    let mut inner = state.lock();
+                    inner.mirror_status = json!({
+                        "state": "stopped", "message": "", "at": now_ms(),
+                    });
+                    ok_json(json!({"ok": true, "state": "stopped"}))
+                }
+                "input" => {
+                    let data = d.get("data").cloned().unwrap_or_else(|| d.clone());
+                    match queue_command(state, "mirror_input", data, "phone") {
+                        Ok(v) => ok_json(v),
+                        Err(e) => err_json(400, &e),
+                    }
+                }
+                _ => err_json(400, "Unknown mirror action"),
+            };
+        }
+        ("POST", "/api/local/call-dial") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            if !state
+                .lock()
+                .settings
+                .get("callControl")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+            {
+                return ok_json(json!({"ok": false,
+                    "error": "Call control is turned off in Settings."}));
+            }
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected, so the call cannot \
+                              be dialled yet."}));
+            }
+            let number = d
+                .get("number")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let queued = queue_call_command(state, &format!("dial:{number}"));
+            return match queued {
+                Some(q) => {
+                    let mut inner = state.lock();
+                    inner.call_audio.active = true;
+                    inner.call_audio.session += 1;
+                    inner.set_live_status(
+                        &format!("Call in progress — {number}"),
+                        "Mac microphone and Mac speaker · End, Speaker or Mute here",
+                        true,
+                        true,
+                        3000,
+                        "",
+                    );
+                    ok_json(json!({"ok": true, "queued": q, "number": number}))
+                }
+                None => ok_json(json!({"ok": false,
+                    "error": "Enter a valid phone number to dial."})),
+            };
+        }
+        ("POST", "/api/local/call-command") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action").and_then(|a| a.as_str()).unwrap_or("");
+            return match queue_call_command(state, action) {
+                Some(q) => ok_json(json!({"ok": true, "queued": q})),
+                None => ok_json(json!({"ok": false,
+                    "error": "Unknown call command."})),
+            };
+        }
+        ("POST", "/api/local/call-audio/start") => {
+            drain_body(body);
+            let mut inner = state.lock();
+            if !inner.call_audio.active {
+                inner.call_audio.active = true;
+                inner.call_audio.session += 1;
+                inner.call_audio.mac_chunks.clear();
+                inner.call_audio.phone_chunks.clear();
+                inner.call_audio.route = "starting".to_string();
+            }
+            let session = inner.call_audio.session;
+            drop(inner);
+            let _ = queue_call_command(state, "audio_mac_on");
+            return ok_json(json!({"ok": true, "active": true, "session": session}));
+        }
+        ("POST", "/api/local/call-audio/stop") => {
+            drain_body(body);
+            {
+                let mut inner = state.lock();
+                inner.call_audio.active = false;
+                inner.call_audio.mac_chunks.clear();
+                inner.call_audio.phone_chunks.clear();
+                inner.call_audio.route = String::new();
+            }
+            let _ = queue_call_command(state, "audio_mac_off");
+            return ok_json(json!({"ok": true, "active": false}));
+        }
+        ("POST", "/api/local/call-audio/mic") => {
+            // Raw PCM16 from the Mac UI microphone.
+            let pcm = match body.read_all(1024 * 1024) {
+                Ok(b) => b,
+                Err(e) => return err_json(400, &e),
+            };
+            let mut inner = state.lock();
+            if !inner.call_audio.active || pcm.is_empty() {
+                return ok_json(json!({"ok": false, "active": inner.call_audio.active}));
+            }
+            let data = if inner.call_audio.mac_muted {
+                vec![0u8; pcm.len()]
+            } else {
+                pcm
+            };
+            inner.call_audio.mac_seq += 1;
+            let seq = inner.call_audio.mac_seq;
+            inner.call_audio.mac_chunks.push((seq, now_ms(), data));
+            let cut = now_ms().saturating_sub(2000);
+            inner.call_audio.mac_chunks.retain(|(_, at, _)| *at >= cut);
+            return ok_json(json!({"ok": true, "seq": seq}));
+        }
+        ("GET", "/api/local/call-audio/phone") => {
+            let since = req.query_get("since").parse::<u64>().unwrap_or(0);
+            let inner = state.lock();
+            let chunks: Vec<Value> = inner
+                .call_audio
+                .phone_chunks
+                .iter()
+                .filter(|(seq, _, _)| *seq > since)
+                .map(|(seq, _, pcm)| {
+                    json!({"seq": seq, "pcm": crate::tools::encode_base64(pcm)})
+                })
+                .collect();
+            return ok_json(json!({
+                "ok": true, "active": inner.call_audio.active,
+                "session": inner.call_audio.session,
+                "route": inner.call_audio.route,
+                "error": inner.call_audio.error,
+                "chunks": chunks,
+            }));
+        }
+        ("GET", "/api/local/permissions") => {
+            // Real check where the OS allows it; otherwise null
+            // (UI shows "unknown", never a fake ON).
+            #[cfg(target_os = "macos")]
+            {
+                let accessibility = sysinfo::run_capture(
+                    "osascript",
+                    &[
+                        "-e",
+                        "tell application \"System Events\" to return UI elements enabled",
+                    ],
+                    4000,
+                )
+                .map(|out| out.trim() == "true");
+                return ok_json(json!({
+                    "ok": true,
+                    "screen": Value::Null,
+                    "accessibility": accessibility,
+                }));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return ok_json(json!({
+                    "ok": true, "screen": Value::Null,
+                    "accessibility": Value::Null,
+                }));
+            }
+        }
+        ("POST", "/api/local/permissions/open") => {
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            let which = if d.get("which").and_then(|w| w.as_str()) == Some("accessibility") {
+                "accessibility"
+            } else {
+                "screen"
+            };
+            #[cfg(target_os = "macos")]
+            {
+                let url = if which == "accessibility" {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                } else {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                };
+                let _ = sysinfo::spawn_detached("open", &[url]);
+                return ok_json(json!({
+                    "ok": true, "which": which,
+                    "message": "System Settings opened — turn MyDesk ON, \
+                                then quit and reopen MyDesk.",
+                }));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = which;
+                return not_implemented();
+            }
+        }
+        ("GET", "/api/local/unlock-password") => {
+            return ok_json(json!({"ok": true, "saved": unlock_password_saved()}));
+        }
+        ("POST", "/api/local/unlock-password") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let password = d
+                .get("password")
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
+            #[cfg(target_os = "macos")]
+            {
+                if password.is_empty() {
+                    let _ = sysinfo::run_capture(
+                        "security",
+                        &["delete-generic-password", "-s", "MyDesk Plus Unlock"],
+                        5000,
+                    );
+                    return ok_json(json!({"ok": true, "saved": false}));
+                }
+                let saved = sysinfo::run_capture(
+                    "security",
+                    &[
+                        "add-generic-password",
+                        "-U",
+                        "-s",
+                        "MyDesk Plus Unlock",
+                        "-a",
+                        "mydesk",
+                        "-w",
+                        &password,
+                    ],
+                    5000,
+                )
+                .is_some()
+                    && unlock_password_saved_uncached();
+                return ok_json(json!({"ok": saved, "saved": saved}));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = password;
+                return not_implemented();
+            }
+        }
+        ("POST", "/api/local/app-quit") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let name = d.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let force = d.get("force").and_then(|f| f.as_bool()).unwrap_or(false);
+            return match quit_app(name, force) {
+                Ok(message) => ok_json(json!({"ok": true, "message": message})),
+                Err(e) => ok_json(json!({"ok": false, "error": e})),
+            };
+        }
+        ("POST", "/api/local/file-permission") => {
+            drain_body(body);
+            let home = sysinfo::home_dir();
+            let mut results = Map::new();
+            let mut ok_count = 0;
+            for name in ["Downloads", "Documents", "Desktop"] {
+                let ok = std::fs::read_dir(home.join(name)).is_ok();
+                if ok {
+                    ok_count += 1;
+                }
+                results.insert(name.to_string(), json!(ok));
+            }
+            let message = if ok_count == 3 {
+                "File access allowed ✓ (Downloads, Documents, Desktop)".to_string()
+            } else if ok_count > 0 {
+                "File access allowed for some folders — allow the rest in \
+                 macOS Settings > Privacy"
+                    .to_string()
+            } else {
+                "File access not allowed — tap Allow when macOS asks, or \
+                 allow MyDesk Plus in macOS Settings > Privacy & Security \
+                 > Files and Folders"
+                    .to_string()
+            };
+            return ok_json(json!({
+                "ok": ok_count > 0, "results": results, "message": message,
+            }));
+        }
+        ("POST", "/api/local/transfer-cancel") => {
+            drain_body(body);
+            cancel_transfer(state, "mac");
+            let _ = queue_command(state, "transfer_cancel", json!({}), "phone");
+            return ok_json(json!({"ok": true,
+                                  "message": "Transfer cancelled"}));
+        }
+        ("POST", "/api/local/bluetooth-status") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let mut inner = state.lock();
+            inner.bluetooth_bridge = json!({
+                "connected": d.get("connected").and_then(|v| v.as_bool()).unwrap_or(false),
+                "systemConnected": d.get("systemConnected").and_then(|v| v.as_bool()).unwrap_or(false),
+                "device": clean_field(d.get("device"), 80),
+                "error": clean_field(d.get("error"), 400),
+                "at": now_ms(),
+            });
+            return ok_json(json!({"ok": true}));
+        }
+        ("POST", "/api/local/bluetooth-connect") => {
+            drain_body(body);
+            let mut inner = state.lock();
+            inner.bluetooth_connect_request_at = now_ms();
+            let connected = inner
+                .bluetooth_bridge
+                .get("connected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            return ok_json(json!({
+                "ok": true,
+                "bluetoothConnectRequestAt": inner.bluetooth_connect_request_at,
+                "connected": connected,
+                "message": if connected {
+                    "Bluetooth is already connected ✓"
+                } else {
+                    "Connecting by Bluetooth… keep Bluetooth on on the \
+                     phone and tap the ᛒ symbol there too. No Wi-Fi or \
+                     internet needed."
+                },
+            }));
+        }
+        ("POST", "/api/local/open-file") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let name = safe_file_name(d.get("name").and_then(|n| n.as_str()).unwrap_or(""));
+            if name.is_empty() {
+                return err_json(400, "A file name is required");
+            }
+            let full = sysinfo::downloads_dir().join(&name);
+            if !full.exists() {
+                return err_json(
+                    404,
+                    &format!(
+                        "{name} was not found in {}",
+                        sysinfo::downloads_dir().display()
+                    ),
+                );
+            }
+            return match sysinfo::spawn_detached(
+                if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(target_os = "windows") {
+                    "rundll32.exe"
+                } else {
+                    "xdg-open"
+                },
+                &[&full.to_string_lossy()],
+            ) {
+                Ok(()) => ok_json(json!({
+                    "ok": true, "path": full.display().to_string(),
+                    "message": format!("Opened {}", full.display()),
+                })),
+                Err(e) => ok_json(json!({
+                    "ok": false,
+                    "error": format!("Could not open {name}: {e}. It is \
+                                      saved at {}", full.display()),
+                })),
+            };
+        }
+        // Browser history/bookmarks persist locally; page fetching
+        // (Firefox engine in the Node app) is not ported yet.
+        ("GET", "/api/browser/history") => {
+            let inner = state.lock();
+            return ok_json(Value::Array(
+                inner.browser_history.iter().take(50).cloned().collect(),
+            ));
+        }
+        ("POST", "/api/browser/history") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            if let Some(url) = d.get("url").and_then(|u| u.as_str()) {
+                if !url.is_empty() {
+                    let mut inner = state.lock();
+                    inner.browser_history.insert(
+                        0,
+                        json!({
+                            "id": now_ms(),
+                            "title": d.get("title").and_then(|t| t.as_str()).unwrap_or(url),
+                            "url": url,
+                            "visited_at": now_ms(),
+                        }),
+                    );
+                    inner.browser_history.truncate(200);
+                    inner.save_browser();
+                }
+            }
+            return ok_json(json!({"ok": true}));
+        }
+        ("POST", "/api/browser/history/clear") | ("DELETE", "/api/browser/history") => {
+            drain_body(body);
+            let mut inner = state.lock();
+            inner.browser_history.clear();
+            inner.save_browser();
+            return ok_json(json!({"ok": true}));
+        }
+        ("GET", "/api/browser/bookmarks") => {
+            let inner = state.lock();
+            return ok_json(Value::Array(inner.bookmarks.clone()));
+        }
+        ("POST", "/api/browser/bookmarks") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let url = d.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            if url.is_empty() {
+                return err_json(400, "Open a page first");
+            }
+            let mut inner = state.lock();
+            if let Some(pos) = inner
+                .bookmarks
+                .iter()
+                .position(|b| b.get("url").and_then(|u| u.as_str()) == Some(url))
+            {
+                inner.bookmarks.remove(pos);
+                inner.save_browser();
+                return ok_json(json!({"ok": true, "bookmarked": false}));
+            }
+            inner.bookmarks.insert(
+                0,
+                json!({
+                    "id": now_ms(),
+                    "title": d.get("title").and_then(|t| t.as_str()).unwrap_or(url),
+                    "url": url,
+                    "created_at": now_ms(),
+                }),
+            );
+            inner.bookmarks.truncate(50);
+            inner.save_browser();
+            return ok_json(json!({"ok": true, "bookmarked": true}));
+        }
+        ("POST", "/api/browser/bookmarks/delete") | ("DELETE", "/api/browser/bookmarks") => {
+            let url = if method == "DELETE" {
+                req.query_get("url")
+            } else {
+                let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+                d.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string()
+            };
+            let mut inner = state.lock();
+            inner
+                .bookmarks
+                .retain(|b| b.get("url").and_then(|u| u.as_str()) != Some(&url));
+            inner.save_browser();
+            return ok_json(json!({"ok": true, "bookmarked": false}));
+        }
+        _ => {}
+    }
+
+    // Known-but-not-ported endpoints: clean honest error, never a
+    // fake success. (Second monitor / Mac screen / Drop shelf /
+    // browser engine / in-app update / lock toggle / screenshot.)
+    let stub_paths = [
+        "/api/local/second-monitor",
+        "/api/local/dropbox-open",
+        "/api/local/dropbox-send",
+        "/api/local/device-file-to-dropbox",
+        "/api/local/device-file-share",
+        "/api/local/update-file",
+        "/api/local/update-check",
+        "/api/local/lock-toggle",
+        "/api/local/screenshot-to-phone",
+        "/api/browser/open",
+        "/api/browser/pdf",
+    ];
+    if stub_paths.contains(&p) {
+        drain_body(body);
+        return not_implemented();
+    }
+    err_json(404, "not found")
+}
+
+fn queue_call_command(state: &Arc<ServerState>, action: &str) -> Option<usize> {
+    let allowed = [
+        "answer",
+        "reject",
+        "end",
+        "mute",
+        "unmute",
+        "speaker_on",
+        "speaker_off",
+        "audio_mac_on",
+        "audio_mac_off",
+    ];
+    let is_dial = action
+        .strip_prefix("dial:")
+        .map(|number| {
+            let number = number.trim();
+            number.len() >= 3
+                && number.len() <= 25
+                && number
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || "+ ()-".contains(c))
+        })
+        .unwrap_or(false);
+    if !allowed.contains(&action) && !is_dial {
+        return None;
+    }
+    let queued = {
+        let mut inner = state.lock();
+        let token = inner.crypto.enc_obj(&json!({
+            "action": action, "ts": now_ms() / 1000,
+        }));
+        inner.call_commands.push(token);
+        inner.call_commands.len()
+    };
+    state.notify();
+    Some(queued)
+}
+
+fn run_local_tool(state: &Arc<ServerState>, tool: &str, d: &Value) -> Response {
+    if tool == "to-phone" {
+        let files = d.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+        if files.is_empty() {
+            return err_json(400, "Choose a file first");
+        }
+        let mut saved: Vec<String> = Vec::new();
+        for f in &files {
+            let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("file");
+            let data = match f
+                .get("data")
+                .and_then(|x| x.as_str())
+                .map(crate::tools::decode_base64)
+                .transpose()
+            {
+                Ok(Some(data)) => data,
+                _ => return err_json(400, "One of the chosen files was empty"),
+            };
+            match store_shared_bytes(state, name, &data) {
+                Ok(s) => saved.push(s),
+                Err(e) => return err_json(400, &e),
+            }
+        }
+        return ok_json(json!({
+            "ok": true, "files": saved,
+            "message": format!("Sent {} file(s) to phone", saved.len()),
+        }));
+    }
+    let output = match crate::tools::run_tool(tool, d) {
+        Ok(o) => o,
+        Err(e) => {
+            let status = if e.starts_with("not implemented") {
+                501
+            } else {
+                400
+            };
+            return err_json(status, &e);
+        }
+    };
+    // Format check: extension and file header must agree.
+    let kind = if output.data.starts_with(b"%PDF") {
+        "pdf"
+    } else if output.data.starts_with(&[0x89, b'P']) {
+        "png"
+    } else if output.data.starts_with(&[0xff, 0xd8]) {
+        "jpg"
+    } else if output.data.starts_with(b"PK") {
+        "zip"
+    } else {
+        "other"
+    };
+    if kind == "zip" {
+        return err_json(500, "Tool produced a zip — not allowed");
+    }
+    let ext = output
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ext_kind = if ext == "jpeg" { "jpg" } else { ext.as_str() };
+    if kind != ext_kind {
+        return err_json(
+            500,
+            &format!("Save format mismatch: {ext_kind} selected but {kind} produced"),
+        );
+    }
+    if d.get("returnData").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return ok_json(json!({
+            "ok": true, "name": output.name, "size": output.data.len(),
+            "data": crate::tools::encode_base64(&output.data),
+        }));
+    }
+    if d.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let pending_id = crate::crypto::random_hex(12);
+        let size = output.data.len();
+        let name = output.name.clone();
+        let mut inner = state.lock();
+        inner
+            .pending_tools
+            .insert(pending_id.clone(), (output.name, output.data, now_ms()));
+        return ok_json(json!({
+            "ok": true, "pendingId": pending_id,
+            "files": [name], "size": size, "message": "",
+        }));
+    }
+    if d.get("destination").and_then(|v| v.as_str()) == Some("phone")
+        || d.get("toPhone").and_then(|v| v.as_bool()).unwrap_or(false)
+    {
+        return match store_shared_bytes(state, &output.name, &output.data) {
+            Ok(saved) => ok_json(json!({
+                "ok": true, "files": [saved],
+                "message": format!("Saved to Phone: {saved}"),
+            })),
+            Err(e) => err_json(400, &e),
+        };
+    }
+    if d.get("saveToDownloads").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let dest = sysinfo::downloads_dir().join(&output.name);
+        return match std::fs::write(&dest, &output.data) {
+            Ok(()) => ok_json(json!({
+                "ok": true, "files": [output.name],
+                "message": format!("Saved to Mac Downloads: {}", output.name),
+            })),
+            Err(e) => err_json(500, &format!("Save failed: {e}")),
+        };
+    }
+    Response::Bytes {
+        status: 200,
+        content_type: output.content_type,
+        body: output.data,
+        extra: vec![(
+            "Content-Disposition".to_string(),
+            format!(
+                "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                output.name.replace('"', ""),
+                url_encode(&output.name)
+            ),
+        )],
+    }
+}
+
+// ------------------------------------------------------ Change 28 relay
+
+/// POST /api/local/device-file-to-pc {name, path, dir, target}
+/// Phone storage file -> this Mac (phone_file_request + upload) ->
+/// Windows PC Downloads via the PC hub receiver POST /api/save-to-pc.
+/// PC offline / not connected / phone offline: clean error, and
+/// `ok:true` only after the PC confirms the save.
+fn device_file_to_pc(state: &Arc<ServerState>, d: &Value) -> Response {
+    let name = safe_file_name(d.get("name").and_then(|n| n.as_str()).unwrap_or(""));
+    if name.is_empty() {
+        return err_json(400, "A file name is required");
+    }
+    let target = d.get("target").and_then(|t| t.as_str()).unwrap_or("downloads");
+    if target != "downloads" {
+        return ok_json(json!({"ok": false,
+            "error": "Only the PC Downloads folder is supported."}));
+    }
+    let is_dir = d.get("dir").and_then(|v| v.as_bool()).unwrap_or(false);
+    let (phone_connected, pc_connected, pc_paired) = {
+        let inner = state.lock();
+        (
+            inner.phone_connected(),
+            inner.pc_connected(),
+            !inner.pc_pairing_code.is_empty(),
+        )
+    };
+    if !phone_connected {
+        return ok_json(json!({"ok": false,
+            "error": "Phone is not connected, so the file cannot be \
+                      copied to the PC yet. Keep MyDesk Plus open on \
+                      your phone on the same Wi-Fi, then try again."}));
+    }
+    if !pc_connected {
+        return ok_json(json!({"ok": false,
+            "error": if pc_paired {
+                "Windows PC is not connected, so the file was not sent. \
+                 Keep MyDesk Plus open on the PC on the same Wi-Fi, \
+                 then try again."
+            } else {
+                "Windows PC is not connected yet. Tap Connect for the \
+                 PC and Allow on the PC first, then try again."
+            }}));
+    }
+    let since = now_ms();
+    {
+        let mut inner = state.lock();
+        inner.set_live_status(
+            &format!("Copying from phone: {name}"),
+            "Copying through this Mac to PC Downloads…",
+            true,
+            true,
+            3000,
+            "",
+        );
+    }
+    let _ = queue_command(
+        state,
+        "phone_file_request",
+        json!({
+            "name": name,
+            "path": d.get("path").and_then(|p| p.as_str()).unwrap_or(""),
+            "dir": is_dir,
+        }),
+        "phone",
+    );
+    // Wait for the phone upload to land (90 s in-request; a slower
+    // copy continues in the background and reports via Live status).
+    let relay_name = if is_dir {
+        format!("{name}.zip")
+    } else {
+        name.clone()
+    };
+    if !wait_saved_file(state, &name, since, 90_000) {
+        let state2 = state.clone();
+        let name2 = name.clone();
+        let relay_name2 = relay_name.clone();
+        std::thread::spawn(move || {
+            if wait_saved_file(&state2, &name2, since, 300_000) {
+                match relay_file_to_pc(&state2, &relay_name2) {
+                    Ok(saved) => {
+                        let mut inner = state2.lock();
+                        inner.set_live_status(
+                            &format!("Sent to PC Downloads: {saved} ✓"),
+                            "Saved in the Windows PC Downloads folder",
+                            true,
+                            false,
+                            10_000,
+                            "",
+                        );
+                    }
+                    Err(e) => {
+                        let mut inner = state2.lock();
+                        inner.set_live_status(
+                            "Send to PC failed",
+                            &e,
+                            false,
+                            false,
+                            10_000,
+                            "",
+                        );
+                    }
+                }
+            } else {
+                let mut inner = state2.lock();
+                inner.set_live_status(
+                    "Send to PC failed",
+                    &format!(
+                        "{name2} did not arrive from the phone. Keep \
+                         MyDesk open on the phone and try again."
+                    ),
+                    false,
+                    false,
+                    10_000,
+                    "",
+                );
+            }
+        });
+        return ok_json(json!({
+            "ok": false, "pending": true,
+            "error": format!(
+                "{name} is still copying from the phone — it will be \
+                 sent to PC Downloads when the copy finishes."),
+        }));
+    }
+    match relay_file_to_pc(state, &relay_name) {
+        Ok(saved) => {
+            let mut inner = state.lock();
+            inner.set_live_status(
+                &format!("Sent to PC Downloads: {saved} ✓"),
+                "Saved in the Windows PC Downloads folder",
+                true,
+                false,
+                10_000,
+                "",
+            );
+            inner.log_line(format!(
+                "Phone file relayed to PC Downloads: {saved}"
+            ));
+            ok_json(json!({
+                "ok": true, "saved": true, "file": saved,
+                "message": format!("Sent to PC Downloads: {saved} ✓"),
+            }))
+        }
+        Err(e) => ok_json(json!({"ok": false, "error": e})),
+    }
+}
+
+/// Stream the relay copy to the PC hub's /api/save-to-pc receiver.
+/// Tries the last known PC IP, then the detected PC IP.
+fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, String> {
+    let relay_path = sysinfo::cache_dir().join("relay").join(safe_file_name(relay_name));
+    let source = if relay_path.exists() {
+        relay_path
+    } else {
+        sysinfo::downloads_dir().join(safe_file_name(relay_name))
+    };
+    if !source.exists() {
+        return Err(format!(
+            "{relay_name} did not arrive from the phone, so nothing was \
+             sent to the PC."
+        ));
+    }
+    let (token, mut candidates, detected_port) = {
+        let inner = state.lock();
+        let token = inner
+            .pc_crypto
+            .as_ref()
+            .map(|pc| pc.auth_token.clone())
+            .unwrap_or_default();
+        let mut candidates: Vec<String> = Vec::new();
+        if !inner.pc_last_ip.is_empty() {
+            candidates.push(inner.pc_last_ip.clone());
+        }
+        let mut port = PORT;
+        if let Some(d) = &inner.detected_pc {
+            if now_ms() - d.at < 60_000 && !candidates.contains(&d.ip) {
+                candidates.push(d.ip.clone());
+            }
+            if d.port > 0 {
+                port = d.port;
+            }
+        }
+        (token, candidates, port)
+    };
+    if token.is_empty() {
+        return Err(
+            "Windows PC is not connected yet. Tap Connect for the PC \
+             and Allow on the PC first, then try again."
+                .to_string(),
+        );
+    }
+    if candidates.is_empty() {
+        candidates = connect_candidates(state, "pc", "");
+    }
+    let size = std::fs::metadata(&source).map(|m| m.len()).unwrap_or(0);
+    let mut last_err = String::new();
+    for ip in &candidates {
+        match save_to_pc_upload(ip, detected_port, &token, relay_name, &source, size) {
+            Ok(saved) => {
+                // Relay copy has done its job; Downloads copy stays.
+                let relay_copy =
+                    sysinfo::cache_dir().join("relay").join(safe_file_name(relay_name));
+                let _ = std::fs::remove_file(relay_copy);
+                return Ok(saved);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!(
+        "Windows PC did not accept the file ({last_err}). Keep MyDesk \
+         Plus open on the PC on the same Wi-Fi, then try again."
+    ))
+}
+
+fn save_to_pc_upload(
+    ip: &str,
+    port: u16,
+    token: &str,
+    name: &str,
+    source: &Path,
+    size: u64,
+) -> Result<String, String> {
+    let addr: SocketAddr = format!("{ip}:{port}")
+        .parse()
+        .map_err(|_| "bad PC address".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("PC did not answer: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = stream.set_nodelay(true);
+    let head = format!(
+        "POST /api/save-to-pc HTTP/1.1\r\nHost: {ip}:{port}\r\n\
+         Content-Type: application/octet-stream\r\n\
+         Content-Length: {size}\r\n\
+         X-MyDesk-Filename: {}\r\n\
+         X-MyDesk-Token: {token}\r\n\
+         Connection: close\r\n\r\n",
+        url_encode(name)
+    );
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::open(source).map_err(|e| e.to_string())?;
+    std::io::copy(&mut file, &mut stream).map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
+    let (head, text) = raw
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "bad reply from PC".to_string())?;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let json_text = match (text.find('{'), text.rfind('}')) {
+        (Some(a), Some(b)) if b >= a => &text[a..=b],
+        _ => text,
+    };
+    let value: Value = serde_json::from_str(json_text).unwrap_or_else(|_| json!({}));
+    if status >= 200
+        && status < 300
+        && value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+    {
+        Ok(value
+            .get("path")
+            .and_then(|p| p.as_str())
+            .unwrap_or(name)
+            .to_string())
+    } else {
+        Err(value
+            .get("error")
+            .and_then(|e| e.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("PC answered {status}")))
+    }
+}
+
+// --------------------------------------------------------------- startup
+
+/// Start the HTTP hub + UDP discovery. Safe to call once at app
+/// startup; a second call while the port is taken logs and returns.
+pub fn start(state: Arc<ServerState>) {
+    let port = state.port;
+    let listener = match TcpListener::bind(("0.0.0.0", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            state.lock().log_line(format!(
+                "MyDesk could not start: port {port} is already in use \
+                 (is MyDesk already running?) — {e}"
+            ));
+            return;
+        }
+    };
+    state.lock().log_line(format!(
+        "MyDesk hub is running — IP {} port {port}. Allowed devices \
+         connect automatically on this Wi-Fi.",
+        sysinfo::lan_ip()
+    ));
+    start_discovery(state.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => {
+                    let peer = stream
+                        .peer_addr()
+                        .unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap());
+                    let state = state.clone();
+                    std::thread::spawn(move || {
+                        handle_connection(state, stream, peer);
+                    });
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    });
+}
+
+/// Test/dev helper: run the server in the foreground.
+pub fn run_standalone() {
+    let state = ServerState::new();
+    start(state);
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: IpAddr) {}
+
+/// Public wrappers for the Tauri command layer (same code paths as
+/// the HTTP endpoints).
+pub fn local_state_json(state: &Arc<ServerState>) -> Value {
+    local_state(state)
+}
+
+pub fn connect_device_json(state: &Arc<ServerState>, device: &str) -> Value {
+    connect_to_device(state, device, &json!({}))
+}

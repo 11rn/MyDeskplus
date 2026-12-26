@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- MyDesk Plus Option 1 foreground (rn final): PC monitor
+         + laptop/computer + phone + yellow plus badge.
+         Safe zone 18-90 ke andar, white bold stroke taaki
+         Android par logo saaf visible ho (v4.22 fix:
+         pehle background/foreground same file thi). -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:fillColor="#4C5FD5" android:strokeLineCap="round"
+        android:pathData="M24,36 h34 a4,4 0 0 1 4,4 v20 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-20 a4,4 0 0 1 4,-4 z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M41,64 v8 M30,76 h22"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:fillColor="#4C5FD5" android:strokeLineCap="round"
+        android:pathData="M40,58 h34 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-18 a4,4 0 0 1 4,-4 z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:strokeLineCap="round" android:pathData="M32,90 h50"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:fillColor="#4C5FD5" android:strokeLineCap="round"
+        android:pathData="M76,30 h12 a5,5 0 0 1 5,5 v30 a5,5 0 0 1 -5,5 h-12 a5,5 0 0 1 -5,-5 v-30 a5,5 0 0 1 5,-5 z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4"
+        android:strokeLineCap="round" android:pathData="M79,37 h6"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M82,61 a2.6,2.6 0 1,0 0.01,0"/>
+    <path android:fillColor="#FFC107" android:strokeColor="#4C5FD5"
+        android:strokeWidth="2.5"
+        android:pathData="M88,78 a11,11 0 1,0 0.01,0"/>
+    <path android:strokeColor="#191E2D" android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M88,82 v12 M82,88 h12"/>
+</vector>

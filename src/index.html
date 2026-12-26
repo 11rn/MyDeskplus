@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MyDesk Plus</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+</head>
+<body class="dark">
+
+<main>
+  <!-- v4.03 (rn): phone ke upar khaali space mein title bar.
+       Window sirf isi title bar ko pakad kar move hogi.
+       Traffic lights left overlay rahenge, isliye left
+       hissa khaali; MyDesk title exact centre mein. -->
+  <header id="appTitleBar" aria-label="MyDesk Plus title bar">
+    <span class="titlebar-side" aria-hidden="true"></span>
+    <span class="titlebar-title"><img class="titlebar-logo"
+      src="logo.svg" alt="" aria-hidden="true"><span class="titlebar-name">MyDesk Plus<small class="titlebar-tag">Phone + Computer + PC, One Desk</small></span></span>
+    <span class="titlebar-side" aria-hidden="true"></span>
+  </header>
+  <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
+       Sirf Phone + PC cards, beech mein link symbol — Mac
+       card nahi (yeh Mac khud hai). Phone Settings nahi,
+       Extend PC nahi. PDF + Image ek hi Tools tab mein.
+       Purana phone visual neeche retain hai (dial, call,
+       media, storage, Drop, browser wahin). -->
+  <section id="dash" aria-label="MyDesk Plus dashboard">
+    <div class="dash-head">
+      <img class="dash-logo" src="logo.svg" alt=""
+        aria-hidden="true">
+      <div class="dash-head-name">MyDesk Plus
+        <small>Phone + Computer + PC, One Desk</small></div>
+      <span class="dash-spacer"></span>
+      <div class="dash-fmt dash-fmt-head hidden" id="dashFmtHead">
+        <button type="button" id="dashToolPdfBtn"
+          class="on">📄 PDF Tool</button>
+        <button type="button"
+          id="dashToolImgBtn">🖼️ Image Tool</button>
+      </div>
+      <span class="dash-spacer"></span>
+      <nav class="dash-tabs" aria-label="Dashboard tabs">
+        <button type="button" class="dash-tab on"
+          id="dashTabDash">Dashboard</button>
+        <button type="button" class="dash-tab"
+          id="dashTabTools">Tools</button>
+      </nav>
+      <!-- v4.26 (rn): gear toggle — ek click Settings open
+           (tabs hide, sirf Settings), dusra click band. -->
+      <button type="button" class="dash-gear dash-settings-gear" id="dashSettingsBtn"
+        title="Settings" aria-label="Settings" aria-pressed="false"><svg class="settings-gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg></button>
+    </div>
+    <div class="dash-banners">
+<!-- v4.27 (rn): Live section
+     completely deleted. Transfer progress + Cancel ek
+     chhote transfer bar mein preserve hai. -->
+<div class="transfer-bar hidden" id="transferBar" role="status">
+          <span id="transferText"></span>
+          <button class="btn" id="cancelTransferBtn"
+            type="button">Cancel transfer</button>
+        </div>
+    </div>
+    <div class="dash-main" id="dashViewDash">
+      <aside class="dash-side">
+        <div class="dash-sec">Connected Devices
+          <span class="dash-sec-ok" id="dashMeshState"></span></div>
+        <div class="dash-dev sel" id="dashDevPhone" role="button"
+          tabindex="0" aria-label="Select phone">
+          <div class="dash-dev-row"><div class="dash-dev-ic">📱</div>
+            <div class="dash-dev-txt">
+              <div class="dash-dev-nm" id="dashPhoneName">Phone</div>
+              <div class="dash-dev-mt" id="dashPhoneMeta">Android Phone</div>
+            </div><span class="dash-dot off" id="dashPhoneDot"></span></div>
+          <div class="dash-chips" id="dashPhoneChips"></div>
+        </div>
+        <div class="dash-beam" aria-hidden="true">
+          <span class="dash-beam-line"></span>
+          <span class="dash-beam-link">🔗</span>
+          <span class="dash-beam-line"></span></div>
+        <div class="dash-dev" id="dashDevPc" role="button"
+          tabindex="0" aria-label="Select Windows PC">
+          <div class="dash-dev-row"><div class="dash-dev-ic">🖥️</div>
+            <div class="dash-dev-txt">
+              <div class="dash-dev-nm">Windows PC</div>
+              <div class="dash-dev-mt" id="dashPcMeta">Not connected</div>
+            </div><span class="dash-dot off" id="dashPcDot"></span></div>
+          <div class="dash-chips" id="dashPcChips">
+            <span class="dash-chip">Offline</span>
+            <span class="dash-chip">Not connected</span></div>
+        </div>
+        <div class="dash-card dash-tm">
+          <div class="dash-sec"><span id="dashTmTitle">Task Manager</span>
+            <span class="dash-sec-ok" id="dashTmState"></span></div>
+          <div class="dash-bars" id="dashTmBars"></div>
+          <div id="dashTmProcs"></div>
+          <div class="dash-tm-note" id="dashTmNote"></div>
+        </div>
+      </aside>
+      <section class="dash-panel">
+        <div class="dash-card dash-activehead">
+          <div class="dash-dev-ic big" id="dashActiveIc">📱</div>
+          <div class="dash-dev-txt">
+            <div class="dash-active-nm" id="dashActiveName">Phone</div>
+            <div class="dash-dev-mt" id="dashActiveMeta"></div>
+          </div>
+          <button type="button" class="dash-disc dash-connect-toggle"
+            id="dashDisconnectBtn">Connect</button>
+        </div>
+        <div class="dash-sendrow" id="dashSendRow"></div>
+        <div class="dash-grid" id="dashControls"></div>
+      </section>
+    </div>
+    <div class="dash-tools hidden" id="dashViewTools">
+      <div class="dash-tools-head">
+        <span class="dash-sec">Tools</span>
+        <span class="dash-spacer"></span>
+      </div>
+      <div class="dash-card dash-tools-note" id="dashToolsNote">
+        PDF Tool and Image Tool — Custom KB only,
+        live preview, exact size, works offline and while
+        disconnected.</div>
+<div id="toolsPanel" class="phone-panel hidden" aria-label="PDF Tool">
+  <div class="tools-head">
+    <span id="toolsIcon" class="tools-icon" aria-hidden="true"></span>
+    <span id="toolsTitle" class="image-tool-title">PDF Tool</span>
+    <button class="btn panel-close-btn" id="toolsCloseBtn" type="button" title="Close" aria-label="Close tools">✕</button>
+  </div>
+  <input id="toolsFileInput" type="file" class="hidden" accept=".pdf,application/pdf">
+  <button class="btn tools-upload" id="toolsUploadBtn" type="button">Upload PDF</button>
+  <div class="tools-size-row"><span class="tools-size hidden" id="toolsFileSize"></span><span class="tools-estimate hidden" id="toolsEstimate"></span></div>
+  <div class="tools-preview hidden" id="toolsPreviewWrap">
+    <iframe id="toolsPreview" title="File preview" scrolling="no"></iframe>
+    <div id="toolsLock" class="tools-lock hidden">
+      <div class="tools-lock-icon" aria-hidden="true">🔒</div>
+      <div class="tools-lock-title">This document is password protected.</div>
+      <div class="tools-lock-sub">Please enter the password below.</div>
+      <input id="toolsUnlockPassword" type="password" autocomplete="off" placeholder="Enter password" aria-label="PDF password">
+      <button class="btn primary" id="toolsUnlockBtn" type="button">Unlock</button>
+      <div class="tools-lock-error" id="toolsLockError"></div>
+    </div>
+  </div>
+  <!-- v4.20 (rn): PDF Tool poora UI Image Tool jaisa.
+       Sirf Custom KB box (v4.22 rn: percentage bar gaya).
+       Password wala option nahi. -->
+  <div class="tools-fields" id="toolsFields">
+    <div class="tools-action-label">Compress
+      <div class="image-compress-row"><input id="toolsTargetKb" disabled class="custom-kb-wide" type="number" value="" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
+    </div>
+  </div>
+  <button class="btn primary tools-run" disabled id="toolsRunBtn" type="button">Compress</button>
+  <div class="tools-action-label">Save format
+    <div class="tools-chip-row" id="toolsSaveFormat" role="group" aria-label="Save format"></div></div>
+  <div class="tools-status" id="toolsStatus"></div>
+  <div class="tools-save-row" id="toolsSaveRow">
+    <button class="btn tools-save-btn" id="toolsSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
+    <button class="btn tools-save-btn" id="toolsSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+  </div>
+</div>
+<div id="imageToolPanel" class="phone-panel hidden" aria-label="Image Tool">
+  <div class="tools-head">
+    <span class="tools-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="3" y="8" width="42" height="32" rx="6" fill="#1473e6"/><circle cx="15" cy="18" r="5" fill="#facc15"/><path d="M7 38 20 24l8 8 5-6 8 12z" fill="#22c55e"/></svg></span>
+    <span class="image-tool-title">Image Tool</span>
+    <button class="btn panel-close-btn" id="imageToolCloseBtn" type="button" title="Close" aria-label="Close Image Tool">✕</button>
+  </div>
+  <input id="imageToolFileInput" type="file" class="hidden" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+  <button class="btn tools-upload" id="imageToolUploadBtn" type="button">Upload Image</button>
+  <div class="tools-preview hidden" id="imageToolPreviewWrap"><img id="imageToolPreview" alt="Image preview"><div id="imageToolCropBox" class="image-crop-box hidden"></div></div>
+  <div class="image-crop-row hidden" id="imageToolCropRow">
+    <span class="image-crop-hint">Drag on the preview to crop</span>
+    <button class="btn image-crop-btn" id="imageToolCropBtn" type="button" disabled>Crop</button>
+    <button class="btn image-crop-btn" id="imageToolCropResetBtn" type="button" disabled>Reset</button>
+  </div>
+  <div class="tools-size-row"><span class="tools-size" id="imageToolSize"></span><span class="tools-estimate" id="imageToolAfter"></span></div>
+  <div class="tools-fields">
+    <div class="image-size-head"><span>Size</span><select id="imageToolUnit" aria-label="Size unit" disabled><option value="">Select unit</option><option value="px">Pixel px</option><option value="mm">Millimeter mm</option><option value="cm">Centimeter cm</option></select><span id="imageToolSizeState" class="image-size-state">Disable</span><button disabled id="imageToolSizeToggle" class="image-size-toggle" type="button" role="switch" aria-checked="false" aria-label="Size settings enable disable"><span class="image-size-toggle-knob"></span></button></div>
+    <div class="image-dim-row">
+      <label>Height<input id="imageToolHeight" type="number" disabled inputmode="numeric" placeholder="Height"></label>
+      <label>Width<input id="imageToolWidth" type="number" disabled inputmode="numeric" placeholder="Width"></label>
+    </div>
+    <div class="tools-action-label">DPI
+      <div class="tools-chip-row" id="imageToolDpi" role="group" aria-label="DPI">
+        <button type="button" class="tools-chip" data-value="100">100</button>
+        <button type="button" class="tools-chip" data-value="200">200</button>
+        <button type="button" class="tools-chip" data-value="300">300</button>
+        <button type="button" class="tools-chip" data-value="custom">Custom</button>
+      </div>
+      <input id="imageToolDpiCustom" type="number" class="hidden" inputmode="numeric" placeholder="Custom DPI" aria-label="Custom DPI">
+    </div>
+    <div class="tools-action-label">Compress
+      <div class="image-compress-row"><input id="imageToolCustomKb" disabled class="custom-kb-wide" type="number" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
+    </div>
+  </div>
+  <button class="btn primary tools-run" disabled id="imageToolCompressBtn" type="button">Compress</button>
+  <div class="tools-action-label">Save format
+    <div class="tools-chip-row" id="imageToolSaveFormat" role="group" aria-label="Save format">
+      <button type="button" class="tools-chip selected" data-value="jpg">JPG</button>
+      <button type="button" class="tools-chip" data-value="png">PNG</button>
+      <button type="button" class="tools-chip" data-value="pdf">PDF</button>
+    </div></div>
+  <div class="tools-status" id="imageToolStatus"></div>
+  <div class="tools-save-row">
+    <button class="btn tools-save-btn" id="imageToolSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
+    <button class="btn tools-save-btn" id="imageToolSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+  </div>
+</div>
+    </div>
+    <div class="dash-overlay hidden" id="dashAllowOverlay" role="alertdialog" aria-label="Connect request">
+      <div class="dash-sheet dash-allow-sheet">
+        <div class="dash-sheet-head"><h2>Connect request</h2></div>
+        <div class="dash-sheet-sub" id="dashAllowText">A device wants to connect to this Mac.</div>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn dash-allow-deny" id="dashAllowDenyBtn">Deny</button>
+          <button type="button" class="dash-btn dash-allow-ok" id="dashAllowBtn">Allow</button>
+        </div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashNotifOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>🔔 Notification History</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-btn dash-head-btn"
+            id="dashNotifClear">Clear All</button>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashNotifOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub" id="dashNotifSub">
+          All notifications from your phone</div>
+        <div class="dash-sheet-list" id="dashNotifList"></div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashClipOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>📋 Clipboard History</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-btn dash-head-btn"
+            id="dashClipClear">Clear</button>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashClipOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">
+          Recent copy + full history · Phone ⇄ Mac ⇄ PC</div>
+        <div class="dash-sheet-list" id="dashClipList"></div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashCamOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>📷 Camera</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            id="dashCamClose" aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">
+          Take a photo on this Mac and send it to your phone</div>
+        <video id="dashCamVideo" autoplay playsinline
+          class="dash-cam-video"></video>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashCamSnap">📷 Take Photo &amp; Send</button>
+          <button type="button" class="dash-btn"
+            id="dashCamCancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashDesktopOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>🖥️ Desktop Mode</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashDesktopOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Your phone desktop in a
+          window — apps in resizable windows, mouse and
+          keyboard work. Needs Android 15 or newer.</div>
+        <div class="dash-desktop-status" id="dashDesktopStatus"
+          role="status">Checking tools…</div>
+        <ol class="dash-desktop-steps">
+          <li>On the phone, turn on Developer options
+            (Settings &gt; About phone &gt; tap Build number
+            7 times).</li>
+          <li>In Developer options, turn on
+            <b>Force desktop mode</b> / desktop experience
+            features, then restart the phone once.</li>
+          <li>For Wi-Fi: turn on <b>Wireless debugging</b>,
+            tap <b>Pair device with pairing code</b> and enter
+            that address and 6-digit code below (first time
+            only). Then enter the Wireless debugging
+            IP address &amp; port.</li>
+          <li>For USB: connect a cable and turn on
+            <b>USB debugging</b>.</li>
+        </ol>
+        <label class="dash-desktop-field">Pairing address
+          (first time, Wi-Fi)
+          <input id="dashDesktopPairAddr" inputmode="decimal"
+            placeholder="192.168.1.5:37123" autocomplete="off">
+        </label>
+        <label class="dash-desktop-field">6-digit pairing code
+          <input id="dashDesktopPairCode" inputmode="numeric"
+            maxlength="6" placeholder="123456"
+            autocomplete="off">
+        </label>
+        <label class="dash-desktop-field">Phone address
+          (Wireless debugging IP &amp; port)
+          <input id="dashDesktopAddr" inputmode="decimal"
+            placeholder="192.168.1.5:37123" autocomplete="off">
+        </label>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashDesktopWifiBtn">Connect over Wi-Fi</button>
+          <button type="button" class="dash-btn"
+            id="dashDesktopUsbBtn">Connect over USB</button>
+          <button type="button" class="dash-btn hidden"
+            id="dashDesktopStopBtn">Disconnect</button>
+        </div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashCallOverlay">
+      <div class="dash-sheet dash-dial-sheet">
+        <div class="dash-sheet-head"><h2>📞 Call</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashCallOverlay"
+            aria-label="Close">✕</button></div>
+<div class="phone-section hidden show-home" id="callCard">
+          <div class="call-status-line hidden" id="callStatusLine" role="status"></div>
+<span class="row gap pad hidden" id="liveCallBtns">
+              <button class="btn call-btn call-answer" id="liveAnswerBtn"
+                data-call="answer" type="button"
+                title="Answer" aria-label="Answer"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg></button>
+              <button class="btn call-btn call-speaker" id="liveSpeakerBtn"
+                data-call="speaker_on" type="button"
+                title="Speaker" aria-label="Speaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg></button>
+              <button class="btn call-btn call-end" id="liveEndBtn"
+                data-call="end" type="button"
+                title="End call" aria-label="End call"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg></button>
+              <button class="btn call-btn call-mute" id="liveMuteBtn"
+                data-call="mute" type="button"
+                title="Mute microphone" aria-label="Mute microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></button>
+              <span class="voice-route" id="voiceRoute" role="group"
+                aria-label="Call voice">
+                <button class="btn voice-route-btn"
+                  id="voiceRouteBtn" type="button"
+                  data-next-route="mac"
+                  title="Call voice on phone — tap for Mac">Mac</button>
+              </span>
+            </span>
+
+          <div class="media-perm hidden" id="callPerm">
+            <span id="callPermText"></span>
+            <button class="btn primary" id="callPermBtn"
+              type="button">Allow on phone</button>
+          </div>
+          <div class="typed-panel hidden" id="typedPanel">
+            <div class="typed-number" id="typedNumberDisplay"
+              title="Typed number"></div>
+          </div>
+          <div class="recent-contacts hidden" id="recentContacts"></div>
+          <div class="dial-sheet" id="dialSheet">
+          <div class="dialrow">
+            <input id="dialNumber" class="grow" type="text"
+              placeholder="Dial a number" autocomplete="off">
+          </div>
+          <div class="dialpad" id="dialPad">
+            <button class="btn dial-key" data-digit="1"><span>1</span><small>∞</small></button>
+            <button class="btn dial-key" data-digit="2"><span>2</span><small>ABC</small></button>
+            <button class="btn dial-key" data-digit="3"><span>3</span><small>DEF</small></button>
+            <button class="btn dial-key" data-digit="4"><span>4</span><small>GHI</small></button>
+            <button class="btn dial-key" data-digit="5"><span>5</span><small>JKL</small></button>
+            <button class="btn dial-key" data-digit="6"><span>6</span><small>MNO</small></button>
+            <button class="btn dial-key" data-digit="7"><span>7</span><small>PQRS</small></button>
+            <button class="btn dial-key" data-digit="8"><span>8</span><small>TUV</small></button>
+            <button class="btn dial-key" data-digit="9"><span>9</span><small>WXYZ</small></button>
+            <button class="btn dial-key" data-digit="*"><span>*</span><small>,</small></button>
+            <button class="btn dial-key" data-digit="0"><span>0</span><small>+</small></button>
+            <button class="btn dial-key" data-digit="#"><span>#</span><small>;</small></button>
+          </div>
+          <div class="dial-actions">
+            <span class="dial-actions-spacer" aria-hidden="true"></span>
+            <button class="btn primary dial-call-off" id="dialCallBtn"
+              type="button" disabled aria-disabled="true"
+              title="Call" aria-label="Call">📞</button>
+            <button class="btn" id="dialBackBtn" type="button"
+              title="Delete last digit; double-click to clear all"
+              aria-label="Delete last digit">⌫</button>
+          </div>
+          </div>
+          <!-- rn v3.86: Send file + Second monitor ke exact
+               symbol green phone symbol ke bagal bottom row
+               mein, symbol only, peeche background nahi. -->
+        </div>
+      </div>
+    </div>
+<div id="storageModal" class="dash-overlay hidden">
+  <div class="storage-box dash-sheet">
+    <div class="storage-head dash-sheet-head"><h2>🗂️ Storage</h2>
+      <button class="btn storage-nav-btn" id="storageUndoBtn" type="button" title="Back" aria-label="Back">←</button>
+      <button class="btn storage-nav-btn" id="storageRedoBtn" type="button" title="Forward" aria-label="Forward">→</button>
+      <span class="storage-head-spacer"></span>
+      <button class="btn storage-nav-btn" id="storageCloseBtn" type="button" title="Close" aria-label="Close">✕</button>
+    </div>
+    <div class="media-perm hidden" id="storagePerm">
+      <span id="storagePermText">Allow All Files Access on your
+        phone so this Mac can browse the full storage.</span>
+      <button class="btn primary" id="storagePermBtn" type="button">
+        Allow on phone</button>
+    </div>
+    <div class="muted" id="storageStatus"></div>
+    <button class="btn hidden" id="storageRetryBtn" type="button">
+      Try again</button>
+    <div id="storageList"></div>
+  </div>
+</div>
+<div id="mediaSection" class="phone-panel hidden" aria-label="Media control">
+          <div class="card-title media-title-row"><span class="media-title-label"><img class="music-symbol" src="music_symbol.png" alt=""> Media control</span><button class="btn panel-close-btn" id="mediaCloseBtn" type="button" title="Close" aria-label="Close media control">✕</button></div>
+          <div class="muted">Now playing</div>
+          <div class="media-head">
+            <img id="mediaThumb" class="media-thumb hidden" alt="Song thumbnail">
+            <div class="media-thumb-fallback" id="mediaThumbFallback">♫</div>
+            <div>
+              <div class="media-title" id="mediaTitle">Nothing is playing</div>
+              <div class="muted" id="mediaArtist">Play a song on your phone</div>
+              <div class="muted hidden" id="mediaInfo">Nothing is playing</div>
+            </div>
+          </div>
+          <div class="seekrow">
+            <span class="muted" id="seekPos">0:00</span>
+            <input type="range" id="seekBar" min="0" max="1000" value="0" aria-label="Seek">
+            <span class="muted" id="seekDur">0:00</span>
+          </div>
+          <!-- Media + volume ek hi row mein (rn): prev/play/next
+               ke bagal volume symbol, −, bar, +, % aligned. -->
+          <div class="media-controls">
+            <button class="btn media-btn" data-cmd="media_prev" title="Previous">⏮</button>
+            <button class="btn media-btn play-btn" data-cmd="media_play" title="Play / Pause">▶</button>
+            <button class="btn media-btn" data-cmd="media_next" title="Next">⏭</button>
+            <button class="btn vol-icon-btn" id="volIconBtn" type="button" title="Mute / restore volume" aria-label="Mute or restore phone volume">🔊</button>
+            <button class="btn vol-step" id="volDownBtn" type="button" title="Volume −10%" aria-label="Phone volume down 10 percent">−</button>
+            <input type="range" id="volBar" min="0" max="100" step="1" value="0" aria-label="Phone volume">
+            <button class="btn vol-step" id="volUpBtn" type="button" title="Volume +10%" aria-label="Phone volume up 10 percent">+</button>
+            <span class="volpct" id="volPct">—%</span>
+          </div>
+          <div class="media-perm hidden" id="mediaPerm">
+            <span>Media control needs Notification Access on your
+              phone, so MyDesk can see and control the song.</span>
+            <button class="btn primary" id="mediaPermBtn" type="button">
+              Allow on phone</button>
+          </div>
+         </div>
+<div class="card phone-panel hidden" id="notifCard" aria-label="Notifications">
+        <!-- v3.93 (rn): Notifications heading + bell icon nahi;
+             header/blank area ek tap = seedha home screen. -->
+        <div class="card-title" style="display:flex;align-items:center;justify-content:flex-end">
+          <button class="btn" id="notifHistoryBtn" type="button"
+            title="Notification history (24 hours)">History</button>
+          <button class="btn" id="notifClearAll" type="button"
+            title="Clear all notifications">Clear all</button>
+        </div>
+        <div class="media-perm hidden" id="notifPerm">
+          <span id="notifPermText">Allow Notification Access on
+            your phone so notifications reach this Mac.</span>
+          <button class="btn primary" id="notifPermBtn" type="button">
+            Allow on phone</button>
+        </div>
+        <div id="notifList">
+          <div class="notif-empty">
+            <div class="notif-empty-title">No notifications yet</div>
+            <div class="muted">Grant notification access in phone app.</div>
+          </div>
+        </div>
+      </div>
+<div class="media-perm hidden" id="secondMonitorHelp">
+      <span id="secondMonitorHelpText"></span>
+      <button class="btn primary" id="secondMonitorAllowBtn"
+        type="button">Allow on phone</button>
+    </div>
+<div class="muted pad hidden" id="homeStatus" role="status"></div>
+<input type="file" id="filePick" class="hidden" multiple>
+    <div class="dash-toast hidden" id="dashToast" role="status"></div>
+  </section>
+  <!-- BROWSER (rn: bilkul naya, simple aur modern UI) -->
+  <section class="page hidden" id="page-browser">
+    <div class="browser-shell">
+      <div class="browser-head">
+        <div class="browser-title">Browser</div>
+        <span class="dash-spacer"></span>
+        <button type="button" class="dash-btn" id="browserHomeBtn"
+          title="Back to dashboard">⌂ Home</button>
+      </div>
+      <div class="browser-bar">
+        <select id="engines" class="browser-engine-select"
+          title="Search engine" aria-label="Search engine"></select>
+        <span class="browser-bar-icon">⌕</span>
+        <input id="addr" placeholder=""
+          autocomplete="off" spellcheck="false">
+        <button class="browser-icon" id="bookmarkBtn"
+          title="Bookmark" type="button">☆</button>
+        <button class="browser-icon" id="pdfBtn"
+          title="Save as PDF" type="button">⤓</button>
+        <button class="browser-go" id="openBtn"
+          type="button">Go</button>
+      </div>
+      <div class="browser-toolbar">
+        <span class="browser-actions">
+          <button class="browser-link" id="bookmarksBtn"
+            type="button">★ Bookmarks</button>
+          <button class="browser-link" id="historyBtn"
+            type="button">History</button>
+          <button class="browser-link" id="clearHistoryBtn"
+            type="button">Clear</button>
+          <button class="browser-link" id="onPhoneBtn"
+            type="button">Open on Phone</button>
+          <button class="browser-link hidden" id="searchBtn"
+            type="button">Search</button>
+        </span>
+      </div>
+      <div id="browserTabs" class="browser-tabs"></div>
+      <div class="browser-pagebar" id="browserPagebar">
+        <button class="browser-link" id="pageBackBtn" type="button" title="Back">← Back</button>
+        <button class="browser-link" id="pageForwardBtn" type="button" title="Forward">Forward →</button>
+        <button class="browser-link" id="pageReloadBtn" type="button" title="Reload">⟳ Reload</button>
+        <button class="browser-link" id="pageZoomOutBtn" type="button" title="Zoom out">−</button>
+        <span class="browser-zoom" id="pageZoomLabel">100%</span>
+        <button class="browser-link" id="pageZoomInBtn" type="button" title="Zoom in">+</button>
+        <button class="browser-link" id="pageShareBtn" type="button" title="Share">Share</button>
+        <button class="browser-link" id="pageBookmarkBtn" type="button" title="Bookmark">☆ Bookmark</button>
+      </div>
+      <div id="browserList" class="browser-list"></div>
+      <div class="browser-view" id="browserView">
+        <div class="browser-status" id="browserStatus">Search results open in a new window.</div>
+        <div id="pageView"></div>
+        <div class="browser-quick" id="browserQuick">
+          <button class="browser-tile" data-site="YouTube" type="button"><span class="browser-tile-mark yt">▶</span>YouTube</button>
+          <button class="browser-tile" data-site="YouTube Music" type="button"><span class="browser-tile-mark ym">♪</span>YouTube Music</button>
+          <button class="browser-tile" data-site="Google" type="button"><span class="browser-tile-mark gg">G</span>Google</button>
+          <button class="browser-tile" data-site="Wikipedia" type="button"><span class="browser-tile-mark wk">W</span>Wikipedia</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="page hidden" id="page-settings">
+    <div class="card">
+      <div class="settings-head"><div class="card-title">Settings</div><span class="settings-head-btns"><button class="btn settings-home-btn" id="settingsHomeBtn" type="button" title="Back to Dashboard">Dashboard</button></span></div>
+      <!-- v4.30 (rn): Account section poori tarah gaya.
+           Settings rows:
+           PC abhi connected nahi, E2EE hamesha ON.
+           v4.26 (rn): Settings options teeno platform par
+           ek jaise — Connected Devices, Network,
+           File Transfer, Clipboard, Notifications,
+           Privacy & Security, Theme, About. Startup nahi,
+           Storage nahi, koi extra/missing nahi. -->
+      <div class="dash-setrows">
+        <div class="dash-srow">🌙 Dark mode<span class="right"><span id="setThemeLabel">Dark mode</span>
+          <button type="button" class="dash-toggle" id="setThemeToggle" role="switch"
+            aria-label="Dark mode"></button></span></div>
+        <div class="dash-srow">🔗 Connected Devices<span class="right" id="setConnDevicesSummary">Phone disconnected · PC not connected</span></div>
+        <div class="dash-srow">📶 Network<span class="right">Auto-connect on Wi-Fi</span></div>
+        <div class="dash-srow dash-account-row" id="setFileTransferRow"
+          role="button" tabindex="0"
+          title="Allow file and folder access">📁 File Transfer<span class="right" id="setFileTransferStatus">Tap to allow file access</span></div>
+        <div class="dash-srow">📋 Auto Clipboard Sync<span class="right"><span class="set-clip-sub">Phone ⇄ Mac ⇄ PC</span>
+          <button type="button" class="dash-toggle" id="setClipToggle" role="switch"
+            aria-label="Auto Clipboard Sync"></button></span></div>
+        <div class="dash-srow">🔔 Notifications<span class="right">History — Dashboard</span></div>
+        <div class="dash-srow dash-account-row" id="setPrivacyRow"
+          role="button" tabindex="0" aria-expanded="false"
+          title="Mac unlock password">🔒 Privacy &amp; Security<span class="right"><span class="dash-e2ee">E2EE ON</span> <span id="setPrivacyChevron">▸</span></span></div>
+        <div class="dash-account-detail hidden" id="setPrivacyDetail">
+          <div class="dash-sec">Mac unlock password</div>
+          <div class="muted pad">Save this Mac's password once in the macOS Keychain. Then pressing Unlock on your connected phone turns on this Mac's display and types it for you — no password to type. macOS may ask Allow / Always Allow once, and Accessibility permission must be ON for MyDesk. After a restart, the first login still needs the password typed on this Mac.</div>
+          <div class="row gap pad">
+            <input id="setUnlockPassword" type="password" autocomplete="off" placeholder="Mac password" aria-label="Mac unlock password">
+            <button class="btn" id="setUnlockSaveBtn" type="button">Save in Keychain</button>
+            <button class="btn" id="setUnlockRemoveBtn" type="button">Remove</button>
+          </div>
+          <div class="muted pad" id="setUnlockStatus"></div>
+        </div>
+        <div id="settingsList"></div>
+        <div class="dash-srow dash-account-row" id="setStorageRow"
+          role="button" tabindex="0" aria-expanded="false"
+          title="MyDesk storage and cache">💾 Storage<span class="right"><span id="setStorageSummary">Checking…</span> <span id="setStorageChevron">▸</span></span></div>
+        <div class="dash-account-detail hidden" id="setStorageDetail">
+          <div class="muted pad" id="setStorageSizes">Checking storage…</div>
+          <div class="row gap pad">
+            <button class="btn" id="setCleanCacheBtn" type="button">Clean Cache</button>
+          </div>
+          <div class="muted pad" id="setStorageStatus" aria-live="polite">Clean Cache removes old update backups, duplicate update files, delivered transfer staging and cache only. Pairing, settings and your files are never deleted.</div>
+        </div>
+        <div class="dash-srow dash-account-row" id="setAboutRow"
+          role="button" tabindex="0" aria-expanded="false"
+         >ℹ️ About<span class="right"><span id="setAboutVersion">MyDesk Plus</span> <span id="setAboutChevron">▸</span></span></div>
+        <div class="dash-account-detail dash-about-detail hidden" id="setAboutDetail">
+          <div class="dash-about-head">
+            <img class="dash-about-logo" src="logo.svg" alt=""
+              aria-hidden="true">
+            <div>
+              <div class="dash-about-name">MyDesk Plus</div>
+              <div class="dash-about-tag">Phone + Computer + PC, One Desk</div>
+              <div class="dash-about-ver" id="setAboutVerDetail">Version —</div>
+            </div>
+          </div>
+          <div class="muted" id="updateInfo"></div>
+          <div class="row gap pad"><button class="btn" id="updateCheckBtn">Check for Updates</button>
+          <button class="btn" id="updateFileBtn">Update from File…</button>
+          <input type="file" id="updatePick" class="hidden" accept=".zip,.apk"></div>
+          <div class="muted pad">Update from file works even when the phone is not connected: choose a .zip for this computer or a .apk for your phone here in Settings. Updates are applied only from Settings.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="api-base.js"></script>
+<script>
+// v3.84 (rn): Update from File disconnected par bhi chale.
+// Ye chhota handler app.js se ALAG hai — app.js mein koi
+// error aa jaye to bhi Update button kabhi dead nahi hoga,
+// aur phone connected ho ya na ho, update lagega.
+(function () {
+  if (window.__mydeskUpdateBound) return;
+  window.__mydeskUpdateBound = true;
+  var busy = false;
+  function info(t) {
+    var el = document.getElementById('updateInfo');
+    if (el) el.textContent = t;
+  }
+  window.__mydeskApplyUpdate = function (f) {
+    if (!f || busy) return;
+    busy = true;
+    info('Applying update file…');
+    fetch('/api/local/update-file', { method: 'POST',
+      headers: { 'x-file-name': encodeURIComponent(f.name) },
+      body: f })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        busy = false;
+        info(d.message || d.error || 'Done');
+        if (d.restarting)
+          setTimeout(function () { location.reload(); }, 2500);
+      })
+      .catch(function (e) {
+        busy = false;
+        info('Update failed: ' + e.message +
+          ' — Settings se Update from File dobara try karo.');
+      });
+  };
+  var btn = document.getElementById('updateFileBtn');
+  var pick = document.getElementById('updatePick');
+  if (btn && pick) {
+    btn.addEventListener('click', function () { pick.click(); });
+    pick.addEventListener('change', function () {
+      var f = pick.files && pick.files[0];
+      pick.value = '';
+      window.__mydeskApplyUpdate(f);
+    });
+  }
+  // v3.99 (rn): home screen par file drag-drop karne se
+  // update NAHI lagega. Update sirf Settings > Update
+  // from File se hoga. File drop par page navigate bhi
+  // na ho, isliye sirf default roka jata hai.
+  document.addEventListener('dragover', function (e) {
+    if (e.dataTransfer &&
+        Array.prototype.indexOf.call(
+          e.dataTransfer.types || [], 'Files') >= 0)
+      e.preventDefault();
+  });
+  document.addEventListener('drop', function (e) {
+    if (e.dataTransfer && e.dataTransfer.files &&
+        e.dataTransfer.files.length)
+      e.preventDefault();
+  });
+})();
+</script>
+<script src="app.js"></script>
+</body>
+</html>
