@@ -6743,7 +6743,7 @@ const RELEASE_API: &str =
     "https://api.github.com/repos/11rn/MyDeskplus/releases/latest";
 
 fn platform_asset_name() -> &'static str {
-    if cfg!(target_os = "macos") { "MyDesk-Plus-Mac-App.zip" }
+    if cfg!(target_os = "macos") { "MyDesk-Plus-Mac.dmg" }
     else if cfg!(target_os = "windows") { "MyDesk-Plus-Windows-Setup.exe" }
     else { "" }
 }
@@ -6794,7 +6794,7 @@ fn update_check(state: &Arc<ServerState>) -> Value {
 
 /// Confirmation ke baad hi bulta hai (endpoint confirm check
 /// karta hai): latest release se platform file download karke
-/// install karo. Mac: zip -> Replace+quarantine+reopen.
+/// install karo. Mac: DMG mount -> Replace+quarantine+reopen.
 /// Windows: installer chalao.
 fn update_download_and_install() -> Value {
     let current = app_version();
@@ -6928,13 +6928,13 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
     if lower.ends_with(".apk") {
         return Err("Ye Android file hai — ise phone par install karo, Mac par nahi lagegi.".to_string());
     }
-    if !(lower.ends_with(".zip") || lower.ends_with(".exe")
-        || lower.ends_with(".msi")) {
-        return Err("Choose a MyDesk Plus update file (.zip for Mac, .exe/.msi for Windows).".to_string());
+    if !(lower.ends_with(".dmg") || lower.ends_with(".zip")
+        || lower.ends_with(".exe") || lower.ends_with(".msi")) {
+        return Err("Choose a MyDesk Plus update file (.dmg for Mac, .exe/.msi for Windows).".to_string());
     }
     #[cfg(target_os = "macos")]
     {
-        if !lower.ends_with(".zip") {
+        if !(lower.ends_with(".dmg") || lower.ends_with(".zip")) {
             return Err("This is a Windows file — it will not install on this Mac.".to_string());
         }
         let work = std::env::temp_dir().join(format!(
@@ -6942,7 +6942,11 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
-        let new_app = extract_app_from_zip(tmp, &work)?;
+        let new_app = if lower.ends_with(".dmg") {
+            PathBuf::new() // DMG script mount karke lagata hai
+        } else {
+            extract_app_from_zip(tmp, &work)?
+        };
         // Chalti hui app ka bundle: .../MyDesk Plus.app/Contents/MacOS/<exe>
         let exe = std::env::current_exe()
             .map_err(|e| format!("App ka path nahi mila: {e}"))?;
@@ -6951,11 +6955,22 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/Applications/MyDesk Plus.app"));
         // App band hone ke baad Replace + quarantine hatao + dobara kholo.
-        let script = format!(
-            "sleep 1; rm -rf {cur:?}; ditto {new:?} {cur:?}; \
-             xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
-            cur = current_app.to_string_lossy(),
-            new = new_app.to_string_lossy());
+        let script = if lower.ends_with(".dmg") {
+            format!(
+                "sleep 1; MNT=$(mktemp -d); \
+                 hdiutil attach {dmg:?} -mountpoint \"$MNT\" -nobrowse -quiet || exit 1; \
+                 rm -rf {cur:?}; ditto \"$MNT/MyDesk Plus.app\" {cur:?}; \
+                 hdiutil detach \"$MNT\" -quiet; \
+                 xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
+                dmg = tmp.to_string_lossy(),
+                cur = current_app.to_string_lossy())
+        } else {
+            format!(
+                "sleep 1; rm -rf {cur:?}; ditto {new:?} {cur:?}; \
+                 xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
+                cur = current_app.to_string_lossy(),
+                new = new_app.to_string_lossy())
+        };
         sysinfo::spawn_detached("sh", &["-c", &script])
             .map_err(|e| format!("Update shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {

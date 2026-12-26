@@ -36,7 +36,7 @@ check('window title is MyDesk Plus',
 // Old bundle id on purpose: existing pairing/settings survive.
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
-check('version is 5.0.3', conf.version === '5.0.3');
+check('version is 5.0.4', conf.version === '5.0.4');
 check('bundle icons configured',
   Array.isArray(conf.bundle.icon) && conf.bundle.icon.length > 0 &&
   conf.bundle.icon.every((i) =>
