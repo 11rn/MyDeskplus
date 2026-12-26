@@ -5530,6 +5530,7 @@ open class MainActivity : Activity() {
             if (info == null) { checkUpdateViaMac(onlyCheck); return@thread }
             val code = info.optLong("androidVersionCode", 0)
             val name = info.optString("androidVersionName", "")
+            val assetName = info.optString("androidAsset", "")
             runOnUiThread {
                 if (code > currentVersionCode()) {
                     updateTv?.text = "Update available: $name " +
@@ -5544,7 +5545,7 @@ open class MainActivity : Activity() {
                         .setMessage("MyDesk Plus $name download " +
                             "karke install karein?")
                         .setPositiveButton("Download & Install") { _, _ ->
-                            downloadUpdateWithProgress(name)
+                            downloadUpdateWithProgress(name, assetName)
                         }
                         .setNegativeButton("Cancel") { _, _ ->
                             updateTv?.text = "Update cancel kar " +
@@ -5561,7 +5562,7 @@ open class MainActivity : Activity() {
     // v5.0.7 (rn): download progress bar percent ke saath
     // saamne dikhe, pura hone par install step saaf dikhe,
     // error bhi saaf dikhe.
-    private fun downloadUpdateWithProgress(name: String) {
+    private fun downloadUpdateWithProgress(name: String, assetName: String = "") {
         updateTv?.text = "Downloading update $name… 0%"
         updateProgressBar?.apply {
             visibility = View.VISIBLE
@@ -5570,22 +5571,40 @@ open class MainActivity : Activity() {
         thread {
             var bytes: ByteArray? = null
             var error: String? = null
+            // rn (27 Dec 2026): file naam me version —
+            // MyDesk-Plus-v1.0.2-Android.apk. version.json me
+            // androidAsset ho to wahi, warna version se bana
+            // naam, aur purana bina-version naam fallback
+            // (1.0.1 jaisi purani release ke liye).
+            val candidates = listOf(assetName,
+                "MyDesk-Plus-v$name-Android.apk",
+                "MyDesk-Plus-Android.apk")
+                .filter { it.isNotEmpty() }.distinct()
             try {
-                val c = java.net.URL(
-                    "https://github.com/11rn/MyDeskplus/releases" +
-                    "/latest/download/MyDesk-Plus-Android.apk")
-                    .openConnection() as java.net.HttpURLConnection
-                c.connectTimeout = 10000; c.readTimeout = 120000
-                c.setRequestProperty("User-Agent", "MyDeskPlus")
-                if (c.responseCode != 200) {
+                var c: java.net.HttpURLConnection? = null
+                var lastCode = 0
+                for (cand in candidates) {
+                    val conn = java.net.URL(
+                        "https://github.com/11rn/MyDeskplus/releases" +
+                        "/latest/download/" + cand)
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 120000
+                    conn.setRequestProperty("User-Agent", "MyDeskPlus")
+                    lastCode = conn.responseCode
+                    if (lastCode == 200) { c = conn; break }
+                    conn.disconnect()
+                }
+                if (c == null) {
                     error = "⚠ Update download failed (HTTP " +
-                        "${c.responseCode}) — try again."
+                        "$lastCode) — try again."
                 } else {
-                    val total = c.contentLengthLong
+                    val conn = c!!
+                    val total = conn.contentLengthLong
                     val out = java.io.ByteArrayOutputStream()
                     val buf = ByteArray(64 * 1024)
                     var got = 0L
-                    c.inputStream.use { inp ->
+                    conn.inputStream.use { inp ->
                         while (true) {
                             val n = inp.read(buf)
                             if (n < 0) break

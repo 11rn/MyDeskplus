@@ -6778,10 +6778,22 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 const RELEASE_API: &str =
     "https://api.github.com/repos/11rn/MyDeskplus/releases/latest";
 
-fn platform_asset_name() -> &'static str {
-    if cfg!(target_os = "macos") { "MyDesk-Plus-Mac.dmg" }
-    else if cfg!(target_os = "windows") { "MyDesk-Plus-Windows-Setup.exe" }
-    else { "" }
+/// rn (27 Dec 2026): aage se har update file ke naam me
+/// version dikhega — MyDesk-Plus-v1.0.2-Mac.dmg,
+/// MyDesk-Plus-v1.0.2-Windows-Setup.exe. Purana bina-version
+/// wala naam (MyDesk-Plus-Mac.dmg) bhi mana jayega, taaki
+/// 1.0.1 jaisi purani release se bhi update chal sake.
+/// Version wala naam pehle chuna jata hai.
+fn platform_asset_matches(name: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        name == "MyDesk-Plus-Mac.dmg"
+            || (name.starts_with("MyDesk-Plus-v")
+                && name.ends_with("-Mac.dmg"))
+    } else if cfg!(target_os = "windows") {
+        name == "MyDesk-Plus-Windows-Setup.exe"
+            || (name.starts_with("MyDesk-Plus-v")
+                && name.ends_with("-Windows-Setup.exe"))
+    } else { false }
 }
 
 /// Latest GitHub release: (tag version, is platform asset ka
@@ -6797,10 +6809,19 @@ fn latest_release() -> Option<(String, Option<String>, Option<u64>)> {
     let v: Value = serde_json::from_str(&out).ok()?;
     let tag = v.get("tag_name")?.as_str()?;
     let latest = tag.trim_start_matches('v').to_string();
-    let want = platform_asset_name();
     let asset = v.get("assets").and_then(|a| a.as_array())
-        .and_then(|assets| assets.iter().find(|a|
-            a.get("name").and_then(|n| n.as_str()) == Some(want)));
+        .and_then(|assets| {
+            fn name_of<'a>(a: &'a Value) -> &'a str {
+                a.get("name").and_then(|n| n.as_str()).unwrap_or("")
+            }
+            // Version wala naam pehle, purana naam fallback.
+            assets.iter().find(|a| {
+                let n = name_of(a);
+                platform_asset_matches(n)
+                    && n.starts_with("MyDesk-Plus-v")
+            }).or_else(|| assets.iter().find(|a|
+                platform_asset_matches(name_of(a))))
+        });
     let url = asset
         .and_then(|a| a.get("browser_download_url"))
         .and_then(|u| u.as_str()).map(|s| s.to_string());
@@ -6904,7 +6925,11 @@ fn update_download_worker() {
         fail(format!("Update {latest} has no file for this platform yet."));
         return;
     };
-    let name = platform_asset_name();
+    let name = if cfg!(target_os = "windows") {
+        format!("MyDesk-Plus-v{latest}-Windows-Setup.exe")
+    } else {
+        format!("MyDesk-Plus-v{latest}-Mac.dmg")
+    };
     let tmp = std::env::temp_dir().join(format!(
         "mydesk-download-{}-{}", std::process::id(), name));
     let _ = std::fs::remove_file(&tmp);
@@ -6950,7 +6975,7 @@ fn update_download_worker() {
     set_update_progress("installing", Some(100),
         format!("Download complete (100%). Installing update {latest} — the app will restart…"),
         true);
-    match apply_update_file(&tmp, name) {
+    match apply_update_file(&tmp, &name) {
         Ok(msg) => set_update_progress("done", Some(100), msg, false),
         Err(e) => fail(e),
     }

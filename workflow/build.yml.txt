@@ -4,11 +4,13 @@ name: Build MyDesk Plus
 # publish karta hai. Repository public hai, isliye app
 # "Check for Updates" se latest release ki file confirmation
 # ke baad apne aap download + install kar sakti hai.
-# Release asset naam app code se match karte hain — mat badlo:
-#   MyDesk-Plus-Mac.dmg       (sirf DMG — auto-update bhi isi se)
-#   MyDesk-Plus-Windows-Setup.exe
-#   MyDesk-Plus-Android.apk
+# rn (27 Dec 2026): har update file ke naam me version dikhega:
+#   MyDesk-Plus-v1.0.2-Mac.dmg  (sirf DMG — auto-update isi se)
+#   MyDesk-Plus-v1.0.2-Windows-Setup.exe
+#   MyDesk-Plus-v1.0.2-Android.apk
 #   version.json
+# App ka updater pattern se dhoondhta hai aur purana
+# bina-version wala naam bhi maan leta hai.
 
 on:
   workflow_dispatch:
@@ -81,14 +83,14 @@ jobs:
           # DMG: Tauri ne banaya ho to wahi, warna app se khud banao
           DMG=$(find src-tauri/target -path '*release/bundle/dmg/*.dmg' -maxdepth 8 | head -1)
           if [ -n "$DMG" ]; then
-            cp "$DMG" "MyDesk-Plus-Mac.dmg"
+            cp "$DMG" "MyDesk-Plus-v${{ steps.ver.outputs.version }}-Mac.dmg"
           else
             mkdir -p dmg-staging
             cp -R "$APP" dmg-staging/
             ln -s /Applications dmg-staging/Applications
-            hdiutil create -volname "MyDesk Plus" -srcfolder dmg-staging -ov -format UDZO "MyDesk-Plus-Mac.dmg"
+            hdiutil create -volname "MyDesk Plus" -srcfolder dmg-staging -ov -format UDZO "MyDesk-Plus-v${{ steps.ver.outputs.version }}-Mac.dmg"
           fi
-          ls -lh MyDesk-Plus-Mac.dmg
+          ls -lh "MyDesk-Plus-v${{ steps.ver.outputs.version }}-Mac.dmg"
 
       - name: Prepare Windows release file
         if: matrix.platform == 'windows-latest'
@@ -100,16 +102,16 @@ jobs:
           fi
           echo "installer: $EXE"
           test -n "$EXE"
-          cp "$EXE" "MyDesk-Plus-Windows-Setup.exe"
-          ls -lh MyDesk-Plus-Windows-Setup.exe
+          cp "$EXE" "MyDesk-Plus-v${{ steps.ver.outputs.version }}-Windows-Setup.exe"
+          ls -lh "MyDesk-Plus-v${{ steps.ver.outputs.version }}-Windows-Setup.exe"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: mydesk-plus-${{ matrix.platform }}
           path: |
-            MyDesk-Plus-Mac.dmg
-            MyDesk-Plus-Windows-Setup.exe
+            MyDesk-Plus-v*-Mac.dmg
+            MyDesk-Plus-v*-Windows-Setup.exe
           if-no-files-found: ignore
 
       - name: Publish to release
@@ -118,8 +120,8 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: MyDesk Plus v${{ steps.ver.outputs.version }}
           files: |
-            MyDesk-Plus-Mac.dmg
-            MyDesk-Plus-Windows-Setup.exe
+            MyDesk-Plus-v*-Mac.dmg
+            MyDesk-Plus-v*-Windows-Setup.exe
           fail_on_unmatched_files: false
 
   android:
@@ -156,17 +158,20 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          AN=$(grep -oP "versionName '\K[^']+" app/build.gradle)
+          APK="MyDesk-Plus-v$AN-Android.apk"
+          echo "apk: $APK"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
             gradle assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk ../MyDesk-Plus-Android.apk
+            cp app/build/outputs/apk/release/app-release.apk "../$APK"
           else
             echo "No signing secrets — building debug APK (will not install over release app)"
             gradle assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk ../MyDesk-Plus-Android.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "../$APK"
           fi
-          ls -lh ../MyDesk-Plus-Android.apk
+          ls -lh "../$APK"
 
       - name: Make version.json
         shell: bash
@@ -174,7 +179,7 @@ jobs:
           V=$(node -p "require('./package.json').version")
           AN=$(grep -oP "versionName '\K[^']+" android/app/build.gradle)
           AC=$(grep -oP "versionCode \K[0-9]+" android/app/build.gradle)
-          printf '{"version":"%s","androidVersionName":"%s","androidVersionCode":%s}\n' "$V" "$AN" "$AC" > version.json
+          printf '{"version":"%s","androidVersionName":"%s","androidVersionCode":%s,"androidAsset":"MyDesk-Plus-v%s-Android.apk","macAsset":"MyDesk-Plus-v%s-Mac.dmg","windowsAsset":"MyDesk-Plus-v%s-Windows-Setup.exe"}\n' "$V" "$AN" "$AC" "$AN" "$V" "$V" > version.json
           cat version.json
           echo "version=$V" >> "$GITHUB_ENV"
 
@@ -182,7 +187,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mydesk-plus-android
-          path: MyDesk-Plus-Android.apk
+          path: MyDesk-Plus-v*-Android.apk
           if-no-files-found: error
 
       - name: Publish to release
@@ -191,5 +196,5 @@ jobs:
           tag_name: v${{ env.version }}
           name: MyDesk Plus v${{ env.version }}
           files: |
-            MyDesk-Plus-Android.apk
+            MyDesk-Plus-v*-Android.apk
             version.json
