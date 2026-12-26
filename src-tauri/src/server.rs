@@ -38,7 +38,7 @@ pub fn now_ms() -> u64 {
 }
 
 fn app_version() -> String {
-    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.1".to_string())
+    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.2".to_string())
 }
 
 fn server_port() -> u16 {
@@ -5141,6 +5141,18 @@ fn local_route(
             drain_body(body);
             return ok_json(update_check(state));
         }
+        ("POST", "/api/local/update-download") => {
+            // Rn ki shart: bina confirmation download/install nahi.
+            let raw = body.read_all(64 * 1024).unwrap_or_default();
+            let confirmed = serde_json::from_slice::<Value>(&raw)
+                .ok().and_then(|v| v.get("confirm").and_then(|c| c.as_bool()))
+                .unwrap_or(false);
+            if !confirmed {
+                return ok_json(json!({"ok": false,
+                    "error": "Confirmation required — nothing was downloaded."}));
+            }
+            return ok_json(update_download_and_install());
+        }
         ("POST", "/api/local/open-actions") => {
             drain_body(body);
             let ok = open_url("https://github.com/11rn/MyDeskplus/actions");
@@ -6727,34 +6739,97 @@ fn version_tuple(v: &str) -> Vec<u64> {
         .collect()
 }
 
+const RELEASE_API: &str =
+    "https://api.github.com/repos/11rn/MyDeskplus/releases/latest";
+
+fn platform_asset_name() -> &'static str {
+    if cfg!(target_os = "macos") { "MyDesk-Plus-Mac-App.zip" }
+    else if cfg!(target_os = "windows") { "MyDesk-Plus-Windows-Setup.exe" }
+    else { "" }
+}
+
+/// Latest GitHub release: (tag version, is platform asset ka
+/// browser_download_url). Repo public hai (rn, 26 Dec 2026),
+/// isliye bina token ke chalega.
+fn latest_release() -> Option<(String, Option<String>)> {
+    let out = sysinfo::run_capture("curl", &[
+        "-s", "-m", "10",
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "User-Agent: MyDeskPlus",
+        RELEASE_API,
+    ], 15000)?;
+    let v: Value = serde_json::from_str(&out).ok()?;
+    let tag = v.get("tag_name")?.as_str()?;
+    let latest = tag.trim_start_matches('v').to_string();
+    let want = platform_asset_name();
+    let url = v.get("assets").and_then(|a| a.as_array())
+        .and_then(|assets| assets.iter().find(|a|
+            a.get("name").and_then(|n| n.as_str()) == Some(want)))
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|u| u.as_str()).map(|s| s.to_string());
+    Some((latest, url))
+}
+
 fn update_check(state: &Arc<ServerState>) -> Value {
     // Phone ko bhi check karne ko kaho (purana behaviour).
     state.lock().add_command("phone", "update_check", json!({}));
     let current = app_version();
-    let out = sysinfo::run_capture("curl", &[
-        "-s", "-m", "8",
-        "-H", "Accept: application/vnd.github+json",
-        "https://api.github.com/repos/11rn/MyDeskplus/releases/latest",
-    ], 12000);
-    if let Some(text) = out {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(tag) = v.get("tag_name").and_then(|t| t.as_str()) {
-                let latest = tag.trim_start_matches('v').to_string();
-                let newer = version_tuple(&latest) > version_tuple(&current);
-                return json!({"ok": true, "newer": newer,
-                    "versionName": latest, "currentVersion": current,
-                    "message": if newer {
-                        format!("Update available: {latest}. Download it from GitHub Actions, then use Update from File here — install apne aap ho jayega.")
-                    } else {
-                        format!("MyDesk Plus is up to date ({current}). Phone was also asked to check.")
-                    }});
-            }
-        }
+    if let Some((latest, url)) = latest_release() {
+        let newer = version_tuple(&latest) > version_tuple(&current);
+        return json!({"ok": true, "newer": newer,
+            "versionName": latest, "currentVersion": current,
+            "downloadReady": url.is_some(),
+            "message": if newer && url.is_some() {
+                format!("Update available: {latest}.")
+            } else if newer {
+                format!("Update {latest} is published, but this platform's file is not in the release yet.")
+            } else {
+                format!("MyDesk Plus is up to date ({current}). Phone was also asked to check.")
+            }});
     }
-    // Private repo: bina login ke GitHub version nahi deta.
     json!({"ok": true, "newer": false, "versionName": current,
-        "currentVersion": current, "privateRepo": true,
-        "message": format!("Current version {current}. Repository private hai, isliye app khud nayi file download nahi kar sakti. Neeche wala button GitHub Actions page kholega — wahan se nayi Mac file download karke Update from File se lagao, install aur restart apne aap hoga.")})
+        "currentVersion": current,
+        "message": format!("Current version {current}. Could not reach GitHub to check for updates — check the internet connection and try again.")})
+}
+
+/// Confirmation ke baad hi bulta hai (endpoint confirm check
+/// karta hai): latest release se platform file download karke
+/// install karo. Mac: zip -> Replace+quarantine+reopen.
+/// Windows: installer chalao.
+fn update_download_and_install() -> Value {
+    let current = app_version();
+    let Some((latest, url)) = latest_release() else {
+        return json!({"ok": false,
+            "error": "Could not reach GitHub — nothing was downloaded."});
+    };
+    if version_tuple(&latest) <= version_tuple(&current) {
+        return json!({"ok": true, "newer": false,
+            "message": format!("MyDesk Plus is up to date ({current}).")});
+    }
+    let Some(url) = url else {
+        return json!({"ok": false,
+            "error": format!("Update {latest} has no file for this platform yet.")});
+    };
+    let name = platform_asset_name();
+    let tmp = std::env::temp_dir().join(format!(
+        "mydesk-download-{}-{}", std::process::id(), name));
+    let _ = std::fs::remove_file(&tmp);
+    let ok = sysinfo::run_capture("curl", &[
+        "-sL", "-m", "300", "--fail",
+        "-H", "User-Agent: MyDeskPlus",
+        "-o", &tmp.to_string_lossy(), &url,
+    ], 310000).is_some()
+        && std::fs::metadata(&tmp).map(|m| m.len() > 100_000).unwrap_or(false);
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return json!({"ok": false,
+            "error": "Update download failed — check the internet connection and try again."});
+    }
+    match apply_update_file(&tmp, name) {
+        Ok(msg) => json!({"ok": true, "restarting": true,
+            "versionName": latest, "message": msg}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
 }
 
 /// Zip ke andar "MyDesk Plus.app" dhundo (artifact zip ke andar
@@ -6853,11 +6928,15 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
     if lower.ends_with(".apk") {
         return Err("Ye Android file hai — ise phone par install karo, Mac par nahi lagegi.".to_string());
     }
-    if !lower.ends_with(".zip") {
-        return Err("Update ke liye .zip file chuno (GitHub Actions wali Mac file).".to_string());
+    if !(lower.ends_with(".zip") || lower.ends_with(".exe")
+        || lower.ends_with(".msi")) {
+        return Err("Choose a MyDesk Plus update file (.zip for Mac, .exe/.msi for Windows).".to_string());
     }
     #[cfg(target_os = "macos")]
     {
+        if !lower.ends_with(".zip") {
+            return Err("This is a Windows file — it will not install on this Mac.".to_string());
+        }
         let work = std::env::temp_dir().join(format!(
             "mydesk-update-work-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work);
@@ -6894,7 +6973,15 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
-        let installer = extract_installer_from_zip(tmp, &work)?;
+        let installer = if lower.ends_with(".zip") {
+            extract_installer_from_zip(tmp, &work)?
+        } else {
+            // Release se seedha download hua installer.
+            let dest = work.join(name);
+            std::fs::copy(tmp, &dest)
+                .map_err(|e| format!("Installer copy nahi hua: {e}"))?;
+            dest
+        };
         sysinfo::spawn_detached(&installer.to_string_lossy(), &[])
             .map_err(|e| format!("Installer shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {

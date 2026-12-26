@@ -1640,23 +1640,9 @@ open class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(8) }
         })
-        host.addView(btn("Download Update (GitHub)") {
-            // rn shart: bina confirmation download shuru nahi.
-            AlertDialog.Builder(this, AppTheme.dialogTheme(this@MainActivity))
-                .setTitle("Download update?")
-                .setMessage("GitHub Actions page khulega. Wahan se nayi Android file download karke Update from File se lagao.")
-                .setPositiveButton("Open GitHub") { _, _ ->
-                    try {
-                        startActivity(android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse(
-                                "https://github.com/11rn/MyDeskplus/actions")))
-                    } catch (e: Exception) {
-                        updateTv?.text = "Browser nahi khula: ${e.message}"
-                    }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+        host.addView(btn("Download & Install Update") {
+            // Wahi flow: check -> confirmation -> download.
+            checkUpdate()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(8) }
@@ -5513,39 +5499,110 @@ open class MainActivity : Activity() {
     }
 
     // ----------------------------------------------------------- Update
+    // v6.13 (rn): Check for Updates GitHub Releases (public
+    // repo) se latest version dekhta hai; naya mile to
+    // confirmation, haan par hi APK apne aap download +
+    // install (signature verify installApk me hota hai).
+    // GitHub na mile to purana Mac wala raasta.
     private fun checkUpdate() {
         updateTv?.text = "Checking for updates…"
         thread {
-            val (info, err) = Hub.updateInfo(this)
+            val info = try {
+                val conn = java.net.URL(
+                    "https://github.com/11rn/MyDeskplus/releases" +
+                    "/latest/download/version.json")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 8000; conn.readTimeout = 8000
+                conn.setRequestProperty("User-Agent", "MyDeskPlus")
+                if (conn.responseCode != 200) null
+                else JSONObject(conn.inputStream.bufferedReader()
+                    .readText())
+            } catch (e: Exception) { null }
+            if (info == null) { checkUpdateViaMac(); return@thread }
+            val code = info.optLong("androidVersionCode", 0)
+            val name = info.optString("androidVersionName", "")
             runOnUiThread {
-                if (info == null) {
-                    updateTv?.text = err ?: "Update check failed — connect to MacBook first"
-                    return@runOnUiThread
-                }
-                val code = info.optInt("versionCode", 0)
-                val name = info.optString("versionName", "")
                 if (code > currentVersionCode()) {
-                    // rn shart: bina confirmation download/install nahi.
                     updateTv?.text = "Update available: $name"
-                    AlertDialog.Builder(this, AppTheme.dialogTheme(this@MainActivity))
+                    AlertDialog.Builder(this,
+                        AppTheme.dialogTheme(this@MainActivity))
                         .setTitle("Update available")
-                        .setMessage("MyDesk Plus $name download karke install karein?")
+                        .setMessage("MyDesk Plus $name download " +
+                            "karke install karein?")
                         .setPositiveButton("Download & Install") { _, _ ->
-                            updateTv?.text = "Downloading update $name…"
+                            updateTv?.text =
+                                "Downloading update $name…"
                             thread {
-                                val (bytes, e2) = Hub.downloadUpdate(this)
+                                val bytes = try {
+                                    val c = java.net.URL(
+                                        "https://github.com/11rn/" +
+                                        "MyDeskplus/releases/latest" +
+                                        "/download/" +
+                                        "MyDesk-Plus-Android.apk")
+                                        .openConnection()
+                                        as java.net.HttpURLConnection
+                                    c.connectTimeout = 10000
+                                    c.readTimeout = 120000
+                                    c.setRequestProperty(
+                                        "User-Agent", "MyDeskPlus")
+                                    if (c.responseCode != 200) null
+                                    else c.inputStream.readBytes()
+                                } catch (e: Exception) { null }
                                 runOnUiThread {
-                                    if (bytes != null) installApk(bytes)
-                                    else updateTv?.text = e2 ?: "Update download failed"
+                                    if (bytes != null && bytes.size > 100000)
+                                        installApk(bytes)
+                                    else updateTv?.text =
+                                        "Update download failed — " +
+                                        "internet check karke phir try karo."
                                 }
                             }
                         }
                         .setNegativeButton("Cancel") { _, _ ->
-                            updateTv?.text = "Update cancel kar diya — kuch download nahi hua."
+                            updateTv?.text = "Update cancel kar " +
+                                "diya — kuch download nahi hua."
                         }
                         .show()
-                } else updateTv?.text = "MyDesk Plus is up to date (${currentVersionName()}) ✓"
+                } else updateTv?.text =
+                    "MyDesk Plus is up to date " +
+                    "(${currentVersionName()}) ✓"
             }
+        }
+    }
+
+    private fun checkUpdateViaMac() {
+        val (info, err) = Hub.updateInfo(this)
+        runOnUiThread {
+            if (info == null) {
+                updateTv?.text = err
+                    ?: "Update check failed — internet ya MacBook connection check karo"
+                return@runOnUiThread
+            }
+            val code = info.optInt("versionCode", 0)
+            val name = info.optString("versionName", "")
+            if (code > currentVersionCode()) {
+                updateTv?.text = "Update available: $name"
+                AlertDialog.Builder(this,
+                    AppTheme.dialogTheme(this@MainActivity))
+                    .setTitle("Update available")
+                    .setMessage("MyDesk Plus $name download karke install karein?")
+                    .setPositiveButton("Download & Install") { _, _ ->
+                        updateTv?.text = "Downloading update $name…"
+                        thread {
+                            val (bytes, e2) = Hub.downloadUpdate(this)
+                            runOnUiThread {
+                                if (bytes != null) installApk(bytes)
+                                else updateTv?.text = e2
+                                    ?: "Update download failed"
+                            }
+                        }
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        updateTv?.text =
+                            "Update cancel kar diya — kuch download nahi hua."
+                    }
+                    .show()
+            } else updateTv?.text =
+                "MyDesk Plus is up to date (${currentVersionName()}) ✓"
         }
     }
     // ------------------------------------------- Update from file

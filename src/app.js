@@ -2272,29 +2272,41 @@ document.querySelector('#permAccessBtn')?.addEventListener('click', () => openPe
 // Settings: sync + updates
 document.querySelector('#syncBtn')?.addEventListener('click', async () => {
   await post('/api/local/sync', { on: !state.syncEnabled }); pollState(); });
-$('#updateCheckBtn').onclick = async () => {
+// v5.0.2 (rn): Check for Updates -> naya version mile to
+// confirmation, haan par hi GitHub release se file apne aap
+// download + install. Bina confirmation kuch nahi hota.
+async function checkAndOfferUpdate() {
   $('#updateInfo').textContent = 'Checking for updates…';
   try {
     const d = await post('/api/local/update-check');
-    $('#updateInfo').textContent = d.message || (d.newer
-      ? `Update available: ${d.versionName}.`
-      : `MyDesk Plus is up to date (${d.versionName}).`);
+    if (!d.newer) {
+      $('#updateInfo').textContent = d.message ||
+        `MyDesk Plus is up to date (${d.versionName}).`;
+      return;
+    }
+    if (!d.downloadReady) {
+      $('#updateInfo').textContent = d.message;
+      return;
+    }
+    if (!window.confirm(
+      `Update ${d.versionName} available. Download and install it now?`)) {
+      $('#updateInfo').textContent =
+        'Update cancelled — nothing was downloaded.';
+      return;
+    }
+    $('#updateInfo').textContent =
+      `Downloading update ${d.versionName}…`;
+    const r = await post('/api/local/update-download',
+      { confirm: true });
+    $('#updateInfo').textContent = r.message || r.error ||
+      'Update started.';
   } catch (e) {
     $('#updateInfo').textContent = 'Update check failed: ' + e.message;
   }
-};
+}
+$('#updateCheckBtn').onclick = checkAndOfferUpdate;
 const openActionsBtn = document.querySelector('#openActionsBtn');
-if (openActionsBtn) openActionsBtn.onclick = async () => {
-  // rn shart: bina confirmation download shuru nahi hoga.
-  if (!window.confirm('GitHub Actions page kholein? Wahan se nayi Mac file download hogi, phir Update from File se lagegi.'))
-    { $('#updateInfo').textContent = 'Download cancel kar diya.'; return; }
-  try {
-    const d = await post('/api/local/open-actions');
-    $('#updateInfo').textContent = d.message || 'GitHub Actions page opened.';
-  } catch (e) {
-    $('#updateInfo').textContent = 'Could not open GitHub page: ' + e.message;
-  }
-};
+if (openActionsBtn) openActionsBtn.onclick = checkAndOfferUpdate;
 // v3.84: asal handler index.html ke alag script mein hai
 // (app.js error par bhi Update dead na ho, disconnected par
 // bhi chale). Yahan sirf fallback, double-bind nahi.

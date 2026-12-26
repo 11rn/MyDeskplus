@@ -1,14 +1,22 @@
-name: Build MyDesk Plus (Tauri prototype)
+name: Build MyDesk Plus
 
-# Builds the Tauri shell on real macOS and Windows runners, since
-# signed native Mac/Windows packages cannot be produced on Linux.
-# Unsigned prototype builds: macOS will show a first-launch
-# warning until Developer ID signing/notarisation is set up.
+# Mac + Windows (Tauri) aur Android build karke GitHub Release
+# publish karta hai. Repository public hai, isliye app
+# "Check for Updates" se latest release ki file confirmation
+# ke baad apne aap download + install kar sakti hai.
+# Release asset naam app code se match karte hain — mat badlo:
+#   MyDesk-Plus-Mac-App.zip
+#   MyDesk-Plus-Windows-Setup.exe
+#   MyDesk-Plus-Android.apk
+#   version.json
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,6 +31,14 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
 
       - name: Install Node
         uses: actions/setup-node@v4
@@ -55,33 +71,47 @@ jobs:
         with:
           args: ${{ matrix.args }}
 
-      - name: Zip Mac app bundle
+      - name: Prepare Mac release file
         if: matrix.platform == 'macos-latest'
         shell: bash
         run: |
           APP=$(find src-tauri/target -path '*release/bundle/macos/*.app' -maxdepth 8 | head -1)
           echo "app: $APP"
-          if [ -n "$APP" ]; then
-            ditto -c -k --keepParent "$APP" "MyDesk-Plus-v5.0.0-Mac-App.zip"
-            ls -lh MyDesk-Plus-v5.0.0-Mac-App.zip
-          fi
-          find src-tauri/target -path '*release/bundle*' \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec ls -lh {} \;
+          test -n "$APP"
+          ditto -c -k --keepParent "$APP" "MyDesk-Plus-Mac-App.zip"
+          ls -lh MyDesk-Plus-Mac-App.zip
 
-      - name: List Windows bundles
+      - name: Prepare Windows release file
         if: matrix.platform == 'windows-latest'
         shell: bash
-        run: find src-tauri/target -path '*release/bundle*' \( -name '*.exe' -o -name '*.msi' \) -exec ls -lh {} \;
+        run: |
+          EXE=$(find src-tauri/target -path '*release/bundle/nsis/*.exe' | head -1)
+          if [ -z "$EXE" ]; then
+            EXE=$(find src-tauri/target -path '*release/bundle/*/*.exe' | head -1)
+          fi
+          echo "installer: $EXE"
+          test -n "$EXE"
+          cp "$EXE" "MyDesk-Plus-Windows-Setup.exe"
+          ls -lh MyDesk-Plus-Windows-Setup.exe
 
-      - name: Upload bundles
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: mydesk-plus-${{ matrix.platform }}
           path: |
-            src-tauri/target/**/release/bundle/**/*.dmg
-            MyDesk-Plus-v5.0.0-Mac-App.zip
-            src-tauri/target/**/release/bundle/**/*.exe
-            src-tauri/target/**/release/bundle/**/*.msi
-          if-no-files-found: error
+            MyDesk-Plus-Mac-App.zip
+            MyDesk-Plus-Windows-Setup.exe
+          if-no-files-found: ignore
+
+      - name: Publish to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: MyDesk Plus v${{ steps.ver.outputs.version }}
+          files: |
+            MyDesk-Plus-Mac-App.zip
+            MyDesk-Plus-Windows-Setup.exe
+          fail_on_unmatched_files: false
 
   android:
     runs-on: ubuntu-latest
@@ -102,22 +132,55 @@ jobs:
       - name: Restore binary icons from base64
         run: python3 scripts/restore-binaries.py
 
-      # Debug APK only: the release keystore is never committed.
-      # This APK is debug-signed, so it will NOT install over the
-      # release-signed app on the phone. Same-signature release
-      # builds need the keystore added as GitHub Actions secrets.
-      - name: Build Android debug APK
+      # Release keystore kabhi repo me nahi. Agar GitHub
+      # Actions secrets me ANDROID_KEYSTORE_BASE64 +
+      # ANDROID_KEYSTORE_PASSWORD + ANDROID_KEY_ALIAS +
+      # ANDROID_KEY_PASSWORD set hain to same-signature
+      # release APK banta hai (phone par update install hoga).
+      # Secrets na hon to debug APK banta hai, jo phone ki
+      # release-signed app ke upar install NAHI hoga.
+      - name: Build Android APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - name: Rename APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk MyDesk-Plus-v6.11-debug.apk
-          ls -lh MyDesk-Plus-v6.11-debug.apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            gradle assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../MyDesk-Plus-Android.apk
+          else
+            echo "No signing secrets — building debug APK (will not install over release app)"
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../MyDesk-Plus-Android.apk
+          fi
+          ls -lh ../MyDesk-Plus-Android.apk
 
-      - name: Upload Android APK
+      - name: Make version.json
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version")
+          AN=$(grep -oP "versionName '\K[^']+" android/app/build.gradle)
+          AC=$(grep -oP "versionCode \K[0-9]+" android/app/build.gradle)
+          printf '{"version":"%s","androidVersionName":"%s","androidVersionCode":%s}\n' "$V" "$AN" "$AC" > version.json
+          cat version.json
+          echo "version=$V" >> "$GITHUB_ENV"
+
+      - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
           name: mydesk-plus-android
-          path: MyDesk-Plus-v6.11-debug.apk
+          path: MyDesk-Plus-Android.apk
           if-no-files-found: error
+
+      - name: Publish to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.version }}
+          name: MyDesk Plus v${{ env.version }}
+          files: |
+            MyDesk-Plus-Android.apk
+            version.json
