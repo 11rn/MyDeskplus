@@ -41,13 +41,13 @@ check('native window title empty (no duplicate name)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.6', conf.version === '1.0.6');
+check('version is 1.0.7', conf.version === '1.0.7');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.6)',
-  read('android/app/build.gradle').includes("versionName '1.0.6'"));
-check('cargo version matches (1.0.6)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.6"'));
+check('android versionName matches (1.0.7)',
+  read('android/app/build.gradle').includes("versionName '1.0.7'"));
+check('cargo version matches (1.0.7)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.7"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -65,6 +65,19 @@ check('bundle icons configured',
   Array.isArray(conf.bundle.icon) && conf.bundle.icon.length > 0 &&
   conf.bundle.icon.every((i) =>
     fs.existsSync(path.join(root, 'src-tauri', i))));
+// Tauri bundle fails "No matching IconType" if a PNG icon has an
+// unsupported size (v1.0.6 Mac CI: icon.png was 1024x1024).
+// Supported here: 32, 128, 256 (128@2x), 512 (icon.png).
+check('bundle png icon sizes supported by Tauri', (() => {
+  const want = { '32x32.png': 32, '128x128.png': 128,
+                 '128x128@2x.png': 256, 'icon.png': 512 };
+  return Object.entries(want).every(([name, size]) => {
+    const buf = fs.readFileSync(
+      path.join(root, 'src-tauri/icons', name));
+    return buf.readUInt32BE(16) === size &&
+           buf.readUInt32BE(20) === size;
+  });
+})());
 // CSP must let the webview reach the Rust backend and run the
 // UI's inline scripts; otherwise every /api call is blocked.
 const csp = conf.app.security.csp || '';
