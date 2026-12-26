@@ -4837,6 +4837,12 @@ fn local_state(state: &Arc<ServerState>) -> Value {
             .and_then(|d| d.get("disk")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
         "battery": if pc_connected { pc_raw.as_ref()
             .and_then(|d| d.get("battery")).cloned().unwrap_or(Value::Null) } else { Value::Null },
+        // v5.0.8 (rn): PC ka asal chalta version About me dikhe.
+        "appVersion": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("appVersion").or_else(|| d.get("version"))
+                .or_else(|| d.get("versionName")))
+            .and_then(|v| v.as_str()).unwrap_or("").to_string() }
+            else { String::new() },
         "processes": if pc_connected { pc_raw.as_ref()
             .and_then(|d| d.get("processes").or_else(|| d.get("runningApps")))
             .cloned().unwrap_or_else(|| json!([])) } else { json!([]) },
@@ -4930,7 +4936,16 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "update": {
             "versionCode": 0, "versionName": "", "apk": false,
             "payload": null,
-            "phoneVersionName": "", "phoneVersionCode": 0,
+            // v5.0.8 (rn): phone ka asal version, jhootha
+            // "ready / no APK" nahi.
+            "phoneVersionName": if connected { phone.as_ref()
+                .and_then(|p| p.get("appVersion")
+                    .or_else(|| p.get("versionName")))
+                .and_then(|v| v.as_str()).unwrap_or("").to_string() }
+                else { String::new() },
+            "phoneVersionCode": if connected { phone.as_ref()
+                .and_then(|p| p.get("appVersionCode"))
+                .and_then(|v| v.as_i64()).unwrap_or(0) } else { 0 },
             "phonePayload": null,
             "currentVersion": app_version(), "currentVersionCode": 1,
             "autoUpdate": inner.settings.get("autoUpdate")

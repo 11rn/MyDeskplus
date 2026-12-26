@@ -11,5 +11,5 @@
     "tauri": "tauri",
     "validate": "node tests/validate.js"
   },
-  "version": "5.0.7"
+  "version": "5.0.8"
 }

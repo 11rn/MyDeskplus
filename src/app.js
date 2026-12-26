@@ -1722,17 +1722,35 @@ async function pollState() {
   updateLiveStatus(state);
   const payload = state.update.phonePayload || {};
   // v5.0.7 (rn): update ka message/error poll se mite nahi.
+  // v5.0.8 (rn): "Phone update ready: no APK" jhoothi line
+  // gayi — phone ki asal sthiti dikhti hai.
+  const phoneVer = state.update.phoneVersionName || '';
   if (window.__updateSticky) {
     $('#updateInfo').textContent = window.__updateSticky;
   } else $('#updateInfo').textContent =
-    `MyDesk Plus ${state.version} · Phone update ready: ` +
-    (state.update.apk
-      ? `v${state.update.phoneVersionName} (code ${state.update.phoneVersionCode})`
-      : 'no APK available') +
+    (state.connected
+      ? (phoneVer
+          ? `Phone connected · MyDesk Plus v${phoneVer} on phone`
+          : 'Phone connected · phone version unknown ' +
+            '(update the phone app)')
+      : 'Phone not connected') +
     (payload.state === 'failed'
       ? ` · ⚠ Phone update v${payload.versionName} install FAILED: ` +
         `${payload.error} — apply the Mac update file again`
       : '');
+  // v5.0.8 (rn): About me teeno ke asal version.
+  const av = $('#setAboutVersions');
+  if (av) {
+    const pcVer = (state.pc && state.pc.appVersion) || '';
+    av.textContent =
+      `This device: v${state.version || '…'} · ` +
+      (state.connected
+        ? `Phone: ${phoneVer ? 'v' + phoneVer : 'version unknown'}`
+        : 'Phone: not connected') + ' · ' +
+      (state.pcConnected
+        ? `PC: ${pcVer ? 'v' + pcVer : 'version unknown'}`
+        : 'PC: not connected');
+  }
   // Connect card sirf disconnected state mein (rn);
   // connected par QR/code kahin nahi dikhega.
   document.body.classList.toggle('phone-connected', connected);

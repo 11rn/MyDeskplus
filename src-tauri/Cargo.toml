@@ -1,6 +1,6 @@
 [package]
 name = "mydesk-plus"
-version = "5.0.7"
+version = "5.0.8"
 description = "MyDesk Plus — Phone + Computer + PC, One Desk (Tauri prototype)"
 authors = ["rn"]
 edition = "2021"

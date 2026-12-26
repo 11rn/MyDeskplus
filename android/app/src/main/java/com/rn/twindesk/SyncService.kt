@@ -4131,6 +4131,16 @@ class SyncService : Service() {
             .put("bluetoothError", BtLink.lastError)
             .put("musicVolumePercent", musicVolumePercent())
             .put("latencyMs", AppState.latencyMs)
+            // v6.17 (rn): phone ka asal chalta version Mac/PC
+            // ke About me dikhe.
+            .put("appVersion", try {
+                packageManager.getPackageInfo(packageName, 0)
+                    .versionName ?: ""
+            } catch (e: Exception) { "" })
+            .put("appVersionCode", try {
+                packageManager.getPackageInfo(packageName, 0)
+                    .longVersionCode
+            } catch (e: Exception) { 0L })
     }
 
     private fun round2(value: Double): Double = round(value * 100) / 100.0
