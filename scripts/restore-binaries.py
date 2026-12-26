@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Restore binary assets stored as base64 text (*.png.b64 -> *.png).
+"""Restore binary assets stored as base64 text (*.png.b64 -> *.png,
+*.ico.b64 -> *.ico).
 
-The source snapshot is pushed as UTF-8 text only, so exact PNG
+The source snapshot is pushed as UTF-8 text only, so exact binary
 icons/symbols (Tauri + Android) travel as base64 and are decoded
 here before validation/build on every runner.
 """
@@ -9,16 +10,22 @@ import base64
 import pathlib
 import sys
 
+MAGIC = {
+    ".png": b"\x89PNG",
+    ".ico": b"\x00\x00\x01\x00",
+}
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-found = sorted(ROOT.rglob("*.png.b64"))
+found = sorted(ROOT.rglob("*.b64"))
 if not found:
-    print("no .png.b64 files found", file=sys.stderr)
+    print("no .b64 files found", file=sys.stderr)
     sys.exit(1)
 for src in found:
-    dst = src.with_suffix("")  # strip .b64 -> .png
+    dst = src.with_suffix("")  # strip .b64 -> .png / .ico
     data = base64.b64decode(src.read_text())
-    if not data.startswith(b"\x89PNG"):
-        print(f"not a PNG after decode: {src}", file=sys.stderr)
+    magic = MAGIC.get(dst.suffix)
+    if magic is None or not data.startswith(magic):
+        print(f"not a valid {dst.suffix} after decode: {src}", file=sys.stderr)
         sys.exit(1)
     dst.write_bytes(data)
     # Remove the .b64 source: Android resource merging rejects any
