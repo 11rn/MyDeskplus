@@ -6758,6 +6758,23 @@ fn version_tuple(v: &str) -> Vec<u64> {
         .collect()
 }
 
+/// rn (27 Dec 2026): teeno platforms ka version ek hi hai —
+/// 1.0.1 se shuru, aage 1.0.2, 1.0.3… Purani numbering
+/// (Mac 5.0.x / Android 6.x) band. Isliye 1.x wali app ke
+/// liye koi purana 5.0.x release tag "naya update" nahi
+/// mana jayega (warna woh asal me peeche le jayega).
+/// Ulta bhi sach hai: purani 5.0.x app 1.0.1 ko apne se
+/// chhota samjhegi, isliye ek baar DMG haath se lagana
+/// hoga — uske baad saare update isi raaste se chalenge.
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let l = version_tuple(latest);
+    let c = version_tuple(current);
+    if c.first() == Some(&1) && l.first().map_or(false, |m| *m >= 5) {
+        return false;
+    }
+    l > c
+}
+
 const RELEASE_API: &str =
     "https://api.github.com/repos/11rn/MyDeskplus/releases/latest";
 
@@ -6798,7 +6815,7 @@ fn update_check(state: &Arc<ServerState>) -> Value {
     state.lock().add_command("phone", "update_check", json!({}));
     let current = app_version();
     if let Some((latest, url, _size)) = latest_release() {
-        let newer = version_tuple(&latest) > version_tuple(&current);
+        let newer = is_newer_version(&latest, &current);
         return json!({"ok": true, "newer": newer,
             "versionName": latest, "currentVersion": current,
             "downloadReady": url.is_some(),
@@ -6878,7 +6895,7 @@ fn update_download_worker() {
         fail("Could not reach GitHub — nothing was downloaded. Check the internet connection and try again.".to_string());
         return;
     };
-    if version_tuple(&latest) <= version_tuple(&current) {
+    if !is_newer_version(&latest, &current) {
         set_update_progress("done", None,
             format!("MyDesk Plus is up to date ({current})."), false);
         return;

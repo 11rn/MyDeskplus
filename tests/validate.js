@@ -36,7 +36,14 @@ check('window title is MyDesk Plus',
 // Old bundle id on purpose: existing pairing/settings survive.
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
-check('version is 5.0.8', conf.version === '5.0.8');
+// rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
+check('version is 1.0.1', conf.version === '1.0.1');
+check('package version matches tauri version',
+  JSON.parse(read('package.json')).version === conf.version);
+check('android versionName matches (1.0.1)',
+  read('android/app/build.gradle').includes("versionName '1.0.1'"));
+check('cargo version matches (1.0.1)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.1"'));
 check('bundle icons configured',
   Array.isArray(conf.bundle.icon) && conf.bundle.icon.length > 0 &&
   conf.bundle.icon.every((i) =>

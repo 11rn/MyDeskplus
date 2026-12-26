@@ -9,8 +9,8 @@ android {
         applicationId 'com.rn.twindesk'
         minSdk 26
         targetSdk 34
-        versionCode 144
-        versionName '6.17'
+        versionCode 145
+        versionName '1.0.1'
     }
     signingConfigs {
         release {
