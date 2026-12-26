@@ -17,7 +17,7 @@
     <span class="titlebar-side" aria-hidden="true"></span>
     <span class="titlebar-title"><img class="titlebar-logo"
       src="logo.svg" alt="" aria-hidden="true"><span class="titlebar-name">MyDesk Plus<small class="titlebar-tag">Phone + Computer + PC, One Desk</small></span></span>
-    <span class="titlebar-side" aria-hidden="true"></span>
+    <span class="titlebar-badges"><span class="titlebar-badge">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge">1 Phone + 1 PC</span></span>
   </header>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
        Sirf Phone + PC cards, beech mein link symbol — Mac
@@ -103,6 +103,7 @@
             <div class="dash-active-nm" id="dashActiveName">Phone</div>
             <div class="dash-dev-mt" id="dashActiveMeta"></div>
           </div>
+          <span class="dash-pill" id="dashActivePill">📱 Phone</span>
           <button type="button" class="dash-disc dash-connect-toggle"
             id="dashDisconnectBtn">Connect</button>
         </div>
@@ -595,7 +596,7 @@
             <div>
               <div class="dash-about-name">MyDesk Plus</div>
               <div class="dash-about-tag">Phone + Computer + PC, One Desk</div>
-              <div class="dash-about-ver" id="setAboutVerDetail">Version —</div>
+              <div class="dash-about-ver" id="setAboutVerDetail">Version 5.0.3</div>
             </div>
           </div>
           <div class="muted" id="updateInfo"></div>

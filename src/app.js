@@ -4253,6 +4253,15 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     $('#dashPhoneDot').classList.toggle('off', !connected);
     $('#dashMeshState').textContent = connected
       ? '● Phone connected' : '○ Phone offline';
+    // v5.0.3 (rn design file): titlebar device badge +
+    // active-device pill, design HTML jaise.
+    const devBadge = $('#titlebarDeviceBadge');
+    if (devBadge) devBadge.textContent =
+      (connected ? '1' : '0') + ' Phone + ' +
+      (pcConn ? '1' : '0') + ' PC';
+    const activePill = $('#dashActivePill');
+    if (activePill) activePill.textContent =
+      dashDevice === 'pc' ? '🖥️ PC' : '📱 Phone';
     $('#dashPhoneChips').innerHTML = connected
       ? [batt != null
             ? `<span class="dash-chip">🔋 ${batt}%` +

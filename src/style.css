@@ -3148,3 +3148,281 @@ body.light .dash-desktop-field input{color:#17203A;
 #storageModal #storageList{flex:1 1 auto;min-height:0;overflow-y:auto}
 @media (max-width:900px){
   #storageModal .storage-box{width:min(680px,94vw)!important}}
+
+/* =====================================================
+   v5.0.3 (rn): DESIGN-MATCH OVERRIDE LAYER
+   Source of truth: MyDesk-Plus-Mac-UI.html (rn design
+   file). Layout, rang, spacing, radius, sections usi
+   file jaise. Ye layer sirf visual hai — JS ids,
+   classes, handlers same. Neeche wale feature rules
+   jaan-boojh kar NAHI badle gaye (29 changes):
+   Task Manager chhote tiles + sidebar bottom-attached,
+   Storage fixed size right side + left panel hamesha
+   visible (sheets left:324px), Notifications Clear
+   All top, Calls same-window dial pad, PDF/Image
+   Custom KB, Settings ek layer (Dark mode top,
+   About bottom), connected green / offline red,
+   Live Activity deleted, Auto Clipboard Settings me.
+   ===================================================== */
+*{font-family:'Plus Jakarta Sans',-apple-system,'Segoe UI',sans-serif}
+body:not(.light){
+  background:radial-gradient(circle at 15% 12%,rgba(99,102,241,.22),transparent 38%),
+    radial-gradient(circle at 85% 20%,rgba(14,165,233,.18),transparent 38%),
+    radial-gradient(circle at 50% 92%,rgba(16,185,129,.13),transparent 42%),#05070B;
+  color:#F8FAFC}
+body:not(.light) main{
+  background:linear-gradient(180deg,rgba(20,27,45,.92),rgba(9,13,23,.97));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+/* Titlebar: design 42px, title left, badges right.
+   Traffic lights native overlay left rahte hain. */
+#appTitleBar{flex:0 0 42px;height:42px;
+  grid-template-columns:84px 1fr auto;gap:14px;
+  padding:0 16px;background:rgba(255,255,255,.03);
+  border-bottom:1px solid rgba(255,255,255,.07)}
+body.light #appTitleBar{background:rgba(23,32,58,.04);
+  border-bottom-color:rgba(23,32,58,.1)}
+.titlebar-title{justify-content:flex-start;font-size:13px;
+  font-weight:700;color:#CBD5E1;letter-spacing:0}
+body.light .titlebar-title{color:#33415E}
+.titlebar-logo,.titlebar-tag{display:none}
+.titlebar-name{flex-direction:row;align-items:center}
+.titlebar-badges{display:flex;gap:8px;align-items:center;
+  pointer-events:none}
+.titlebar-badge{font-size:10.5px;font-weight:700;
+  padding:4px 10px;border-radius:999px;
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.1);color:#A5B4FC;
+  white-space:nowrap}
+body.light .titlebar-badge{background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.12);color:#4F46E5}
+@media (max-width:720px){.titlebar-badges{display:none}}
+/* Header: design padding 16/22/12, logo 46 r13,
+   title 21/800, tag 11.5 #94A3B8 */
+#dash{padding:0 22px 0}
+.dash-head{gap:14px;padding:16px 0 12px}
+.dash-logo{width:46px;height:46px;border-radius:13px}
+.dash-head-name{font-size:21px;font-weight:800;
+  letter-spacing:-.3px;line-height:1.15}
+.dash-head-name small{font-size:11.5px;color:#94A3B8;
+  margin-top:1px}
+/* Tabs + format: design indigo selected */
+.dash-tabs{gap:6px;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:999px;padding:4px}
+.dash-tab{color:#94A3B8;font-size:12.5px;font-weight:700;
+  padding:7px 16px;border-radius:999px}
+.dash-tab.on{background:rgba(99,102,241,.28);color:#fff;
+  border:1px solid rgba(129,140,248,.5)}
+.dash-fmt button.on{background:rgba(99,102,241,.28);
+  color:#fff;border-color:rgba(129,140,248,.55)}
+body.light .dash-tab.on{background:rgba(99,102,241,.16);
+  color:#17203A;border-color:rgba(99,102,241,.45)}
+body.light .dash-fmt button.on{background:rgba(99,102,241,.16);
+  color:#17203A;border-color:rgba(99,102,241,.5)}
+/* Gear: design boxed 38px r12 */
+.dash-gear.dash-settings-gear{width:38px;height:38px;
+  border-radius:12px;flex:none;
+  background:rgba(255,255,255,.045)!important;
+  border:1px solid rgba(255,255,255,.1)!important;
+  color:#E2E8F0}
+body.light .dash-gear.dash-settings-gear{
+  background:rgba(23,32,58,.045)!important;
+  border-color:rgba(23,32,58,.12)!important;color:#17203A}
+#dash.settings-open .dash-settings-gear .settings-gear-icon{
+  color:#818CF8}
+body.light #dash.settings-open
+  .dash-settings-gear .settings-gear-icon{color:#4F46E5}
+/* Main grid: design 292px + 1fr, gap 16, top pad 4.
+   Bottom padding 0 rehta hai (TM bottom-attached). */
+.dash-main{grid-template-columns:292px minmax(0,1fr);
+  gap:16px;padding-top:4px;
+  min-height:calc(100dvh - 120px)}
+.dash-side{height:calc(100dvh - 120px);gap:10px}
+@media (max-width:1100px){
+  .dash-main{grid-template-columns:minmax(230px,290px)
+    minmax(0,1fr)}}
+@media (max-width:860px){
+  .dash-main{grid-template-columns:minmax(205px,248px)
+    minmax(0,1fr)}}
+@media (max-width:640px){
+  #dash{padding:0 12px 0}
+  .dash-main{grid-template-columns:minmax(0,1fr);
+    min-height:0}
+  .dash-side{height:auto}}
+/* Glass cards: design gradient + inset highlight */
+.dash-dev,.dash-card{
+  background:linear-gradient(180deg,rgba(20,27,45,.82),rgba(11,15,26,.92));
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:16px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}
+body.light .dash-dev,body.light .dash-card{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.12)}
+/* Selected device: design indigo — lekin connected
+   green / selected-offline red feature rules jeet-te
+   hain (specificity + order neeche). */
+.dash-dev{padding:11px 14px;transition:.18s}
+.dash-dev.sel{border-color:rgba(129,140,248,.85);
+  background:linear-gradient(135deg,rgba(99,102,241,.24),rgba(139,92,246,.1))}
+body.light .dash-dev.sel{border-color:rgba(99,102,241,.7);
+  background:linear-gradient(135deg,rgba(99,102,241,.14),rgba(139,92,246,.07))}
+.dash-dev.dev-connected{border-color:rgba(52,211,153,.9);
+  background:linear-gradient(135deg,rgba(16,185,129,.24),rgba(16,185,129,.08))}
+.dash-dev.sel-offline{border-color:rgba(248,113,113,.9);
+  background:linear-gradient(135deg,rgba(239,68,68,.22),rgba(239,68,68,.07))}
+body.light .dash-dev.dev-connected{
+  border-color:rgba(16,185,129,.8);
+  background:linear-gradient(135deg,rgba(16,185,129,.18),rgba(16,185,129,.07))}
+body.light .dash-dev.sel-offline{
+  border-color:rgba(220,38,38,.75);
+  background:linear-gradient(135deg,rgba(239,68,68,.16),rgba(239,68,68,.06))}
+/* Section label, chips, beam: design exact */
+.dash-sec{font-size:10.5px;font-weight:800;
+  letter-spacing:1.4px;color:#7C8DA6;
+  text-transform:uppercase}
+.dash-sec-ok{color:#34D399;font-size:11px}
+.dash-chip{font-size:10.5px;font-weight:700;color:#CBD5E1;
+  background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:999px;padding:3px 9px}
+.dash-beam-line{background:linear-gradient(90deg,rgba(14,165,233,.5),rgba(16,185,129,.8),rgba(99,102,241,.6))}
+.dash-beam-link{background:rgba(16,185,129,.16);
+  border:1px solid rgba(52,211,153,.45)}
+.dash-dot{background:#10B981}
+.dash-dot.off{background:#64748B}
+/* Right panel: design gap 12, active head 14/16, pill */
+.dash-panel{gap:12px}
+.dash-activehead{padding:14px 16px;gap:12px}
+.dash-active-nm{font-size:16px;font-weight:800}
+.dash-pill{font-size:11px;font-weight:800;
+  padding:4px 11px;border-radius:999px;
+  background:rgba(99,102,241,.2);
+  border:1px solid rgba(129,140,248,.45);color:#C7D2FE;
+  white-space:nowrap;flex:none}
+body.light .dash-pill{background:rgba(99,102,241,.12);
+  border-color:rgba(99,102,241,.4);color:#4338CA}
+.dash-disc{font-size:12px;font-weight:800;
+  padding:8px 14px;border-radius:11px}
+/* Control tiles + buttons: design exact + hover */
+.dash-grid{gap:10px}
+.dash-ctl{background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);
+  border-radius:14px;padding:13px 6px 11px;
+  color:#E2E8F0;transition:.18s}
+.dash-ctl:hover:not(:disabled){
+  background:rgba(255,255,255,.08)}
+.dash-ctl .i{font-size:19px;margin-bottom:5px}
+.dash-ctl .l{font-size:11.5px;font-weight:700}
+.dash-btn{background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#F1F5F9;
+  border-radius:13px;padding:13px 10px;font-size:13px;
+  font-weight:800}
+.dash-btn:hover{background:rgba(255,255,255,.08)}
+body.light .dash-btn,body.light .dash-ctl{
+  background:rgba(23,32,58,.045);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+/* Task Manager: design bar gradient/radius; chhote
+   tiles wala feature size jaan-boojh kar same. */
+.dash-fill{background:linear-gradient(90deg,#38BDF8,#818CF8)}
+.dash-track{background:rgba(255,255,255,.08);
+  border-radius:99px}
+.dash-bar-l{color:#94A3B8;font-weight:800}
+.dash-bar-l b{color:#F1F5F9}
+.dash-proc{font-size:12.5px}
+.dash-end{background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.12);color:#E2E8F0;
+  font-size:11px;font-weight:800;padding:5px 12px;
+  border-radius:9px}
+/* Sheets (Notifications/Clipboard/Calls/Allow):
+   design sheet gradient, r18, padding 20/22, rows.
+   Position bottom + left-panel-visible feature same. */
+.dash-sheet{border-radius:18px;padding:20px 22px;
+  background:linear-gradient(180deg,#141C30,#0B101E);
+  border:1px solid rgba(255,255,255,.12);color:#F8FAFC}
+body.light .dash-sheet{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.14);color:#17203A}
+.dash-sheet h2{font-size:17px;font-weight:800}
+.dash-sheet-sub{font-size:11.5px;color:#94A3B8}
+.dash-srow{padding:10px 0;gap:11px;font-size:13.5px;
+  font-weight:700;
+  border-bottom:1px solid rgba(255,255,255,.06)}
+.dash-overlay{background:rgba(3,6,12,.62)}
+.dash-toast{background:#131B2E;
+  border:1px solid rgba(255,255,255,.14);color:#F1F5F9;
+  font-size:12.5px;font-weight:700;padding:10px 18px;
+  border-radius:999px}
+/* Storage sheet: design sheet look; fixed size +
+   right side + left panel rules upar wale hi rahenge
+   (yahan width/height/left nahi chhua). */
+#dash .storage-box{border-radius:18px;padding:20px 22px;
+  background:linear-gradient(180deg,#141C30,#0B101E);
+  border:1px solid rgba(255,255,255,.12);color:#F8FAFC}
+body.light #dash .storage-box{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.14);color:#17203A}
+/* Tools: design glass panel, dashed drop upload,
+   indigo format chips, design inputs + save buttons.
+   Custom KB / exact-size logic same. */
+#dash #toolsPanel,#dash #imageToolPanel{
+  background:linear-gradient(180deg,rgba(20,27,45,.82),rgba(11,15,26,.92));
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:16px;color:#F8FAFC;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}
+body.light #dash #toolsPanel,
+body.light #dash #imageToolPanel{
+  background:linear-gradient(180deg,#FFFFFF,#F4F7FF);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+#dash .tools-upload{border:1.5px dashed rgba(129,140,248,.45);
+  border-radius:16px;padding:22px;text-align:center;
+  background:rgba(99,102,241,.06);color:#F8FAFC;
+  font-size:15px;font-weight:800;width:100%}
+#dash .tools-upload:hover{background:rgba(99,102,241,.12)}
+body.light #dash .tools-upload{color:#17203A;
+  background:rgba(99,102,241,.07)}
+#dash .tools-chip{background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#CBD5E1;
+  font-size:12px;font-weight:800;padding:9px 16px;
+  border-radius:10px}
+#dash .tools-chip.selected{background:rgba(99,102,241,.28);
+  color:#fff;border-color:rgba(129,140,248,.55)}
+body.light #dash .tools-chip{background:rgba(23,32,58,.045);
+  border-color:rgba(23,32,58,.12);color:#33415E}
+body.light #dash .tools-chip.selected{
+  background:rgba(99,102,241,.16);color:#17203A;
+  border-color:rgba(99,102,241,.5)}
+#dash .tools-fields input,#dash .custom-kb-wide,
+#dash #toolsPanel #toolsTargetKb{
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.13);
+  border-radius:11px;color:#fff;padding:10px 13px;
+  font-size:13px;font-weight:700;outline:none}
+body.light #dash .tools-fields input,
+body.light #dash .custom-kb-wide{
+  background:#FFFFFF;color:#17203A;
+  border-color:#B9C6E2}
+#dash .tools-run{background:rgba(99,102,241,.28);
+  border:1px solid rgba(129,140,248,.55);color:#fff;
+  border-radius:13px;padding:13px 10px;font-size:13px;
+  font-weight:800}
+#dash .tools-save-row{gap:10px}
+#dash .tools-save-btn{background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.1);color:#F1F5F9;
+  border-radius:13px;padding:13px 10px;font-size:13px;
+  font-weight:800}
+#dash .tools-save-btn:hover:not(:disabled){
+  background:rgba(255,255,255,.08)}
+body.light #dash .tools-save-btn{
+  background:rgba(23,32,58,.045);
+  border-color:rgba(23,32,58,.12);color:#17203A}
+.dash-tools-note{display:none}
+/* Settings: design row spacing; ek-layer page, Dark
+   mode top / About bottom order same. */
+#page-settings .dash-srow{padding:10px 2px}
+.dash-toggle{background:#2563EB}
+.dash-toggle.off{background:rgba(255,255,255,.14)}
+body.light .dash-toggle.off{background:rgba(23,32,58,.18)}
+.dash-e2ee{font-size:10px;font-weight:800;color:#34D399;
+  border:1px solid rgba(52,211,153,.45);
+  background:rgba(16,185,129,.12);padding:3px 9px;
+  border-radius:999px}

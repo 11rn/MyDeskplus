@@ -38,7 +38,7 @@ pub fn now_ms() -> u64 {
 }
 
 fn app_version() -> String {
-    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.2".to_string())
+    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.3".to_string())
 }
 
 fn server_port() -> u16 {
