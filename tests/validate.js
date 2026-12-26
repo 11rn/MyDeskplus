@@ -37,13 +37,13 @@ check('window title is MyDesk Plus',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.3', conf.version === '1.0.3');
+check('version is 1.0.4', conf.version === '1.0.4');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.3)',
-  read('android/app/build.gradle').includes("versionName '1.0.3'"));
-check('cargo version matches (1.0.3)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.3"'));
+check('android versionName matches (1.0.4)',
+  read('android/app/build.gradle').includes("versionName '1.0.4'"));
+check('cargo version matches (1.0.4)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.4"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
