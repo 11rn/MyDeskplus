@@ -2273,10 +2273,27 @@ document.querySelector('#permAccessBtn')?.addEventListener('click', () => openPe
 document.querySelector('#syncBtn')?.addEventListener('click', async () => {
   await post('/api/local/sync', { on: !state.syncEnabled }); pollState(); });
 $('#updateCheckBtn').onclick = async () => {
-  const d = await post('/api/local/update-check');
-  $('#updateInfo').textContent = d.newer
-    ? `Update available: ${d.versionName}. Use Update from File, or turn on auto-update.`
-    : `MyDesk Plus is up to date (${d.versionName}). Phone was also asked to check.`;
+  $('#updateInfo').textContent = 'Checking for updates…';
+  try {
+    const d = await post('/api/local/update-check');
+    $('#updateInfo').textContent = d.message || (d.newer
+      ? `Update available: ${d.versionName}.`
+      : `MyDesk Plus is up to date (${d.versionName}).`);
+  } catch (e) {
+    $('#updateInfo').textContent = 'Update check failed: ' + e.message;
+  }
+};
+const openActionsBtn = document.querySelector('#openActionsBtn');
+if (openActionsBtn) openActionsBtn.onclick = async () => {
+  // rn shart: bina confirmation download shuru nahi hoga.
+  if (!window.confirm('GitHub Actions page kholein? Wahan se nayi Mac file download hogi, phir Update from File se lagegi.'))
+    { $('#updateInfo').textContent = 'Download cancel kar diya.'; return; }
+  try {
+    const d = await post('/api/local/open-actions');
+    $('#updateInfo').textContent = d.message || 'GitHub Actions page opened.';
+  } catch (e) {
+    $('#updateInfo').textContent = 'Could not open GitHub page: ' + e.message;
+  }
 };
 // v3.84: asal handler index.html ke alag script mein hai
 // (app.js error par bhi Update dead na ho, disconnected par

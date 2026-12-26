@@ -38,7 +38,7 @@ pub fn now_ms() -> u64 {
 }
 
 fn app_version() -> String {
-    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "0.1.0".to_string())
+    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.1".to_string())
 }
 
 fn server_port() -> u16 {
@@ -5137,6 +5137,35 @@ fn local_route(
             );
             return ok_json(Value::Object(out));
         }
+        ("POST", "/api/local/update-check") => {
+            drain_body(body);
+            return ok_json(update_check(state));
+        }
+        ("POST", "/api/local/open-actions") => {
+            drain_body(body);
+            let ok = open_url("https://github.com/11rn/MyDeskplus/actions");
+            return ok_json(json!({"ok": ok,
+                "message": if ok { "GitHub Actions page opened in your browser. Download the newest mydesk-plus-macos-latest file, then use Update from File here." }
+                           else { "Could not open the browser. Open github.com/11rn/MyDeskplus/actions yourself." }}));
+        }
+        ("POST", "/api/local/update-file") => {
+            let name = req.header("x-file-name")
+                .map(|v| url_decode(v)).unwrap_or_default();
+            let tmp = std::env::temp_dir().join(format!(
+                "mydesk-update-{}-{}", std::process::id(),
+                crate::crypto::random_hex(4)));
+            if let Err(e) = body.copy_to_file(&tmp, false) {
+                return ok_json(json!({"ok": false,
+                    "error": format!("Update file could not be read: {e}")}));
+            }
+            let result = apply_update_file(&tmp, &name);
+            let _ = std::fs::remove_file(&tmp);
+            return match result {
+                Ok(msg) => ok_json(json!({"ok": true, "restarting": true,
+                    "message": msg})),
+                Err(e) => ok_json(json!({"ok": false, "error": e})),
+            };
+        }
         ("POST", "/api/settings") => {
             let patch = match read_json_body(body) {
                 Ok(v) => v,
@@ -6665,8 +6694,6 @@ fn local_route2(
         "/api/local/dropbox-send",
         "/api/local/device-file-to-dropbox",
         "/api/local/device-file-share",
-        "/api/local/update-file",
-        "/api/local/update-check",
         "/api/local/lock-toggle",
         "/api/local/screenshot-to-phone",
         "/api/browser/open",
@@ -6677,6 +6704,210 @@ fn local_route2(
         return not_implemented();
     }
     err_json(404, "not found")
+}
+
+
+// ------------------------------------------------------------ in-app update
+// v5.0.1 (rn): app ke andar se update. Repository private hai,
+// isliye bina token ke GitHub se file auto-download nahi ho
+// sakti (token app me dalna surakshit nahi). Jo asal me
+// chalega: (1) Check for Updates GitHub API se latest release
+// dekhta hai — repo kabhi public/release ho to nayi version
+// yahin dikhegi; private rehne par saaf message + Actions
+// page kholne ka raasta. (2) Update from File download ki
+// hui zip ko khud install karta hai — purani app Replace,
+// quarantine hatao, app dobara kholo. Rn ko haath se Replace
+// nahi karna padega.
+
+fn version_tuple(v: &str) -> Vec<u64> {
+    v.trim().trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse().unwrap_or(0))
+        .collect()
+}
+
+fn update_check(state: &Arc<ServerState>) -> Value {
+    // Phone ko bhi check karne ko kaho (purana behaviour).
+    state.lock().add_command("phone", "update_check", json!({}));
+    let current = app_version();
+    let out = sysinfo::run_capture("curl", &[
+        "-s", "-m", "8",
+        "-H", "Accept: application/vnd.github+json",
+        "https://api.github.com/repos/11rn/MyDeskplus/releases/latest",
+    ], 12000);
+    if let Some(text) = out {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Some(tag) = v.get("tag_name").and_then(|t| t.as_str()) {
+                let latest = tag.trim_start_matches('v').to_string();
+                let newer = version_tuple(&latest) > version_tuple(&current);
+                return json!({"ok": true, "newer": newer,
+                    "versionName": latest, "currentVersion": current,
+                    "message": if newer {
+                        format!("Update available: {latest}. Download it from GitHub Actions, then use Update from File here — install apne aap ho jayega.")
+                    } else {
+                        format!("MyDesk Plus is up to date ({current}). Phone was also asked to check.")
+                    }});
+            }
+        }
+    }
+    // Private repo: bina login ke GitHub version nahi deta.
+    json!({"ok": true, "newer": false, "versionName": current,
+        "currentVersion": current, "privateRepo": true,
+        "message": format!("Current version {current}. Repository private hai, isliye app khud nayi file download nahi kar sakti. Neeche wala button GitHub Actions page kholega — wahan se nayi Mac file download karke Update from File se lagao, install aur restart apne aap hoga.")})
+}
+
+/// Zip ke andar "MyDesk Plus.app" dhundo (artifact zip ke andar
+/// ek aur zip ho sakta hai), extract karke app ka path do.
+fn extract_app_from_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Update file khul nahi saki: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Ye sahi zip file nahi hai: {e}"))?;
+    let mut inner_zip: Option<PathBuf> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)
+            .map_err(|e| format!("Zip padhne me error: {e}"))?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else { continue };
+        let out_path = dest.join(&rel);
+        if entry.is_dir() {
+            let _ = std::fs::create_dir_all(&out_path);
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut out = std::fs::File::create(&out_path)
+            .map_err(|e| format!("Extract nahi ho saka: {e}"))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("Extract nahi ho saka: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(mode) = entry.unix_mode() {
+                let _ = std::fs::set_permissions(&out_path,
+                    std::fs::Permissions::from_mode(mode));
+            }
+        }
+        if rel.extension().map(|e| e == "zip").unwrap_or(false)
+            && inner_zip.is_none() {
+            inner_zip = Some(out_path);
+        }
+    }
+    if let Some(app) = find_app_bundle(dest) {
+        return Ok(app);
+    }
+    if let Some(inner) = inner_zip {
+        let inner_dest = dest.join("inner");
+        let _ = std::fs::create_dir_all(&inner_dest);
+        return extract_app_from_zip(&inner, &inner_dest);
+    }
+    Err("Is zip me MyDesk Plus.app nahi mili. GitHub Actions se mydesk-plus-macos-latest wali file chuno.".to_string())
+}
+
+fn find_app_bundle(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().map(|n| n == "MyDesk Plus.app").unwrap_or(false)
+            && path.join("Contents/MacOS").is_dir() {
+            return Some(path);
+        }
+        if path.is_dir()
+            && !path.to_string_lossy().ends_with(".app") {
+            if let Some(found) = find_app_bundle(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+
+/// Windows zip ke andar installer (.exe/.msi) dhundo, extract karo.
+fn extract_installer_from_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Update file khul nahi saki: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Ye sahi zip file nahi hai: {e}"))?;
+    let mut found: Option<PathBuf> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)
+            .map_err(|e| format!("Zip padhne me error: {e}"))?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else { continue };
+        let lower = rel.to_string_lossy().to_ascii_lowercase();
+        if !(lower.ends_with(".exe") || lower.ends_with(".msi")) { continue; }
+        let out_path = dest.join(rel.file_name().unwrap_or_default());
+        let mut out = std::fs::File::create(&out_path)
+            .map_err(|e| format!("Extract nahi ho saka: {e}"))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("Extract nahi ho saka: {e}"))?;
+        found = Some(out_path);
+        break;
+    }
+    found.ok_or_else(|| "Is zip me Windows installer (.exe/.msi) nahi mila. GitHub Actions se mydesk-plus-windows-latest wali file chuno.".to_string())
+}
+
+fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".apk") {
+        return Err("Ye Android file hai — ise phone par install karo, Mac par nahi lagegi.".to_string());
+    }
+    if !lower.ends_with(".zip") {
+        return Err("Update ke liye .zip file chuno (GitHub Actions wali Mac file).".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let work = std::env::temp_dir().join(format!(
+            "mydesk-update-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work)
+            .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
+        let new_app = extract_app_from_zip(tmp, &work)?;
+        // Chalti hui app ka bundle: .../MyDesk Plus.app/Contents/MacOS/<exe>
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("App ka path nahi mila: {e}"))?;
+        let current_app = exe.ancestors().nth(3)
+            .filter(|p| p.to_string_lossy().ends_with(".app"))
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("/Applications/MyDesk Plus.app"));
+        // App band hone ke baad Replace + quarantine hatao + dobara kholo.
+        let script = format!(
+            "sleep 1; rm -rf {cur:?}; ditto {new:?} {cur:?}; \
+             xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
+            cur = current_app.to_string_lossy(),
+            new = new_app.to_string_lossy());
+        sysinfo::spawn_detached("sh", &["-c", &script])
+            .map_err(|e| format!("Update shuru nahi ho saka: {e}"))?;
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            std::process::exit(0);
+        });
+        return Ok("Update lag raha hai — app band hokar nayi version ke saath dobara khulegi.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Windows: zip ke andar .exe/.msi installer dhundo,
+        // chalao aur app band karo taaki installer replace kar sake.
+        let work = std::env::temp_dir().join(format!(
+            "mydesk-update-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work)
+            .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
+        let installer = extract_installer_from_zip(tmp, &work)?;
+        sysinfo::spawn_detached(&installer.to_string_lossy(), &[])
+            .map_err(|e| format!("Installer shuru nahi ho saka: {e}"))?;
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            std::process::exit(0);
+        });
+        return Ok("Update installer khul raha hai — app band ho jayegi, installer ke steps poore karo.".to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = tmp;
+        Err("Is computer par Update from File Mac aur Windows ke liye hai.".to_string())
+    }
 }
 
 fn queue_call_command(state: &Arc<ServerState>, action: &str) -> Option<usize> {
@@ -7140,6 +7371,7 @@ pub fn start(state: Arc<ServerState>) {
         sysinfo::lan_ip()
     ));
     start_discovery(state.clone());
+    start_clipboard_watcher(state.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -7154,6 +7386,48 @@ pub fn start(state: Arc<ServerState>) {
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
+        }
+    });
+}
+
+
+/// v5.0.1 (rn): Mac clipboard watcher. Pehle clip_get() kabhi
+/// call hi nahi hota tha, isliye Mac par copy kiya text phone
+/// tak kabhi gaya hi nahi (phone /api/clip poll karta raha,
+/// clip_enc sirf manual UI send se set hota tha). Ab har
+/// ~800ms me clipboard padho; badlaav par encrypted token
+/// update karo taaki phone ka poll use utha le. Phone se aaya
+/// text clip_set se yahan aata hai — use wapas nahi bhejna,
+/// isliye history ke sabse naye phone item se milan par skip.
+fn start_clipboard_watcher(state: Arc<ServerState>) {
+    std::thread::spawn(move || {
+        let mut last_seen = sysinfo::clip_get().unwrap_or_default();
+        loop {
+            std::thread::sleep(Duration::from_millis(800));
+            let sync_on = {
+                let inner = state.lock();
+                inner.settings.get("clipboardSync")
+                    .and_then(|v| v.as_bool()).unwrap_or(true)
+            };
+            if !sync_on { continue; }
+            let Some(text) = sysinfo::clip_get() else { continue };
+            if text == last_seen || text.trim().is_empty() { continue; }
+            last_seen = text.clone();
+            let mut inner = state.lock();
+            // Phone se aaya hua text wapas mat bhejo (loop rokna).
+            let from_phone = inner.clipboard_history.first()
+                .map(|item| item.get("source").and_then(|v| v.as_str()) == Some("phone")
+                    && item.get("text").and_then(|v| v.as_str()) == Some(text.as_str()))
+                .unwrap_or(false);
+            if from_phone { continue; }
+            let token = inner.crypto
+                .enc_obj(&json!({"text": text, "from": sysinfo::hostname()}));
+            if inner.clip_enc.as_deref() != Some(&token) {
+                inner.clip_enc = Some(token);
+                inner.clip_seq += 1;
+            }
+            inner.add_clipboard_history(&text, "mac");
+            inner.log_line("Clipboard sent to phone (auto sync)".to_string());
         }
     });
 }

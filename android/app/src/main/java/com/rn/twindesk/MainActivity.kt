@@ -1640,6 +1640,27 @@ open class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(8) }
         })
+        host.addView(btn("Download Update (GitHub)") {
+            // rn shart: bina confirmation download shuru nahi.
+            AlertDialog.Builder(this, AppTheme.dialogTheme(this@MainActivity))
+                .setTitle("Download update?")
+                .setMessage("GitHub Actions page khulega. Wahan se nayi Android file download karke Update from File se lagao.")
+                .setPositiveButton("Open GitHub") { _, _ ->
+                    try {
+                        startActivity(android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(
+                                "https://github.com/11rn/MyDeskplus/actions")))
+                    } catch (e: Exception) {
+                        updateTv?.text = "Browser nahi khula: ${e.message}"
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(50))
+                .apply { topMargin = dp(8) }
+        })
         host.addView(label(
             "Choose an update file (.zip) or APK file — " +
                 "the app verifies the version and " +
@@ -5504,14 +5525,25 @@ open class MainActivity : Activity() {
                 val code = info.optInt("versionCode", 0)
                 val name = info.optString("versionName", "")
                 if (code > currentVersionCode()) {
-                    updateTv?.text = "Update available: $name — downloading…"
-                    thread {
-                        val (bytes, e2) = Hub.downloadUpdate(this)
-                        runOnUiThread {
-                            if (bytes != null) installApk(bytes)
-                            else updateTv?.text = e2 ?: "Update download failed"
+                    // rn shart: bina confirmation download/install nahi.
+                    updateTv?.text = "Update available: $name"
+                    AlertDialog.Builder(this, AppTheme.dialogTheme(this@MainActivity))
+                        .setTitle("Update available")
+                        .setMessage("MyDesk Plus $name download karke install karein?")
+                        .setPositiveButton("Download & Install") { _, _ ->
+                            updateTv?.text = "Downloading update $name…"
+                            thread {
+                                val (bytes, e2) = Hub.downloadUpdate(this)
+                                runOnUiThread {
+                                    if (bytes != null) installApk(bytes)
+                                    else updateTv?.text = e2 ?: "Update download failed"
+                                }
+                            }
                         }
-                    }
+                        .setNegativeButton("Cancel") { _, _ ->
+                            updateTv?.text = "Update cancel kar diya — kuch download nahi hua."
+                        }
+                        .show()
                 } else updateTv?.text = "MyDesk Plus is up to date (${currentVersionName()}) ✓"
             }
         }

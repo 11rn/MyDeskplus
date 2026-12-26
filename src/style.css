@@ -3136,3 +3136,15 @@ body.light .dash-desktop-field input{color:#17203A;
   #dashAllowOverlay,#dashCallOverlay,#dashCamOverlay,
   #dashClipOverlay,#dashDesktopOverlay,#dashNotifOverlay,
   #storageModal,#previewOverlay{left:0!important}}
+
+/* v5.0.1 (rn): Storage window ka size fixed — content
+   (folder/file list) badalne par window chhoti-badi nahi
+   hogi, list andar scroll hogi. Right side khulegi,
+   left panel (324px) hamesha visible rahega. */
+#storageModal .storage-box{
+  width:min(680px,calc(100vw - 372px))!important;
+  height:min(86vh,720px)!important;max-height:86vh!important;
+  flex:none;box-sizing:border-box}
+#storageModal #storageList{flex:1 1 auto;min-height:0;overflow-y:auto}
+@media (max-width:900px){
+  #storageModal .storage-box{width:min(680px,94vw)!important}}
