@@ -1721,7 +1721,10 @@ async function pollState() {
   paintSecondMonitor(state.secondMonitor);
   updateLiveStatus(state);
   const payload = state.update.phonePayload || {};
-  $('#updateInfo').textContent =
+  // v5.0.7 (rn): update ka message/error poll se mite nahi.
+  if (window.__updateSticky) {
+    $('#updateInfo').textContent = window.__updateSticky;
+  } else $('#updateInfo').textContent =
     `MyDesk Plus ${state.version} · Phone update ready: ` +
     (state.update.apk
       ? `v${state.update.phoneVersionName} (code ${state.update.phoneVersionCode})`
@@ -2272,41 +2275,120 @@ document.querySelector('#permAccessBtn')?.addEventListener('click', () => openPe
 // Settings: sync + updates
 document.querySelector('#syncBtn')?.addEventListener('click', async () => {
   await post('/api/local/sync', { on: !state.syncEnabled }); pollState(); });
-// v5.0.2 (rn): Check for Updates -> naya version mile to
-// confirmation, haan par hi GitHub release se file apne aap
-// download + install. Bina confirmation kuch nahi hota.
-async function checkAndOfferUpdate() {
-  $('#updateInfo').textContent = 'Checking for updates…';
+// v5.0.7 (rn): Check for Updates = sirf check, batao
+// update available hai ya nahi — download/install usse
+// shuru NA ho, confirmation dialog bhi wahi se na khule.
+// Download & Install Update = confirmation poochh kar
+// download+install, progress bar percent ke saath saamne.
+function setUpdateInfo(text) {
+  window.__updateSticky = text;
+  const el = $('#updateInfo');
+  if (el) el.textContent = text;
+}
+function showUpdateProgress(pct, text) {
+  const wrap = $('#updateProgressWrap');
+  const bar = $('#updateProgressBar');
+  const label = $('#updateProgressText');
+  if (!wrap || !bar || !label) return;
+  wrap.classList.remove('hidden');
+  if (pct == null) {
+    bar.style.width = '100%';
+    bar.style.opacity = '.45';
+  } else {
+    bar.style.opacity = '1';
+    bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  }
+  label.textContent = text || '';
+}
+function hideUpdateProgress() {
+  const wrap = $('#updateProgressWrap');
+  if (wrap) wrap.classList.add('hidden');
+}
+async function checkUpdateOnly() {
+  setUpdateInfo('Checking for updates…');
   try {
     const d = await post('/api/local/update-check');
-    if (!d.newer) {
-      $('#updateInfo').textContent = d.message ||
-        `MyDesk Plus is up to date (${d.versionName}).`;
-      return;
+    if (d.newer) {
+      setUpdateInfo(`Update available: ${d.versionName} ` +
+        `(you have ${d.currentVersion}). ` +
+        'Press Download & Install Update to install it.');
+    } else {
+      setUpdateInfo(d.message ||
+        `MyDesk Plus is up to date (${d.currentVersion}).`);
     }
-    if (!d.downloadReady) {
-      $('#updateInfo').textContent = d.message;
-      return;
-    }
-    if (!window.confirm(
-      `Update ${d.versionName} available. Download and install it now?`)) {
-      $('#updateInfo').textContent =
-        'Update cancelled — nothing was downloaded.';
-      return;
-    }
-    $('#updateInfo').textContent =
-      `Downloading update ${d.versionName}…`;
-    const r = await post('/api/local/update-download',
-      { confirm: true });
-    $('#updateInfo').textContent = r.message || r.error ||
-      'Update started.';
   } catch (e) {
-    $('#updateInfo').textContent = 'Update check failed: ' + e.message;
+    setUpdateInfo('⚠ Update check failed: ' + e.message);
   }
 }
-$('#updateCheckBtn').onclick = checkAndOfferUpdate;
+async function downloadInstallUpdate() {
+  setUpdateInfo('Checking for updates…');
+  let d;
+  try {
+    d = await post('/api/local/update-check');
+  } catch (e) {
+    setUpdateInfo('⚠ Update check failed: ' + e.message);
+    return;
+  }
+  if (!d.newer) {
+    setUpdateInfo(d.message ||
+      `MyDesk Plus is up to date (${d.currentVersion}).`);
+    return;
+  }
+  if (!d.downloadReady) {
+    setUpdateInfo('⚠ ' + (d.message ||
+      `Update ${d.versionName} is published, but this platform's file is not in the release yet.`));
+    return;
+  }
+  if (!window.confirm(
+    `Update ${d.versionName} available. Download and install it now?`)) {
+    setUpdateInfo('Update cancelled — nothing was downloaded.');
+    return;
+  }
+  showUpdateProgress(0, `Downloading update ${d.versionName}… 0%`);
+  setUpdateInfo(`Downloading update ${d.versionName}…`);
+  try {
+    const r = await post('/api/local/update-download',
+      { confirm: true });
+    if (r.ok === false) throw new Error(r.error || 'Update failed');
+  } catch (e) {
+    hideUpdateProgress();
+    setUpdateInfo('⚠ Update failed: ' + e.message);
+    return;
+  }
+  // Progress bar percent ke saath, install step bhi dikhe.
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    try {
+      const p = await post('/api/local/update-progress');
+      if (p.phase === 'downloading' || p.phase === 'installing') {
+        showUpdateProgress(p.percent, p.message);
+        setUpdateInfo(p.message);
+      } else if (p.phase === 'error') {
+        clearInterval(timer);
+        hideUpdateProgress();
+        setUpdateInfo(p.message);
+      } else if (p.phase === 'done') {
+        clearInterval(timer);
+        showUpdateProgress(100, p.message);
+        setUpdateInfo(p.message);
+      }
+    } catch (e) {
+      // App restart ke liye band ho rahi ho sakti hai.
+      if (Date.now() - started > 20000) {
+        clearInterval(timer);
+        setUpdateInfo('Installing update — the app will restart…');
+      }
+    }
+    if (Date.now() - started > 5 * 60 * 1000) {
+      clearInterval(timer);
+      hideUpdateProgress();
+      setUpdateInfo('⚠ Update is taking too long — check the internet connection and try again.');
+    }
+  }, 400);
+}
+$('#updateCheckBtn').onclick = checkUpdateOnly;
 const openActionsBtn = document.querySelector('#openActionsBtn');
-if (openActionsBtn) openActionsBtn.onclick = checkAndOfferUpdate;
+if (openActionsBtn) openActionsBtn.onclick = downloadInstallUpdate;
 // v3.84: asal handler index.html ke alag script mein hai
 // (app.js error par bhi Update dead na ho, disconnected par
 // bhi chale). Yahan sirf fallback, double-bind nahi.

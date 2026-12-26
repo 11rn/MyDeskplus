@@ -146,6 +146,7 @@ open class MainActivity : Activity() {
     private var pendingCameraName: String = ""
     private lateinit var muteBtn: Button
     private var updateTv: TextView? = null
+    private var updateProgressBar: ProgressBar? = null
     private var notifStatusTv: TextView? = null
     private var secondMonitorStatusTv: TextView? = null
     private var bluetoothStatusTv: TextView? = null
@@ -1628,8 +1629,16 @@ open class MainActivity : Activity() {
         // Update status About mein hi dikhe (Settings list
         // About par khatm hoti hai, alag Updates card nahi).
         updateTv = aboutStatusTv
+        updateProgressBar = ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 0; visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, dp(10))
+                .apply { topMargin = dp(8) }
+        }
+        host.addView(updateProgressBar)
         host.addView(btn("Check for Updates", true) {
-            checkUpdate()
+            // v5.0.7 (rn): sirf check — download/install nahi.
+            checkUpdate(onlyCheck = true)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(12) }
@@ -1641,8 +1650,8 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(8) }
         })
         host.addView(btn("Download & Install Update") {
-            // Wahi flow: check -> confirmation -> download.
-            checkUpdate()
+            // Confirmation -> progress bar ke saath download.
+            checkUpdate(onlyCheck = false)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(50))
                 .apply { topMargin = dp(8) }
@@ -5504,7 +5513,7 @@ open class MainActivity : Activity() {
     // confirmation, haan par hi APK apne aap download +
     // install (signature verify installApk me hota hai).
     // GitHub na mile to purana Mac wala raasta.
-    private fun checkUpdate() {
+    private fun checkUpdate(onlyCheck: Boolean) {
         updateTv?.text = "Checking for updates…"
         thread {
             val info = try {
@@ -5518,44 +5527,24 @@ open class MainActivity : Activity() {
                 else JSONObject(conn.inputStream.bufferedReader()
                     .readText())
             } catch (e: Exception) { null }
-            if (info == null) { checkUpdateViaMac(); return@thread }
+            if (info == null) { checkUpdateViaMac(onlyCheck); return@thread }
             val code = info.optLong("androidVersionCode", 0)
             val name = info.optString("androidVersionName", "")
             runOnUiThread {
                 if (code > currentVersionCode()) {
-                    updateTv?.text = "Update available: $name"
+                    updateTv?.text = "Update available: $name " +
+                        "(you have ${currentVersionName()})" +
+                        if (onlyCheck)
+                            ". Press Download & Install Update to install it."
+                        else ""
+                    if (onlyCheck) return@runOnUiThread
                     AlertDialog.Builder(this,
                         AppTheme.dialogTheme(this@MainActivity))
                         .setTitle("Update available")
                         .setMessage("MyDesk Plus $name download " +
                             "karke install karein?")
                         .setPositiveButton("Download & Install") { _, _ ->
-                            updateTv?.text =
-                                "Downloading update $name…"
-                            thread {
-                                val bytes = try {
-                                    val c = java.net.URL(
-                                        "https://github.com/11rn/" +
-                                        "MyDeskplus/releases/latest" +
-                                        "/download/" +
-                                        "MyDesk-Plus-Android.apk")
-                                        .openConnection()
-                                        as java.net.HttpURLConnection
-                                    c.connectTimeout = 10000
-                                    c.readTimeout = 120000
-                                    c.setRequestProperty(
-                                        "User-Agent", "MyDeskPlus")
-                                    if (c.responseCode != 200) null
-                                    else c.inputStream.readBytes()
-                                } catch (e: Exception) { null }
-                                runOnUiThread {
-                                    if (bytes != null && bytes.size > 100000)
-                                        installApk(bytes)
-                                    else updateTv?.text =
-                                        "Update download failed — " +
-                                        "internet check karke phir try karo."
-                                }
-                            }
+                            downloadUpdateWithProgress(name)
                         }
                         .setNegativeButton("Cancel") { _, _ ->
                             updateTv?.text = "Update cancel kar " +
@@ -5569,7 +5558,76 @@ open class MainActivity : Activity() {
         }
     }
 
-    private fun checkUpdateViaMac() {
+    // v5.0.7 (rn): download progress bar percent ke saath
+    // saamne dikhe, pura hone par install step saaf dikhe,
+    // error bhi saaf dikhe.
+    private fun downloadUpdateWithProgress(name: String) {
+        updateTv?.text = "Downloading update $name… 0%"
+        updateProgressBar?.apply {
+            visibility = View.VISIBLE
+            isIndeterminate = false; progress = 0
+        }
+        thread {
+            var bytes: ByteArray? = null
+            var error: String? = null
+            try {
+                val c = java.net.URL(
+                    "https://github.com/11rn/MyDeskplus/releases" +
+                    "/latest/download/MyDesk-Plus-Android.apk")
+                    .openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 10000; c.readTimeout = 120000
+                c.setRequestProperty("User-Agent", "MyDeskPlus")
+                if (c.responseCode != 200) {
+                    error = "⚠ Update download failed (HTTP " +
+                        "${c.responseCode}) — try again."
+                } else {
+                    val total = c.contentLengthLong
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    var got = 0L
+                    c.inputStream.use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n); got += n
+                            if (total > 0) {
+                                val pct = (got * 100 / total)
+                                    .toInt().coerceIn(0, 99)
+                                runOnUiThread {
+                                    updateProgressBar?.progress = pct
+                                    updateTv?.text =
+                                        "Downloading update $name… $pct%"
+                                }
+                            }
+                        }
+                    }
+                    bytes = out.toByteArray()
+                    if (total > 0 && got != total) {
+                        error = "⚠ Update download incomplete — " +
+                            "check the internet connection and try again."
+                        bytes = null
+                    }
+                }
+            } catch (e: Exception) {
+                error = "⚠ Update download failed: ${e.message}"
+            }
+            runOnUiThread {
+                val b = bytes
+                if (b != null && b.size > 100000) {
+                    updateProgressBar?.progress = 100
+                    updateTv?.text =
+                        "Download complete (100%). Installing update $name…"
+                    installApk(b)
+                } else {
+                    updateProgressBar?.visibility = View.GONE
+                    updateTv?.text = error
+                        ?: "⚠ Update download failed — internet check karke phir try karo."
+                }
+            }
+        }
+    }
+
+    private fun checkUpdateViaMac(onlyCheck: Boolean) {
         val (info, err) = Hub.updateInfo(this)
         runOnUiThread {
             if (info == null) {
@@ -5580,19 +5638,32 @@ open class MainActivity : Activity() {
             val code = info.optInt("versionCode", 0)
             val name = info.optString("versionName", "")
             if (code > currentVersionCode()) {
-                updateTv?.text = "Update available: $name"
+                updateTv?.text = "Update available: $name " +
+                    "(you have ${currentVersionName()})" +
+                    if (onlyCheck)
+                        ". Press Download & Install Update to install it."
+                    else ""
+                if (onlyCheck) return@runOnUiThread
                 AlertDialog.Builder(this,
                     AppTheme.dialogTheme(this@MainActivity))
                     .setTitle("Update available")
                     .setMessage("MyDesk Plus $name download karke install karein?")
                     .setPositiveButton("Download & Install") { _, _ ->
                         updateTv?.text = "Downloading update $name…"
+                        updateProgressBar?.apply {
+                            visibility = View.VISIBLE
+                            isIndeterminate = true
+                        }
                         thread {
                             val (bytes, e2) = Hub.downloadUpdate(this)
                             runOnUiThread {
-                                if (bytes != null) installApk(bytes)
-                                else updateTv?.text = e2
-                                    ?: "Update download failed"
+                                updateProgressBar?.visibility = View.GONE
+                                if (bytes != null) {
+                                    updateTv?.text =
+                                        "Download complete (100%). Installing update $name…"
+                                    installApk(bytes)
+                                } else updateTv?.text = e2
+                                    ?: "⚠ Update download failed"
                             }
                         }
                     }

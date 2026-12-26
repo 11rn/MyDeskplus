@@ -596,15 +596,21 @@
             <div>
               <div class="dash-about-name">MyDesk Plus</div>
               <div class="dash-about-tag">Phone + Computer + PC, One Desk</div>
-              <div class="dash-about-ver" id="setAboutVerDetail">Version 5.0.6</div>
+              <div class="dash-about-ver" id="setAboutVerDetail">Version 5.0.7</div>
             </div>
           </div>
           <div class="muted" id="updateInfo"></div>
+          <div id="updateProgressWrap" class="hidden" style="margin:8px 0">
+            <div style="height:10px;border-radius:6px;background:rgba(127,127,127,.25);overflow:hidden">
+              <div id="updateProgressBar" style="height:100%;width:0%;background:#4f7cff;border-radius:6px;transition:width .3s"></div>
+            </div>
+            <div class="muted pad" id="updateProgressText"></div>
+          </div>
           <div class="row gap pad"><button class="btn" id="updateCheckBtn">Check for Updates</button>
           <button class="btn" id="updateFileBtn">Update from File…</button>
           <button class="btn" id="openActionsBtn">Download &amp; Install Update</button>
-          <input type="file" id="updatePick" class="hidden" accept=".zip,.apk"></div>
-          <div class="muted pad">Update from file works even when the phone is not connected: choose a .zip for this computer or a .apk for your phone here in Settings. Updates are applied only from Settings.</div>
+          <input type="file" id="updatePick" class="hidden" accept=".dmg,.zip,.apk"></div>
+          <div class="muted pad">Update from file works even when the phone is not connected: choose a .dmg for this computer or a .apk for your phone here in Settings. Updates are applied only from Settings.</div>
         </div>
       </div>
     </div>

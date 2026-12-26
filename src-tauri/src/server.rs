@@ -38,7 +38,12 @@ pub fn now_ms() -> u64 {
 }
 
 fn app_version() -> String {
-    std::env::var("MYDESK_VERSION").unwrap_or_else(|_| "5.0.3".to_string())
+    // v5.0.7 fix (rn screenshot): pehle yahan "5.0.3" hardcode
+    // tha, isliye naya build install hone ke baad bhi About
+    // purana version dikhata tha aur wahi update dobara
+    // offer hota tha — lagta tha update hua hi nahi. Ab
+    // version Cargo.toml se compile-time aata hai.
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn server_port() -> u16 {
@@ -5136,6 +5141,10 @@ fn local_route(
             drain_body(body);
             return ok_json(update_check(state));
         }
+        ("POST", "/api/local/update-progress") => {
+            drain_body(body);
+            return ok_json(update_progress_json());
+        }
         ("POST", "/api/local/update-download") => {
             // Rn ki shart: bina confirmation download/install nahi.
             let raw = body.read_all(64 * 1024).unwrap_or_default();
@@ -6746,7 +6755,7 @@ fn platform_asset_name() -> &'static str {
 /// Latest GitHub release: (tag version, is platform asset ka
 /// browser_download_url). Repo public hai (rn, 26 Dec 2026),
 /// isliye bina token ke chalega.
-fn latest_release() -> Option<(String, Option<String>)> {
+fn latest_release() -> Option<(String, Option<String>, Option<u64>)> {
     let out = sysinfo::run_capture("curl", &[
         "-s", "-m", "10",
         "-H", "Accept: application/vnd.github+json",
@@ -6757,19 +6766,23 @@ fn latest_release() -> Option<(String, Option<String>)> {
     let tag = v.get("tag_name")?.as_str()?;
     let latest = tag.trim_start_matches('v').to_string();
     let want = platform_asset_name();
-    let url = v.get("assets").and_then(|a| a.as_array())
+    let asset = v.get("assets").and_then(|a| a.as_array())
         .and_then(|assets| assets.iter().find(|a|
-            a.get("name").and_then(|n| n.as_str()) == Some(want)))
+            a.get("name").and_then(|n| n.as_str()) == Some(want)));
+    let url = asset
         .and_then(|a| a.get("browser_download_url"))
         .and_then(|u| u.as_str()).map(|s| s.to_string());
-    Some((latest, url))
+    // Asset size progress bar ke percent ke liye (rn).
+    let size = asset.and_then(|a| a.get("size"))
+        .and_then(|n| n.as_u64());
+    Some((latest, url, size))
 }
 
 fn update_check(state: &Arc<ServerState>) -> Value {
     // Phone ko bhi check karne ko kaho (purana behaviour).
     state.lock().add_command("phone", "update_check", json!({}));
     let current = app_version();
-    if let Some((latest, url)) = latest_release() {
+    if let Some((latest, url, _size)) = latest_release() {
         let newer = version_tuple(&latest) > version_tuple(&current);
         return json!({"ok": true, "newer": newer,
             "versionName": latest, "currentVersion": current,
@@ -6787,43 +6800,127 @@ fn update_check(state: &Arc<ServerState>) -> Value {
         "message": format!("Current version {current}. Could not reach GitHub to check for updates — check the internet connection and try again.")})
 }
 
+/// v5.0.7 (rn): download progress screen par percent ke
+/// saath dikhe, install step bhi saaf dikhe, error chupchaap
+/// na mare. Worker thread progress yahan likhta hai, UI
+/// /api/local/update-progress poll karke bar dikhata hai.
+#[derive(Clone)]
+struct UpdateProgress {
+    phase: String, // checking|downloading|installing|done|error
+    percent: Option<u64>,
+    message: String,
+    active: bool,
+}
+static UPDATE_PROGRESS: Mutex<Option<UpdateProgress>> =
+    Mutex::new(None);
+
+fn set_update_progress(phase: &str, percent: Option<u64>,
+                       message: String, active: bool) {
+    if let Ok(mut g) = UPDATE_PROGRESS.lock() {
+        *g = Some(UpdateProgress {
+            phase: phase.to_string(), percent, message, active });
+    }
+}
+fn update_progress_json() -> Value {
+    let g = UPDATE_PROGRESS.lock().ok()
+        .and_then(|g| g.clone());
+    match g {
+        Some(p) => json!({"ok": true, "phase": p.phase,
+            "percent": p.percent, "message": p.message,
+            "active": p.active}),
+        None => json!({"ok": true, "phase": "idle",
+            "percent": null, "message": "", "active": false}),
+    }
+}
+
 /// Confirmation ke baad hi bulta hai (endpoint confirm check
-/// karta hai): latest release se platform file download karke
-/// install karo. Mac: DMG mount -> Replace+quarantine+reopen.
+/// karta hai). Download+install background thread me hota
+/// hai taaki UI progress bar percent ke saath dikha sake.
+/// Mac: DMG mount -> verify -> Replace+quarantine+reopen.
 /// Windows: installer chalao.
 fn update_download_and_install() -> Value {
-    let current = app_version();
-    let Some((latest, url)) = latest_release() else {
+    let already = UPDATE_PROGRESS.lock().ok()
+        .and_then(|g| g.as_ref().map(|p| p.active))
+        .unwrap_or(false);
+    if already {
         return json!({"ok": false,
-            "error": "Could not reach GitHub — nothing was downloaded."});
+            "error": "An update is already downloading — wait for it to finish."});
+    }
+    set_update_progress("checking", None,
+        "Checking for updates…".to_string(), true);
+    std::thread::spawn(update_download_worker);
+    json!({"ok": true, "started": true,
+        "message": "Update download started."})
+}
+
+fn update_download_worker() {
+    let fail = |msg: String| {
+        set_update_progress("error", None,
+            format!("⚠ Update failed: {msg}"), false);
+    };
+    let current = app_version();
+    let Some((latest, url, size)) = latest_release() else {
+        fail("Could not reach GitHub — nothing was downloaded. Check the internet connection and try again.".to_string());
+        return;
     };
     if version_tuple(&latest) <= version_tuple(&current) {
-        return json!({"ok": true, "newer": false,
-            "message": format!("MyDesk Plus is up to date ({current}).")});
+        set_update_progress("done", None,
+            format!("MyDesk Plus is up to date ({current})."), false);
+        return;
     }
     let Some(url) = url else {
-        return json!({"ok": false,
-            "error": format!("Update {latest} has no file for this platform yet.")});
+        fail(format!("Update {latest} has no file for this platform yet."));
+        return;
     };
     let name = platform_asset_name();
     let tmp = std::env::temp_dir().join(format!(
         "mydesk-download-{}-{}", std::process::id(), name));
     let _ = std::fs::remove_file(&tmp);
-    let ok = sysinfo::run_capture("curl", &[
-        "-sL", "-m", "300", "--fail",
-        "-H", "User-Agent: MyDeskPlus",
-        "-o", &tmp.to_string_lossy(), &url,
-    ], 310000).is_some()
-        && std::fs::metadata(&tmp).map(|m| m.len() > 100_000).unwrap_or(false);
-    if !ok {
+    set_update_progress("downloading", Some(0),
+        format!("Downloading update {latest}… 0%"), true);
+    // curl child chalao, file size se percent nikalo.
+    let mut child = match std::process::Command::new("curl")
+        .args(["-sL", "-m", "300", "--fail",
+               "-H", "User-Agent: MyDeskPlus",
+               "-o", &tmp.to_string_lossy(), &url])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn() {
+        Ok(c) => c,
+        Err(e) => { fail(format!("Download could not start: {e}")); return; }
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if let (Some(total), Ok(meta)) =
+                    (size, std::fs::metadata(&tmp)) {
+                    if total > 0 {
+                        let pct = (meta.len() * 100 / total).min(99);
+                        set_update_progress("downloading", Some(pct),
+                            format!("Downloading update {latest}… {pct}%"),
+                            true);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(_) => break None,
+        }
+    };
+    let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    let size_ok = size.map(|t| got == t).unwrap_or(got > 100_000);
+    if !status.map(|st| st.success()).unwrap_or(false) || !size_ok {
         let _ = std::fs::remove_file(&tmp);
-        return json!({"ok": false,
-            "error": "Update download failed — check the internet connection and try again."});
+        fail("Update download failed or was incomplete — check the internet connection and try again.".to_string());
+        return;
     }
+    set_update_progress("installing", Some(100),
+        format!("Download complete (100%). Installing update {latest} — the app will restart…"),
+        true);
     match apply_update_file(&tmp, name) {
-        Ok(msg) => json!({"ok": true, "restarting": true,
-            "versionName": latest, "message": msg}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok(msg) => set_update_progress("done", Some(100), msg, false),
+        Err(e) => fail(e),
     }
 }
 
@@ -6937,11 +7034,60 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
-        let new_app = if lower.ends_with(".dmg") {
-            PathBuf::new() // DMG script mount karke lagata hai
+        // v5.0.7 fix: pehle DMG mount/replace ek detached
+        // script me chupchaap hota tha — fail ho to na error
+        // dikhta tha, na purani app bachi rehti thi (rm -rf
+        // pehle, ditto baad me). Ab mount + copy + verify
+        // yahin synchronously hota hai, error screen par
+        // wapas jata hai; aakhiri swap backup ke saath hota
+        // hai aur log file me likhta hai.
+        let staged_app = work.join("MyDesk Plus.app");
+        if lower.ends_with(".dmg") {
+            let mnt = work.join("mnt");
+            std::fs::create_dir_all(&mnt)
+                .map_err(|e| format!("Temp folder nahi bana: {e}"))?;
+            let (out, ok) = sysinfo::run_capture_input(
+                "hdiutil",
+                &["attach", &tmp.to_string_lossy(),
+                  "-mountpoint", &mnt.to_string_lossy(),
+                  "-nobrowse", "-quiet"],
+                None, 60000).unwrap_or_default();
+            if !ok {
+                return Err(format!(
+                    "Update file (DMG) khul nahi saki. {out}"));
+            }
+            let src_app = mnt.join("MyDesk Plus.app");
+            let copy = if src_app.join("Contents/MacOS").is_dir() {
+                sysinfo::run_capture_input(
+                    "ditto",
+                    &[&src_app.to_string_lossy(),
+                      &staged_app.to_string_lossy()],
+                    None, 120000).unwrap_or_default()
+            } else {
+                (String::new(), false)
+            };
+            let _ = sysinfo::run_capture(
+                "hdiutil",
+                &["detach", &mnt.to_string_lossy(), "-quiet"],
+                30000);
+            if !copy.1 || !staged_app.join("Contents/MacOS").is_dir() {
+                return Err("Update file ke andar MyDesk Plus.app nahi mili ya copy nahi hui — purani app waise hi chal rahi hai.".to_string());
+            }
         } else {
-            extract_app_from_zip(tmp, &work)?
-        };
+            let extracted = extract_app_from_zip(tmp, &work)?;
+            if extracted != staged_app {
+                let (_, ok) = sysinfo::run_capture_input(
+                    "ditto",
+                    &[&extracted.to_string_lossy(),
+                      &staged_app.to_string_lossy()],
+                    None, 120000).unwrap_or_default();
+                if !ok {
+                    return Err("Update app copy nahi hui — purani app waise hi chal rahi hai.".to_string());
+                }
+            }
+        }
+        let _ = sysinfo::run_capture(
+            "xattr", &["-cr", &staged_app.to_string_lossy()], 30000);
         // Chalti hui app ka bundle: .../MyDesk Plus.app/Contents/MacOS/<exe>
         let exe = std::env::current_exe()
             .map_err(|e| format!("App ka path nahi mila: {e}"))?;
@@ -6949,30 +7095,29 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
             .filter(|p| p.to_string_lossy().ends_with(".app"))
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/Applications/MyDesk Plus.app"));
-        // App band hone ke baad Replace + quarantine hatao + dobara kholo.
-        let script = if lower.ends_with(".dmg") {
-            format!(
-                "sleep 1; MNT=$(mktemp -d); \
-                 hdiutil attach {dmg:?} -mountpoint \"$MNT\" -nobrowse -quiet || exit 1; \
-                 rm -rf {cur:?}; ditto \"$MNT/MyDesk Plus.app\" {cur:?}; \
-                 hdiutil detach \"$MNT\" -quiet; \
-                 xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
-                dmg = tmp.to_string_lossy(),
-                cur = current_app.to_string_lossy())
-        } else {
-            format!(
-                "sleep 1; rm -rf {cur:?}; ditto {new:?} {cur:?}; \
-                 xattr -cr {cur:?} 2>/dev/null; open {cur:?}",
-                cur = current_app.to_string_lossy(),
-                new = new_app.to_string_lossy())
-        };
+        let backup = work.join("old-app-backup.app");
+        let log = std::env::temp_dir().join("mydesk-update.log");
+        // App band hone ke baad swap: purani backup me, nayi
+        // jagah par; ditto fail ho to purani wapas.
+        let script = format!(
+            "exec >>{log:?} 2>&1; echo update swap start; sleep 2; \
+             rm -rf {backup:?}; mv {cur:?} {backup:?} || exit 1; \
+             if ditto {new:?} {cur:?}; then rm -rf {backup:?}; \
+             else echo ditto failed, restoring; rm -rf {cur:?}; \
+             mv {backup:?} {cur:?}; fi; \
+             xattr -cr {cur:?} 2>/dev/null; open {cur:?}; echo done",
+            log = log.to_string_lossy(),
+            backup = backup.to_string_lossy(),
+            cur = current_app.to_string_lossy(),
+            new = staged_app.to_string_lossy());
         sysinfo::spawn_detached("sh", &["-c", &script])
             .map_err(|e| format!("Update shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(600));
+            // UI ko Installing step dikhane ka samay do.
+            std::thread::sleep(Duration::from_millis(2500));
             std::process::exit(0);
         });
-        return Ok("Update lag raha hai — app band hokar nayi version ke saath dobara khulegi.".to_string());
+        return Ok("Installing update — app band hokar nayi version ke saath dobara khulegi.".to_string());
     }
     #[cfg(target_os = "windows")]
     {
@@ -6995,10 +7140,10 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
         sysinfo::spawn_detached(&installer.to_string_lossy(), &[])
             .map_err(|e| format!("Installer shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(600));
+            std::thread::sleep(Duration::from_millis(2500));
             std::process::exit(0);
         });
-        return Ok("Update installer khul raha hai — app band ho jayegi, installer ke steps poore karo.".to_string());
+        return Ok("Installing update — installer khul raha hai — app band ho jayegi, installer ke steps poore karo.".to_string());
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
