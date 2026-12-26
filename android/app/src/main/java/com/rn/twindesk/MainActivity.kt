@@ -280,6 +280,7 @@ open class MainActivity : Activity() {
             }
             return
         }
+        cleanupPendingUpdate()
         publishShareShortcuts()
         AppTheme.applyWindow(this@MainActivity)
         val root = LinearLayout(this).apply {
@@ -5858,6 +5859,26 @@ open class MainActivity : Activity() {
         })
     }
 
+    // rn (27 Dec 2026): update lagne ke baad download ki
+    // hui APK apne aap delete ho. Installer khulne par
+    // pending version yaad rakho; nayi app pehli baar khule
+    // to cache ki update files saaf. Install fail/cancel
+    // ho (purani app khule) to file rakhi rahe, dobara try
+    // ho sake.
+    private fun cleanupPendingUpdate() {
+        try {
+            val prefs = Hub.prefs(this)
+            val pending = prefs.getLong("pending_update_code", 0)
+            if (pending <= 0 || currentVersionCode() < pending)
+                return
+            File(cacheDir, "downloaded-update.apk").delete()
+            File(cacheDir, "picked-update.bin").delete()
+            File(cacheDir, "updates").listFiles()
+                ?.forEach { it.delete() }
+            prefs.edit().remove("pending_update_code").apply()
+        } catch (_: Exception) { /* saaf na ho to agle start par */ }
+    }
+
     private fun installVerifiedApk(apkFile: File) {
         if (Build.VERSION.SDK_INT >= 26 &&
             !packageManager.canRequestPackageInstalls()) {
@@ -5878,6 +5899,10 @@ open class MainActivity : Activity() {
                         inp.copyTo(out, 256 * 1024) } }
                 if (target.length() != apkFile.length())
                     throw Exception("Update file could not be saved fully — try again")
+                val code = packageManager.getPackageArchiveInfo(
+                    apkFile.path, 0)?.longVersionCode ?: 0
+                if (code > 0) Hub.prefs(this).edit()
+                    .putLong("pending_update_code", code).apply()
                 runOnUiThread { launchInstaller(target) }
             } catch (e: Exception) {
                 runOnUiThread {

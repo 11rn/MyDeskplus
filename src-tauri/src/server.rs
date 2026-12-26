@@ -5189,7 +5189,7 @@ fn local_route(
                 return ok_json(json!({"ok": false,
                     "error": format!("Update file could not be read: {e}")}));
             }
-            let result = apply_update_file(&tmp, &name);
+            let result = apply_update_file(&tmp, &name, false);
             let _ = std::fs::remove_file(&tmp);
             return match result {
                 Ok(msg) => ok_json(json!({"ok": true, "restarting": true,
@@ -6968,14 +6968,18 @@ fn update_download_worker() {
     let got = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
     let size_ok = size.map(|t| got == t).unwrap_or(got > 100_000);
     if !status.map(|st| st.success()).unwrap_or(false) || !size_ok {
-        let _ = std::fs::remove_file(&tmp);
-        fail("Update download failed or was incomplete — check the internet connection and try again.".to_string());
+        // rn (27 Dec 2026): fail ho to download ki hui file
+        // sambhal kar rakho, chupchaap delete mat karo —
+        // dobara try par wahi file overwrite hogi.
+        fail("Update download failed or was incomplete — check the internet connection and try again. The downloaded file was kept for retry.".to_string());
         return;
     }
     set_update_progress("installing", Some(100),
         format!("Download complete (100%). Installing update {latest} — the app will restart…"),
         true);
-    match apply_update_file(&tmp, &name) {
+    match apply_update_file(&tmp, &name, true) {
+        // Safal install par file script/startup cleanup se
+        // delete hogi; fail par yahin rakhi rahegi.
         Ok(msg) => set_update_progress("done", Some(100), msg, false),
         Err(e) => fail(e),
     }
@@ -7072,7 +7076,77 @@ fn extract_installer_from_zip(zip_path: &Path, dest: &Path) -> Result<PathBuf, S
     found.ok_or_else(|| "Is zip me Windows installer (.exe/.msi) nahi mila. GitHub Actions se mydesk-plus-windows-latest wali file chuno.".to_string())
 }
 
-fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
+/// rn (27 Dec 2026): update lagne ke baad download ki hui
+/// file (DMG/EXE) apne aap delete ho, backup/temp bhi na
+/// bache. Install fail ho to download ki hui file rakhi
+/// rahe taaki dobara try ho sake. `downloaded` sirf in-app
+/// download ke liye true hai — Update from File me user ki
+/// apni file kabhi delete nahi hogi.
+fn apply_update_file(tmp: &Path, name: &str, downloaded: bool)
+    -> Result<String, String> {
+    let result = apply_update_file_inner(tmp, name, downloaded);
+    if result.is_err() {
+        // Extraction wala temp saaf karo, download rakho.
+        let work = std::env::temp_dir().join(format!(
+            "mydesk-update-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    result
+}
+
+fn update_pending_marker() -> PathBuf {
+    std::env::temp_dir().join("mydesk-update-pending.txt")
+}
+
+/// Install shuru hone par marker: nayi app pehli baar khule
+/// (version marker jitna ya zyada) to download/temp saaf.
+/// Purani app khule (install fail/cancel) to file rakhi rahe.
+fn write_update_pending(tmp: &Path, name: &str, downloaded: bool) {
+    let work = std::env::temp_dir().join(format!(
+        "mydesk-update-work-{}", std::process::id()));
+    let _ = std::fs::write(update_pending_marker(), format!(
+        "{}\n{}\n{}\n", name,
+        if downloaded { tmp.to_string_lossy().to_string() }
+        else { String::new() },
+        work.to_string_lossy()));
+}
+
+fn cleanup_pending_update() {
+    let marker = update_pending_marker();
+    let Ok(text) = std::fs::read_to_string(&marker) else { return };
+    let mut lines = text.lines();
+    let name = lines.next().unwrap_or("");
+    // Naam me version: MyDesk-Plus-v1.0.3-Mac.dmg
+    let ver = name.split("-v").nth(1)
+        .and_then(|rest| rest.split('-').next())
+        .unwrap_or("");
+    if ver.is_empty()
+        || version_tuple(&app_version()) < version_tuple(ver) {
+        return; // install safal nahi hua — file rakhi rahe
+    }
+    for path in lines {
+        if path.is_empty() { continue; }
+        let p = Path::new(path);
+        if p.is_dir() { let _ = std::fs::remove_dir_all(p); }
+        else { let _ = std::fs::remove_file(p); }
+    }
+    // Purane bache download/work temp bhi saaf.
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("mydesk-download-")
+                || n.starts_with("mydesk-update-work-") {
+                let p = e.path();
+                if p.is_dir() { let _ = std::fs::remove_dir_all(&p); }
+                else { let _ = std::fs::remove_file(&p); }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&marker);
+}
+
+fn apply_update_file_inner(tmp: &Path, name: &str, downloaded: bool)
+    -> Result<String, String> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".apk") {
         return Err("Ye Android file hai — ise phone par install karo, Mac par nahi lagegi.".to_string());
@@ -7156,17 +7230,31 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
         let log = std::env::temp_dir().join("mydesk-update.log");
         // App band hone ke baad swap: purani backup me, nayi
         // jagah par; ditto fail ho to purani wapas.
+        write_update_pending(tmp, name, downloaded);
+        // Safal swap par backup, work temp aur download ki
+        // hui file delete; fail par download rakhi rahe.
+        let cleanup = if downloaded {
+            format!("rm -rf {work:?}; rm -f {tmp:?}; rm -f {marker:?};",
+                work = work.to_string_lossy(),
+                tmp = tmp.to_string_lossy(),
+                marker = update_pending_marker().to_string_lossy())
+        } else {
+            format!("rm -rf {work:?}; rm -f {marker:?};",
+                work = work.to_string_lossy(),
+                marker = update_pending_marker().to_string_lossy())
+        };
         let script = format!(
             "exec >>{log:?} 2>&1; echo update swap start; sleep 2; \
              rm -rf {backup:?}; mv {cur:?} {backup:?} || exit 1; \
-             if ditto {new:?} {cur:?}; then rm -rf {backup:?}; \
+             if ditto {new:?} {cur:?}; then rm -rf {backup:?}; {cleanup} \
              else echo ditto failed, restoring; rm -rf {cur:?}; \
              mv {backup:?} {cur:?}; fi; \
              xattr -cr {cur:?} 2>/dev/null; open {cur:?}; echo done",
             log = log.to_string_lossy(),
             backup = backup.to_string_lossy(),
             cur = current_app.to_string_lossy(),
-            new = staged_app.to_string_lossy());
+            new = staged_app.to_string_lossy(),
+            cleanup = cleanup);
         sysinfo::spawn_detached("sh", &["-c", &script])
             .map_err(|e| format!("Update shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {
@@ -7194,6 +7282,10 @@ fn apply_update_file(tmp: &Path, name: &str) -> Result<String, String> {
                 .map_err(|e| format!("Installer copy nahi hua: {e}"))?;
             dest
         };
+        // Installer safal hone par nayi app pehli baar khulte
+        // hi download/temp saaf karegi (cleanup_pending_update);
+        // fail/cancel par purani app file rakhegi.
+        write_update_pending(tmp, name, downloaded);
         sysinfo::spawn_detached(&installer.to_string_lossy(), &[])
             .map_err(|e| format!("Installer shuru nahi ho saka: {e}"))?;
         std::thread::spawn(|| {
@@ -7653,6 +7745,7 @@ fn save_to_pc_upload(
 /// Start the HTTP hub + UDP discovery. Safe to call once at app
 /// startup; a second call while the port is taken logs and returns.
 pub fn start(state: Arc<ServerState>) {
+    cleanup_pending_update();
     let port = state.port;
     let listener = match TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
