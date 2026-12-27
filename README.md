@@ -1,10 +1,17 @@
-# MyDesk Plus — Tauri + Rust Prototype
+# MyDesk Plus
 
-Phase 1 (shared protocol) + Phase 2 (Tauri 2 shell) of the migration
-roadmap (`~/workspace/your_files/MyDesk-Plus-Tauri-Rust-Roadmap.md`).
-Started 26 December 2026. This is a **separate prototype**: it does
-not modify or replace the current MyDesk Plus app
-(`mydesk-rebuild`, `mydesk-android`, `mydesk-windows`).
+MyDesk Plus connects your own phone, Mac and Windows PC on the same
+Wi-Fi network so they work like one desk: send files and photos
+between devices, sync clipboard text, see phone notifications and
+storage on the computer, make calls from the computer through the
+phone, control volume and Bluetooth, view live device status
+(CPU/GPU/RAM/disk/battery), and use offline PDF and image tools.
+Devices connect by tapping Connect and Allow on the other device —
+there is no account and no pairing code.
+
+- Mac and Windows app: Tauri 2 + Rust (`src/`, `src-tauri/`)
+- Android app: Kotlin (`android/`)
+- Releases: https://github.com/11rn/MyDeskplus/releases
 
 ## What is here
 
@@ -102,3 +109,32 @@ Phase 3 (Rust core connection engine) starts from `PROTOCOL.md`:
 mDNS/UDP discovery, Connect + Allow with wrong-device rejection,
 encrypted sessions, telemetry, clipboard, notifications. It needs
 the Phase 2 shell compiling and measured on rn's Mac/PC first.
+
+## Privacy
+
+MyDesk Plus only connects devices that belong to the same user and
+that the user has explicitly approved with Connect + Allow on the
+same local Wi-Fi network. There is no account, no cloud service and
+no server operated by this project: screen view, clipboard text,
+notifications, calls, files and device status move directly
+between the user's own phone, Mac and Windows PC over the local
+network, and are never sent to the developer or to any third party.
+Features such as notification access, clipboard sync and screen
+view only work after the user grants the operating-system
+permission for them, and can be turned off again in the system
+settings or in the app. The app collects no analytics and no
+personal data.
+
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation
+
+Windows release binaries are built from this repository by GitHub
+Actions. Each release is reviewed and approved manually by the
+project maintainer before signing. Only binaries built from the
+public source code in this repository are signed.
+
+## License
+
+MyDesk Plus is open source software released under the
+[MIT License](LICENSE).
