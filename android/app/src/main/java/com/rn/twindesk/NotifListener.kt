@@ -442,6 +442,15 @@ class NotifListener : NotificationListenerService() {
         Thread(runnable, "mydesk-notif-post").apply { isDaemon = true }
     }
 
+    // System DND badle to turant Mac/PC sync (rn);
+    // asal haalat DndSync khud padhta hai.
+    override fun onInterruptionFilterChanged(
+        interruptionFilter: Int
+    ) {
+        super.onInterruptionFilterChanged(interruptionFilter)
+        DndSync.checkSystemChanged(applicationContext)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this

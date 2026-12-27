@@ -404,6 +404,15 @@ const DARK_MODE_SCRIPT: &str = r#"
 })();
 "#;
 
+const AD_BLOCK_REMOVE_SCRIPT: &str = r#"
+(() => {
+  const el = document.getElementById('mydesk-adblock');
+  if (el) el.remove();
+  return JSON.stringify({ ok: true,
+    removed: !!el });
+})()
+"#;
+
 const DARK_MODE_REMOVE_SCRIPT: &str = r#"
 (() => {
   const el = document.getElementById('mydesk-dark');
@@ -673,6 +682,15 @@ fn deepseek_fill_script(text: &str) -> String {
 /// band karne par nahi bachega.
 #[tauri::command]
 fn deepseek_panel(app: AppHandle, open: bool) -> Result<bool, String> {
+    // Privacy (rn): extension off = side window bhi
+    // nahi khulegi, page/data bilkul nahi padha jayega.
+    if open && !server::deepseek_extension_on(&state()) {
+        return Err(
+            "AI Chat (DeepSeek) is off — turn it on in \
+             Browser Settings > Extensions first."
+                .to_string(),
+        );
+    }
     if !open {
         if let Some(window) =
             app.get_webview_window("deepseek-panel")
@@ -733,6 +751,16 @@ fn deepseek_panel(app: AppHandle, open: bool) -> Result<bool, String> {
 async fn browser_page_read(
     app: AppHandle,
 ) -> Result<serde_json::Value, String> {
+    if !server::deepseek_extension_on(&state())
+        && !server::browser_plugin_on(&state(), "pluginTranslate")
+    {
+        return Err(
+            "Page reading is off — AI Chat (DeepSeek) \
+             and Translate are both off, so nothing \
+             was read."
+                .to_string(),
+        );
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open. Open a page in Browser \
          first, then read it."
@@ -746,6 +774,13 @@ async fn browser_page_write(
     app: AppHandle,
     text: String,
 ) -> Result<serde_json::Value, String> {
+    if !server::deepseek_extension_on(&state()) {
+        return Err(
+            "AI Chat (DeepSeek) is off — nothing was \
+             written to the page."
+                .to_string(),
+        );
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open. Open a page in Browser \
          first, then insert text."
@@ -759,6 +794,13 @@ async fn deepseek_fill(
     app: AppHandle,
     text: String,
 ) -> Result<serde_json::Value, String> {
+    if !server::deepseek_extension_on(&state()) {
+        return Err(
+            "AI Chat (DeepSeek) is off — nothing was \
+             sent."
+                .to_string(),
+        );
+    }
     let window = app
         .get_webview_window("deepseek-panel")
         .ok_or_else(|| {
@@ -791,6 +833,9 @@ async fn browser_dark_mode_apply(
     app: AppHandle,
     on: bool,
 ) -> Result<serde_json::Value, String> {
+    if on && !server::browser_plugin_on(&state(), "pluginDarkMode") {
+        return Err("Dark mode plugin is off.".to_string());
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open — dark mode will apply \
          to new pages."
@@ -807,11 +852,41 @@ async fn browser_dark_mode_apply(
     eval_json(&window, script).await
 }
 
+/// Ad-block plugin khuli page par lagao/hatao. Off
+/// karne par khuli page se bhi style hat jata hai —
+/// page par kuch nahi chalta rehta.
+#[tauri::command]
+async fn browser_adblock_apply(
+    app: AppHandle,
+    on: bool,
+) -> Result<serde_json::Value, String> {
+    if on && !server::browser_ad_block(&state()) {
+        return Err("Ad block is off.".to_string());
+    }
+    let window = latest_browser_window(&app).ok_or_else(|| {
+        "No page window is open — ad block will apply \
+         to new pages."
+            .to_string()
+    })?;
+    let script = if on {
+        format!(
+            "{}\nJSON.stringify({{ ok: true }})",
+            AD_BLOCK_SCRIPT
+        )
+    } else {
+        AD_BLOCK_REMOVE_SCRIPT.to_string()
+    };
+    eval_json(&window, script).await
+}
+
 /// PDF plugin: page ka print dialog kholo, wahan Save
 /// as PDF chuna jata hai. WebView seedha PDF file save
 /// nahi kar sakta — dialog hi asal raasta hai.
 #[tauri::command]
 fn browser_print(app: AppHandle) -> Result<bool, String> {
+    if !server::browser_plugin_on(&state(), "pluginPdf") {
+        return Err("PDF plugin is off.".to_string());
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open. Open a page first, \
          then save it as PDF."
@@ -830,6 +905,16 @@ fn browser_print(app: AppHandle) -> Result<bool, String> {
 async fn browser_login_check(
     app: AppHandle,
 ) -> Result<serde_json::Value, String> {
+    if !server::browser_plugin_on(
+        &state(),
+        "pluginPasswordManager",
+    ) {
+        return Err(
+            "Password manager plugin is off — the page \
+             was not checked."
+                .to_string(),
+        );
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open.".to_string()
     })?;
@@ -866,6 +951,16 @@ async fn browser_login_check(
 async fn browser_video_download(
     app: AppHandle,
 ) -> Result<serde_json::Value, String> {
+    if !server::browser_plugin_on(
+        &state(),
+        "pluginVideoDownload",
+    ) {
+        return Err(
+            "Video download plugin is off — the page \
+             was not read."
+                .to_string(),
+        );
+    }
     let window = latest_browser_window(&app).ok_or_else(|| {
         "No page window is open. Open a page with a \
          video first."
@@ -996,6 +1091,12 @@ async fn browser_video_download(
 #[tauri::command]
 async fn browser_screenshot(
 ) -> Result<serde_json::Value, String> {
+    if !server::browser_plugin_on(
+        &state(),
+        "pluginScreenshot",
+    ) {
+        return Err("Screenshot plugin is off.".to_string());
+    }
     #[cfg(target_os = "macos")]
     {
         let dir = server::browser_download_dir(&state());
@@ -1443,6 +1544,7 @@ pub fn run() {
             deepseek_fill,
             browser_set_mode,
             browser_dark_mode_apply,
+            browser_adblock_apply,
             browser_print,
             browser_login_check,
             browser_video_download,

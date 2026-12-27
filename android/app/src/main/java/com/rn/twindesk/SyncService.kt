@@ -28,7 +28,9 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.session.MediaController
 import android.media.session.PlaybackState
+import android.app.usage.NetworkStatsManager
 import android.net.ConnectivityManager
+import android.net.TrafficStats
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
@@ -109,6 +111,8 @@ class SyncService : Service() {
         private const val CONNECT_NOTIFICATION_ID = 1003
         private const val PROMPT_NOTIFICATION_ID = 1004
         private const val FIND_NOTIFICATION_ID = 1005
+        private const val CAMERA_NOTIFICATION_ID = 1008
+        private const val FIND_CHANNEL_ID = "mydesk_find_phone"
         private const val FILE_NOTIFICATION_ID = 1006
         // Second monitor ke liye apna HIGH channel (naya id):
         // purana prompt channel user/OEM ne neeche kar diya ho
@@ -195,8 +199,41 @@ class SyncService : Service() {
     @Volatile private var previousVoiceCallVolume: Int? = null
     private val callAudioBridge by lazy { CallAudioBridge(this) }
 
+    // System DND badle (Quick Settings/schedule) to
+    // Mac/PC sync (rn v1.0.9). Asal haalat DndSync
+    // khud padhta hai; broadcast sirf jagata hai.
+    private val dndReceiver = object :
+        android.content.BroadcastReceiver() {
+        override fun onReceive(
+            context: Context?, intent: Intent?
+        ) {
+            DndSync.checkSystemChanged(this@SyncService)
+        }
+    }
+    @Volatile private var dndReceiverRegistered = false
+
     private var findRingtone: Ringtone? = null
     private var previousRingVolume: Int? = null
+    private var previousAlarmVolume: Int? = null
+    @Volatile private var findPhoneUntil: Long = 0L
+    private val findPhoneStopRunnable = Runnable {
+        // Auto band (60 second): phone mil jaye ya na
+        // mile, ring hamesha ke liye nahi bajegi.
+        if (findRingtone != null) {
+            stopFindPhone()
+            AppState.setLiveStatus(
+                "Find Phone stopped automatically")
+            AppState.notifyChanged()
+        }
+    }
+    // Hotspot/data speed: pichhle sample se asal delta.
+    @Volatile private var lastDataSampleAt: Long = 0L
+    @Volatile private var lastMobileRx: Long = -1L
+    @Volatile private var lastMobileTx: Long = -1L
+    @Volatile private var lastTotalRx: Long = -1L
+    @Volatile private var lastTotalTx: Long = -1L
+    @Volatile private var lastDownBps: Long = -1L
+    @Volatile private var lastUpBps: Long = -1L
     private var phoneListener: PhoneStateListener? = null
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
@@ -524,6 +561,21 @@ class SyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannels()
+        try {
+            val filter = IntentFilter(
+                NotificationManager
+                    .ACTION_INTERRUPTION_FILTER_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(dndReceiver, filter,
+                    Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(dndReceiver, filter)
+            }
+            dndReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "DND receiver register failed", e)
+        }
+        DndSync.checkSystemChanged(this)
         MyDeskWidgetProvider.ensureHook(this)
         startDropShakeWatch()
         mainHandler.post {
@@ -595,6 +647,34 @@ class SyncService : Service() {
                 stopFindPhone()
                 return START_STICKY
             }
+            "find_phone" -> {
+                // PC se bhi (pollPc dispatch yahan bhejta
+                // hai) — Mac wala rasta handleCommand hai.
+                startInForeground()
+                startFindPhone()
+                return START_STICKY
+            }
+            "camera_started" -> {
+                startInForeground()
+                showCameraNotification()
+                return START_STICKY
+            }
+            "camera_stopped" -> {
+                cancelNotification(CAMERA_NOTIFICATION_ID)
+                startInForeground()
+                return START_STICKY
+            }
+            "camera_stop" -> {
+                // Notification ka Stop button.
+                if (CameraStream.isRunning) {
+                    CameraStream.stop()
+                    RemoteToolsActivity.notifyCameraState(
+                        this, false)
+                }
+                cancelNotification(CAMERA_NOTIFICATION_ID)
+                startInForeground()
+                return START_STICKY
+            }
         }
 
         if (serviceStartedAt == 0L)
@@ -657,6 +737,8 @@ class SyncService : Service() {
                     AppState.transferActive ||
                     callStateNow != "idle" ||
                     AppState.mirrorState == "started" ||
+                    CameraStream.isRunning ||
+                    findRingtone != null ||
                     MainActivity.isDropOverlayShowing()
                 if (!busy && now - hiddenSince > 60_000L) {
                     Log.i(TAG, "Disconnected and app closed; " +
@@ -671,6 +753,11 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        if (dndReceiverRegistered) {
+            try { unregisterReceiver(dndReceiver) }
+            catch (_: Exception) {}
+            dndReceiverRegistered = false
+        }
         try { callAudioBridge.stop() } catch (_: Exception) {}
         removeDropEdgeHandle()
         stopDropShakeWatch()
@@ -681,6 +768,7 @@ class SyncService : Service() {
             threads.clear()
         }
         stopFindPhone()
+        if (CameraStream.isRunning) CameraStream.stop()
         unregisterPhoneListener()
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE)
@@ -701,6 +789,7 @@ class SyncService : Service() {
             threads.clear()
         }
         stopFindPhone()
+        if (CameraStream.isRunning) CameraStream.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -1074,6 +1163,61 @@ class SyncService : Service() {
             buf.copyOf(filled)
         } else ByteArray(0)
         val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
+        // Phone camera MJPEG (v1.0.9): desktop MyDesk
+        // app ke andar ye endpoint kholta hai. Token
+        // (encrypted command se gaya) ya paired Mac/PC
+        // ka apna address — baaki Wi-Fi device ko 403.
+        if (method == "GET" && path == CameraStream.PATH) {
+            val query = target.substringAfter('?', "")
+            var givenToken = ""
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq > 0 && pair.substring(0, eq) == "token")
+                    givenToken = try {
+                        URLDecoder.decode(
+                            pair.substring(eq + 1), "UTF-8")
+                    } catch (_: Exception) {
+                        pair.substring(eq + 1)
+                    }
+            }
+            val authorized = CameraStream.isRunning &&
+                ((givenToken.isNotBlank() &&
+                    givenToken == CameraStream.token) ||
+                    remoteIp == Hub.ip(this) ||
+                    remoteIp == Hub.pcIp(this))
+            val out = socket.getOutputStream()
+            when {
+                !CameraStream.isRunning -> {
+                    val body = "Phone camera is off. " +
+                        "Start it in MyDesk Plus > Tools " +
+                        "> Phone Camera on the phone."
+                    out.write(
+                        ("HTTP/1.1 503 Service Unavailable\r\n" +
+                            "Content-Type: text/plain\r\n" +
+                            "Content-Length: ${body.length}\r\n" +
+                            "Connection: close\r\n\r\n" + body)
+                            .toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                !authorized -> {
+                    val body = "Not allowed. Open the " +
+                        "camera inside MyDesk Plus on the " +
+                        "connected Mac/PC."
+                    out.write(
+                        ("HTTP/1.1 403 Forbidden\r\n" +
+                            "Content-Type: text/plain\r\n" +
+                            "Content-Length: ${body.length}\r\n" +
+                            "Connection: close\r\n\r\n" + body)
+                            .toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                else -> {
+                    socket.soTimeout = 0
+                    CameraStream.serveMjpeg(out)
+                }
+            }
+            return
+        }
         var code = 200
         val response: JSONObject = when {
             method == "POST" &&
@@ -1390,7 +1534,19 @@ class SyncService : Service() {
         var tick = 0
         while (syncRunning.get()) {
             try {
-                Hub.reportDevice(this, buildDeviceReport())
+                val report = buildDeviceReport()
+                Hub.reportDevice(this, report)
+                // PC ko bhi wahi report (hotspot data
+                // usage/speed PC par bhi dikhe). Alag
+                // thread: PC slow ho to Mac report na ruke.
+                if (AppState.pcConnected) {
+                    executor.execute {
+                        try {
+                            Hub.reportDeviceToPc(
+                                this@SyncService, report)
+                        } catch (_: Exception) {}
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Device report failed", e)
             }
@@ -1399,6 +1555,10 @@ class SyncService : Service() {
             // report ho — ek report chootne se Live status
             // gayab nahi hoga, poori call tak dikhega.
             try { pollCallStateFallback() } catch (_: Exception) {}
+            // System DND bahar se badla ho to Mac/PC
+            // sync (broadcast choot jaye to ye pakdega).
+            try { DndSync.checkSystemChanged(this) }
+            catch (_: Exception) {}
             // Har ~10 second: notification listener zinda hai
             // ya nahi (ColorOS maar deta hai) + pending
             // notification Mac ko dobara bhejo.
@@ -1625,6 +1785,23 @@ class SyncService : Service() {
 
     private fun handleCommand(action: String, data: JSONObject) {
         val json: JSONObject? = data
+        // Universal Search / Notes / camera (v1.0.9):
+        // Mac aur PC dono ka ek hi dispatch. file_ready
+        // sirf pending search-copy match ho tab yahan
+        // rukta hai, warna neeche purana download.
+        if (action in setOf(
+                "file_search_results", "file_search_request",
+                "file_search_copy_result",
+                "file_search_send_result",
+                "note_upsert", "note_delete",
+                "notes_list", "notes_request",
+                "camera_webcam_start", "camera_webcam_stop",
+                "dnd_toggle", "dnd_set", "dnd_state",
+                "set_dnd", "do_not_disturb", "dnd_sync",
+                "file_ready") &&
+            DesktopCommandDispatch.handle(
+                this, "mac", action, data)
+        ) return
         when (action) {
             "second_monitor_open" -> openSecondMonitorOnPhone()
             "second_monitor_close" -> {
@@ -1683,10 +1860,9 @@ class SyncService : Service() {
             "volume_set", "media_volume_set" -> setMusicVolumePercent(
                 intField(json, "", "percent", "volume", "value")
             )
-            // DND option hata diya gaya (rn): koi feature phone
-            // ka Do Not Disturb on nahi karega. Purana Mac ye
-            // command bheje to bhi kuch nahi hoga.
-            "dnd_toggle" -> Log.i(TAG, "dnd_toggle ignored: DND removed")
+            // DND (rn v1.0.9): upar DesktopCommandDispatch
+            // sambhalta hai — Mac se aaye to phone par
+            // lage, PC ko aage jaye. Yahan branch nahi.
             "ringer_cycle" -> cycleRingerMode()
             "bluetooth_toggle" -> setBluetooth(boolField(json, "", "on", "enabled"))
             "autorotate_toggle" -> setAutoRotate(boolField(json, "", "on", "enabled"))
@@ -2106,8 +2282,7 @@ class SyncService : Service() {
         val actualPercent = musicVolumePercent()
         val actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         if (actual != target) {
-            // DND ka naam nahi lena (rn): MyDesk DND on nahi
-            // karta. Saaf wajah batao, khamoshi nahi.
+            // Saaf wajah batao, khamoshi nahi.
             val message = "Phone volume could not be set to " +
                 "$targetPercent% (it is $actualPercent%)." +
                 (failure?.let { " $it" } ?: "")
@@ -2134,10 +2309,9 @@ class SyncService : Service() {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     // Ring / Mute cycle (rn): Vibrate feature removed.
-    // DND kisi feature par
-    // kaam nahi karega — MyDesk phone ka Do Not Disturb kabhi
-    // on nahi karta, aur DND option hi hata diya gaya hai.
-    // Mute bina DND ke: ring + notification volume zero,
+    // Ye Mute, DND se alag hai (DND sync DndSync mein
+    // hai): Mute bina DND ke — ring + notification
+    // volume zero,
     // ringer mode NORMAL rehta hai. Android ka SILENT mode
     // kai phone par DND se juda hota hai, isliye woh rasta
     // istemal hi nahi hota.
@@ -2364,6 +2538,24 @@ class SyncService : Service() {
             Log.w(TAG, "Raising ring volume for find-phone failed", e)
         }
         try {
+            // Asal awaaz alarm stream par hai: silent mode
+            // mein bhi alarm volume jitna Android allow
+            // kare utna full. DND mein alarm aam taur par
+            // phir bhi bajta hai; kuch phone/OEM DND par
+            // use bhi rok sakte hain — wahan vibration
+            // aur notification hi bachta hai.
+            previousAlarmVolume =
+                audio.getStreamVolume(AudioManager.STREAM_ALARM)
+            audio.setStreamVolume(
+                AudioManager.STREAM_ALARM,
+                audio.getStreamMaxVolume(
+                    AudioManager.STREAM_ALARM),
+                0
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Raising alarm volume for find-phone failed", e)
+        }
+        try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             findRingtone = RingtoneManager.getRingtone(this, uri)?.apply {
@@ -2403,11 +2595,18 @@ class SyncService : Service() {
             Intent(this, SyncService::class.java).setAction("find_phone_stop"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = notificationBuilder(CHANNEL_ID)
+        createChannels()
+        val notification = notificationBuilder(FIND_CHANNEL_ID)
             .setContentTitle("Finding your phone")
-            .setContentText("Ringing from your MacBook. Tap Stop when you find it.")
+            .setContentText(
+                "Ringing from your Mac/PC. Tap Stop when " +
+                    "you find it. It stops by itself in " +
+                    "60 seconds.")
             .setPriority(Notification.PRIORITY_HIGH)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setContentIntent(stopIntent)
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_pause, "Stop", stopIntent
@@ -2415,6 +2614,25 @@ class SyncService : Service() {
             )
             .build()
         notify(FIND_NOTIFICATION_ID, notification)
+        findPhoneUntil = System.currentTimeMillis() + 60_000L
+        mainHandler.removeCallbacks(findPhoneStopRunnable)
+        mainHandler.postDelayed(findPhoneStopRunnable, 60_000L)
+        // Android 26-27 par Ringtone loop nahi hota:
+        // beech-beech mein jaanch kar dobara bajao.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            mainHandler.postDelayed(object : Runnable {
+                override fun run() {
+                    val ring = findRingtone ?: return
+                    if (System.currentTimeMillis() >
+                        findPhoneUntil
+                    ) return
+                    try {
+                        if (!ring.isPlaying) ring.play()
+                    } catch (_: Exception) {}
+                    mainHandler.postDelayed(this, 2_000L)
+                }
+            }, 2_000L)
+        }
         AppState.setLiveStatus("Phone is ringing")
         AppState.notifyChanged()
     }
@@ -2425,6 +2643,8 @@ class SyncService : Service() {
     }
 
     private fun stopFindPhoneLocked() {
+        mainHandler.removeCallbacks(findPhoneStopRunnable)
+        findPhoneUntil = 0L
         try {
             findRingtone?.stop()
         } catch (_: Exception) {
@@ -2442,6 +2662,15 @@ class SyncService : Service() {
             }
         }
         previousRingVolume = null
+        previousAlarmVolume?.let { previous ->
+            try {
+                audioManager().setStreamVolume(
+                    AudioManager.STREAM_ALARM, previous, 0)
+            } catch (e: Exception) {
+                Log.w(TAG, "Restoring alarm volume failed", e)
+            }
+        }
+        previousAlarmVolume = null
         cancelNotification(FIND_NOTIFICATION_ID)
     }
 
@@ -4170,8 +4399,9 @@ class SyncService : Service() {
         // Mute bina DND ke hota hai (volume zero), isliye mode
         // stored state se aata hai, sirf ringerMode se nahi.
         val ringerMode = storedRingerMode()
+        val hotspot = hotspotDataJson()
 
-        return JSONObject()
+        val report = JSONObject()
             .put("screenLong", maxOf(
                 resources.displayMetrics.widthPixels,
                 resources.displayMetrics.heightPixels))
@@ -4246,6 +4476,22 @@ class SyncService : Service() {
             .put("bluetoothError", BtLink.lastError)
             .put("musicVolumePercent", musicVolumePercent())
             .put("latencyMs", AppState.latencyMs)
+            // Hotspot/mobile data usage + speed (v1.0.9):
+            // asal TrafficStats/NetworkStats values,
+            // na mile to -1/null (desktop dash).
+            .put("hotspot", hotspot)
+            .put("hotspotOn", hotspot.opt("hotspotOn")
+                ?: JSONObject.NULL)
+            .put("dataUsedTodayBytes",
+                hotspot.optLong("dataUsedTodayBytes", -1L))
+            .put("mobileRxBytes",
+                hotspot.optLong("mobileRxBytes", -1L))
+            .put("mobileTxBytes",
+                hotspot.optLong("mobileTxBytes", -1L))
+            .put("downloadSpeedBps",
+                hotspot.optLong("downloadSpeedBps", -1L))
+            .put("uploadSpeedBps",
+                hotspot.optLong("uploadSpeedBps", -1L))
             // v6.17 (rn): phone ka asal chalta version Mac/PC
             // ke About me dikhe.
             .put("appVersion", try {
@@ -4256,6 +4502,10 @@ class SyncService : Service() {
                 packageManager.getPackageInfo(packageName, 0)
                     .longVersionCode
             } catch (e: Exception) { 0L })
+        // DND asal haalat har report mein (rn): system
+        // on/off, fallback, permission — Mac/PC isi se
+        // bhi sync reh sakte hain.
+        return DndSync.addToReport(this, report)
     }
 
     private fun round2(value: Double): Double = round(value * 100) / 100.0
@@ -4836,6 +5086,154 @@ class SyncService : Service() {
         showSimpleNotification(PROMPT_NOTIFICATION_ID, title, text, settingsIntent)
     }
 
+    /** Camera stream chalte waqt notification par
+     *  Stop button, taaki app band karke bhi band ho. */
+    private fun showCameraNotification() {
+        createChannels()
+        val stopIntent = PendingIntent.getService(
+            this, CAMERA_NOTIFICATION_ID,
+            Intent(this, SyncService::class.java)
+                .setAction("camera_stop"),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE)
+        val notification = notificationBuilder(PROMPT_CHANNEL_ID)
+            .setContentTitle("Phone camera is on")
+            .setContentText(
+                "Streaming inside MyDesk on your Mac/PC. " +
+                    "Tap Stop to turn the camera off.")
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setOngoing(true)
+            .setContentIntent(stopIntent)
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_pause,
+                    "Stop camera", stopIntent).build())
+            .build()
+        notify(CAMERA_NOTIFICATION_ID, notification)
+    }
+
+    /**
+     * Hotspot / mobile data (v1.0.9): asal values hi
+     * jaati hain, fake kabhi nahi. TrafficStats se
+     * mobile + total bytes (boot se), do sample ke
+     * beech ke asal delta se download/upload speed.
+     * NetworkStatsManager se aaj ka mobile usage mile
+     * to woh bhi (use Usage Access permission chahiye;
+     * na mile to -1, desktop dash dikhayega).
+     * Hotspot on hai ya nahi: Android ka public API
+     * nahi hai — reflection se mile to asal, warna
+     * null (dash). Dhyaan: hotspot se gaya data alag
+     * se Android nahi deta; mobile data usage hi
+     * sabse paas ki asal value hai.
+     */
+    private fun hotspotDataJson(): JSONObject {
+        val mobileRx = try {
+            TrafficStats.getMobileRxBytes()
+        } catch (_: Exception) { -1L }
+        val mobileTx = try {
+            TrafficStats.getMobileTxBytes()
+        } catch (_: Exception) { -1L }
+        val totalRx = try {
+            TrafficStats.getTotalRxBytes()
+        } catch (_: Exception) { -1L }
+        val totalTx = try {
+            TrafficStats.getTotalTxBytes()
+        } catch (_: Exception) { -1L }
+        val now = System.currentTimeMillis()
+        var downBps = lastDownBps
+        var upBps = lastUpBps
+        var speedSource = ""
+        if (lastDataSampleAt > 0L &&
+            now - lastDataSampleAt >= 500L
+        ) {
+            val dtSec = (now - lastDataSampleAt) / 1000.0
+            if (mobileRx >= 0 && lastMobileRx >= 0 &&
+                mobileTx >= 0 && lastMobileTx >= 0 &&
+                mobileRx >= lastMobileRx &&
+                mobileTx >= lastMobileTx
+            ) {
+                downBps = ((mobileRx - lastMobileRx) / dtSec)
+                    .toLong()
+                upBps = ((mobileTx - lastMobileTx) / dtSec)
+                    .toLong()
+                speedSource = "mobile"
+            } else if (totalRx >= 0 && lastTotalRx >= 0 &&
+                totalTx >= 0 && lastTotalTx >= 0 &&
+                totalRx >= lastTotalRx &&
+                totalTx >= lastTotalTx
+            ) {
+                downBps = ((totalRx - lastTotalRx) / dtSec)
+                    .toLong()
+                upBps = ((totalTx - lastTotalTx) / dtSec)
+                    .toLong()
+                speedSource = "total"
+            }
+            lastDownBps = downBps
+            lastUpBps = upBps
+        }
+        if (lastDataSampleAt == 0L ||
+            now - lastDataSampleAt >= 500L
+        ) {
+            lastDataSampleAt = now
+            lastMobileRx = mobileRx
+            lastMobileTx = mobileTx
+            lastTotalRx = totalRx
+            lastTotalTx = totalTx
+        }
+        // Aaj ka mobile usage NetworkStats se.
+        var todayBytes = -1L
+        try {
+            val stats = getSystemService(
+                Context.NETWORK_STATS_SERVICE)
+                as? NetworkStatsManager
+            if (stats != null) {
+                val cal = java.util.Calendar.getInstance()
+                cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                cal.set(java.util.Calendar.MINUTE, 0)
+                cal.set(java.util.Calendar.SECOND, 0)
+                cal.set(java.util.Calendar.MILLISECOND, 0)
+                @Suppress("DEPRECATION")
+                val bucket = stats.querySummaryForDevice(
+                    ConnectivityManager.TYPE_MOBILE, null,
+                    cal.timeInMillis, now)
+                if (bucket != null) {
+                    val sum = bucket.rxBytes + bucket.txBytes
+                    if (sum >= 0) todayBytes = sum
+                }
+            }
+        } catch (_: Exception) {
+            // Usage Access na ho to SecurityException:
+            // value -1 rahegi, desktop dash dikhayega.
+            todayBytes = -1L
+        }
+        // Hotspot on/off: public API nahi, reflection.
+        var hotspotOn: Boolean? = null
+        try {
+            val wifi = applicationContext.getSystemService(
+                Context.WIFI_SERVICE)
+            val method = wifi?.javaClass
+                ?.getMethod("isWifiApEnabled")
+            hotspotOn = method?.invoke(wifi) as? Boolean
+        } catch (_: Exception) {
+            hotspotOn = null
+        }
+        return JSONObject()
+            .put("hotspotOn",
+                hotspotOn ?: JSONObject.NULL)
+            .put("mobileRxBytes", mobileRx)
+            .put("mobileTxBytes", mobileTx)
+            .put("mobileTotalBytes",
+                if (mobileRx >= 0 && mobileTx >= 0)
+                    mobileRx + mobileTx else -1L)
+            .put("totalRxBytes", totalRx)
+            .put("totalTxBytes", totalTx)
+            .put("dataUsedTodayBytes", todayBytes)
+            .put("downloadSpeedBps", downBps)
+            .put("uploadSpeedBps", upBps)
+            .put("speedSource", speedSource)
+            .put("network", networkType())
+    }
+
     private fun createChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
@@ -4885,6 +5283,21 @@ class SyncService : Service() {
                 }
             )
         }
+        if (manager.getNotificationChannel(FIND_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    FIND_CHANNEL_ID,
+                    "Find Phone",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description =
+                        "Rings this phone from your Mac/PC"
+                    lockscreenVisibility =
+                        Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                }
+            )
+        }
         if (manager.getNotificationChannel(CONNECT_CHANNEL_ID) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(
@@ -4899,8 +5312,14 @@ class SyncService : Service() {
     }
 
     private fun notificationBuilder(channelId: String): Notification.Builder {
+        // DND fallback (permission nahi): MyDesk ki
+        // notification bina awaaz. Find Phone bahar —
+        // ring karna hi uska kaam hai.
+        val effectiveChannel =
+            if (channelId == FIND_CHANNEL_ID) channelId
+            else DndSync.channelFor(this, channelId)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
+            Notification.Builder(this, effectiveChannel)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
@@ -5008,6 +5427,15 @@ class SyncService : Service() {
                     hasPermission(Manifest.permission.RECORD_AUDIO))
                     fgType = fgType or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                // Phone camera stream (v1.0.9): camera
+                // chalte waqt foreground type camera bhi,
+                // warna Android 14+ peeche jaane par
+                // camera band kar deta hai.
+                if (Build.VERSION.SDK_INT >= 30 &&
+                    CameraStream.isRunning &&
+                    hasPermission(Manifest.permission.CAMERA))
+                    fgType = fgType or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                 startForeground(
                     NOTIFICATION_ID, notification, fgType)
             } else {

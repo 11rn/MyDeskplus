@@ -542,11 +542,17 @@ object Hub {
     }
 
     private fun decryptChunk(ctx: Context, base: ByteArray, index: Long,
-                             ct: ByteArray): ByteArray {
+                             ct: ByteArray): ByteArray =
+        decryptChunkWithKey(key(ctx), base, index, ct)
+
+    private fun decryptChunkWithKey(
+        keyBytes: ByteArray, base: ByteArray, index: Long,
+        ct: ByteArray
+    ): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
-            SecretKeySpec(key(ctx), "AES"),
+            SecretKeySpec(keyBytes, "AES"),
             GCMParameterSpec(128, chunkNonce(base, index))
         )
         return try {
@@ -1262,6 +1268,134 @@ object Hub {
         } catch (e: Exception) {
             Log.w(TAG, "reportDevice failed: ${e.message}")
             false
+        }
+    }
+
+    /** Wahi device report Windows PC ko bhi (v1.0.9:
+     *  hotspot data usage/speed PC par bhi dikhe).
+     *  PC slot ke host/code se, Mac pairing alag. */
+    fun reportDeviceToPc(ctx: Context, obj: JSONObject): Boolean {
+        val host = pcIp(ctx)
+        val code = pcPin(ctx)
+        if (host.isBlank() || !isValidSecret(code)) return false
+        return try {
+            val payload = JSONObject(obj.toString())
+            if (!payload.has("ts")) payload.put("ts", nowSeconds())
+            val deviceId = hmacHex(
+                keyForCode(code),
+                "device:${payload.optString("name")}")
+                .substring(0, 32)
+            val body = JSONObject()
+                .put("enc", encObjWithKey(
+                    keyForCode(code), payload))
+                .put("id", deviceId)
+                .put("deviceId", deviceId)
+            httpAt(host, pcPort(ctx), code, "POST",
+                "/api/device",
+                body.toString().toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 3000, readTimeoutMs = 5000)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "reportDeviceToPc failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * PC hub se file download (Universal Search copy):
+     * wahi /files/<id> encrypted chunk protocol jo Mac
+     * ka hai, bas PC slot ke code se. Resume/Bluetooth
+     * yahan nahi — seedha Wi-Fi download, progress ke
+     * saath. Temp file + error laut-ta hai.
+     */
+    fun downloadFromPcToTempFile(
+        ctx: Context,
+        name: String,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Pair<File?, String?> {
+        val host = pcIp(ctx)
+        val code = pcPin(ctx)
+        if (host.isBlank() || !isValidSecret(code))
+            return null to "Windows PC is not connected."
+        if (name.isBlank())
+            return null to "File name is empty."
+        AppState.beginTransfer()
+        try {
+            val keyBytes = keyForCode(code)
+            val id = hmacHex(keyBytes, "file:$name")
+                .substring(0, 32)
+            val cleanHost = host.trim()
+                .removePrefix("http://")
+                .removePrefix("https://").trimEnd('/')
+            val hostPart = if (cleanHost.contains(':') &&
+                !cleanHost.startsWith("["))
+                "[$cleanHost]" else cleanHost
+            val conn = URL(
+                "http://$hostPart:${pcPort(ctx)}/files/$id")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 5000
+            conn.readTimeout = 60000
+            conn.setRequestProperty("X-Auth",
+                authTokenForCode(code))
+            conn.useCaches = false
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                try { conn.disconnect() } catch (_: Exception) {}
+                return null to "Windows PC returned an " +
+                    "error (HTTP $status) for \"$name\"."
+            }
+            val totalEnc = conn.contentLengthLong
+            val dir = File(ctx.cacheDir, "mydesk-downloads")
+                .apply { mkdirs() }
+            val temp = File(dir, "pc-$id.part")
+            var plainBytes = 0L
+            var frameIndex = 0L
+            conn.inputStream.use { input ->
+                val header = ByteArray(12)
+                if (readFully(input, header, 0, 12) < 12)
+                    return null to "The downloaded file " +
+                        "is damaged or incomplete."
+                FileOutputStream(temp).use { out ->
+                    val lenBuf = ByteArray(4)
+                    while (true) {
+                        val got = readFully(input, lenBuf, 0, 4)
+                        if (got == 0) break
+                        if (got < 4) return null to
+                            "Download stopped in the middle."
+                        val len = ((lenBuf[0].toInt() and 0xFF) shl 24) or
+                            ((lenBuf[1].toInt() and 0xFF) shl 16) or
+                            ((lenBuf[2].toInt() and 0xFF) shl 8) or
+                            (lenBuf[3].toInt() and 0xFF)
+                        if (len < 16 || len > FILE_CHUNK + 16)
+                            return null to "The downloaded " +
+                                "file is damaged or incomplete."
+                        val ct = ByteArray(len)
+                        if (readFully(input, ct, 0, len) < len)
+                            return null to "Download stopped " +
+                                "in the middle."
+                        val plain = decryptChunkWithKey(
+                            keyBytes, header, frameIndex, ct)
+                        out.write(plain)
+                        plainBytes += plain.size
+                        frameIndex++
+                        checkTransferCancel()
+                        onProgress(plainBytes,
+                            if (totalEnc > 0) totalEnc else -1L)
+                        if (plain.size < FILE_CHUNK) break
+                    }
+                }
+            }
+            try { conn.disconnect() } catch (_: Exception) {}
+            return temp to null
+        } catch (e: TransferCancelled) {
+            return null to "Transfer cancelled."
+        } catch (e: Exception) {
+            Log.w(TAG, "downloadFromPc failed", e)
+            return null to (e.message
+                ?: "Could not download \"$name\" from the PC.")
+        } finally {
+            AppState.endTransfer()
         }
     }
 

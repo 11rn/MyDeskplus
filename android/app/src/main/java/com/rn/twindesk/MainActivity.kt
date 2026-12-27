@@ -166,6 +166,8 @@ open class MainActivity : Activity() {
     private lateinit var pcStoragePill: TextView
     private var pcPollBusy = false
     private var clipSwitch: Switch? = null
+    private var dndSwitch: Switch? = null
+    private var dndSub: TextView? = null
     private var connDevicesSub: TextView? = null
     private var bottomNavView: View? = null
     private var headerView: View? = null
@@ -576,6 +578,12 @@ open class MainActivity : Activity() {
                 browserTabHandling = false
                 val source = item.first
                 val url = item.second
+                // Phone ke apne QR scan se khula tab:
+                // kisi desktop ko ack nahi jaata.
+                if (source == "phone") {
+                    drainBrowserTabs()
+                    return@post
+                }
                 thread {
                     val acked = if (source == "pc")
                         Hub.ackBrowserTabTo(
@@ -1908,6 +1916,18 @@ open class MainActivity : Activity() {
                 suppressSwitch = false
             }
         }
+        // DND switch asal haalat dikhaye (system ya
+        // fallback), Mac/PC/system se badle to bhi.
+        DndSync.checkSystemChanged(this)
+        dndSwitch?.let {
+            val on = DndSync.state(this).effectiveOn
+            if (it.isChecked != on) {
+                suppressSwitch = true
+                it.isChecked = on
+                suppressSwitch = false
+            }
+        }
+        dndSub?.text = DndSync.statusText(this)
         connDevicesSub?.text =
             "Mac: " + (if (connected) "Connected"
                        else "Disconnected") +
@@ -2392,6 +2412,86 @@ open class MainActivity : Activity() {
             startActivity(Intent(
                 Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
+        // Do Not Disturb teeno device ek saath (rn
+        // v1.0.9): switch phone par lagaye + Mac/PC
+        // sync kare. Permission na ho to system DND
+        // on nahi hoga — sirf MyDesk notification
+        // silent, aur dialog mein saaf maang.
+        val dndSw = Switch(this).apply {
+            isChecked = DndSync.state(
+                this@MainActivity).effectiveOn
+            contentDescription = "Do Not Disturb"
+            setOnCheckedChangeListener { _, on ->
+                if (suppressSwitch)
+                    return@setOnCheckedChangeListener
+                val result = DndSync.applyFromPhone(
+                    this@MainActivity, on)
+                if (!result.ok) {
+                    // Jhootha success nahi: asal haalat
+                    // + permission ka seedha rasta.
+                    AlertDialog.Builder(
+                        this@MainActivity,
+                        AppTheme.dialogTheme(
+                            this@MainActivity))
+                        .setTitle("Do Not Disturb")
+                        .setMessage(result.message)
+                        .setPositiveButton(
+                            "Open DND access settings") { _, _ ->
+                            try {
+                                startActivity(Intent(
+                                    Settings
+                                        .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                            } catch (_: Exception) {
+                                toast("Open phone Settings " +
+                                    "> Do Not Disturb " +
+                                    "access > MyDesk Plus")
+                            }
+                        }
+                        .setNegativeButton("Later", null)
+                        .show()
+                } else {
+                    toast(result.message)
+                }
+                refreshUi()
+            }
+        }
+        dndSwitch = dndSw
+        head.addView(settingRow("🔕", "Do Not Disturb",
+            DndSync.statusText(this),
+            trailing = dndSw,
+            subRef = { dndSub = it }) {
+            // Row tap: permission na ho to seedha wahi
+            // settings; ho to haalat batao.
+            if (!DndSync.permissionGranted(this)) {
+                AlertDialog.Builder(
+                    this, AppTheme.dialogTheme(this))
+                    .setTitle("Do Not Disturb access")
+                    .setMessage(
+                        "MyDesk Plus needs Do Not " +
+                            "Disturb access to turn " +
+                            "system DND on/off and keep " +
+                            "phone, Mac and PC in sync. " +
+                            "Without it, only MyDesk " +
+                            "notifications go silent — " +
+                            "system DND stays as it is.")
+                    .setPositiveButton(
+                        "Open DND access settings") { _, _ ->
+                        try {
+                            startActivity(Intent(
+                                Settings
+                                    .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                        } catch (_: Exception) {
+                            toast("Open phone Settings " +
+                                "> Do Not Disturb " +
+                                "access > MyDesk Plus")
+                        }
+                    }
+                    .setNegativeButton("Later", null)
+                    .show()
+            } else {
+                toast(DndSync.statusText(this))
+            }
+        })
         head.addView(settingRow("🔒", "Privacy & Security",
             "End-to-end encrypted · Allow pairing",
             trailing = label("E2EE ON", 9f,
@@ -2642,6 +2742,14 @@ open class MainActivity : Activity() {
                                 AppState.pcStatusAt =
                                     System.currentTimeMillis()
                             }
+                            // PC ke baaki command yahan
+                            // khaaye na jayein (v1.0.9):
+                            // Find Phone, Universal Search,
+                            // Notes, camera — Mac wala hi
+                            // dispatch.
+                            else -> DesktopCommandDispatch
+                                .handle(this@MainActivity,
+                                    "pc", cmd.action, d)
                         }
                     }
                 } else if (AppState.pcConnected) {

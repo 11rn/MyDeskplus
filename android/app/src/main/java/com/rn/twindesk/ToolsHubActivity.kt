@@ -272,6 +272,70 @@ class ToolsHubActivity : Activity() {
             startActivity(Intent(this,
                 ImageToolActivity::class.java))
         })
+        // v1.0.9 naye Tools: connected Mac/PC ke saath.
+        col.addView(toolCard(
+            android.R.drawable.ic_media_play,
+            "Presentation Remote",
+            "Next / Previous / Start / Stop on the " +
+                "connected Mac/PC") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "presentation"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_camera,
+            "Phone Camera",
+            "Phone camera inside MyDesk on the " +
+                "connected Mac/PC (not a system webcam)") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "camera"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_search,
+            "Universal Search",
+            "Search files on Phone, Mac and PC " +
+                "together, with device and folder") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "search"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_edit,
+            "Notes",
+            "Notes sync with the connected Mac/PC " +
+                "over local network — no cloud") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "notes"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_agenda,
+            "OCR — Photo to Text",
+            "Read text from a photo on this phone; " +
+                "Copy saves it as a synced note") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "ocr"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_share,
+            "QR Code",
+            "Make a QR code, or scan one — links " +
+                "open inside MyDesk Browser") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "qr"))
+        })
+        col.addView(toolCard(
+            android.R.drawable.ic_menu_gallery,
+            "Screenshot",
+            "One-tap screenshot sent to the " +
+                "connected Mac/PC") {
+            startActivity(Intent(this,
+                RemoteToolsActivity::class.java)
+                .putExtra("mode", "screenshot"))
+        })
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

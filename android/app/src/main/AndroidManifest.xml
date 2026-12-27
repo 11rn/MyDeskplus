@@ -28,6 +28,14 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Phone camera webcam (v1.0.9): permission camera
+         screen par Start dabane par hi maangi jaati hai.
+         System virtual camera nahi banta — stream sirf
+         MyDesk app ke andar Mac/PC par dikhta hai. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-feature android:name="android.hardware.camera"
+        android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <!-- Voice WhatsApp message (v1.0.9 rn): bole hue
@@ -165,6 +173,12 @@
         <activity android:name=".ToolsHubActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+        <!-- Presentation Remote / Phone Camera /
+             Universal Search / Notes / Screenshot
+             (v1.0.9), mode extra se. -->
+        <activity android:name=".RemoteToolsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
         <activity android:name=".ToolsActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
@@ -190,7 +204,11 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <service android:name=".SyncService" android:exported="false" android:foregroundServiceType="dataSync|microphone" />
+        <service android:name=".SyncService" android:exported="false" android:foregroundServiceType="dataSync|microphone|camera" />
+        <!-- Ek-tap screenshot (v1.0.9): MediaProjection
+             permission ke baad ek frame pakad kar
+             connected Mac/PC ko bhejta hai. -->
+        <service android:name=".ScreenshotService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <service android:name=".MirrorService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <service android:name=".LiveControlService" android:exported="true"
             android:label="MyDesk Plus Live Control"

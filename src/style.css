@@ -4531,3 +4531,44 @@ body.light .voice-cmd-status{background:#FFFFFF;
 .dash-ctl.social-whatsapp .i{color:#25d366}
 .dash-ctl.social-instagram .i{color:#e1306c}
 .dash-ctl.social-facebook .i{color:#1877f2}
+
+/* v1.0.9 (rn): Find Phone / Phone Camera / Universal
+   Search / Notes / OCR / Hotspot */
+.dash-hotspot{font-size:11.5px;font-weight:700;color:#7DD3FC;
+  margin-top:6px;white-space:normal;word-break:break-word}
+.dash-hotspot.is-off{color:#94A3B8}
+.dash-feature-status{font-size:12.5px;line-height:1.45;
+  color:#CBD5E1;margin-top:10px;white-space:pre-line}
+.dash-search-sheet{width:640px}
+.dash-search-row{display:flex;gap:10px;margin-top:12px}
+.dash-search-row input{flex:1;min-width:0}
+.dash-search-row input,#dashNoteTitle,#dashNoteText,
+#dashOcrText{border:1px solid rgba(255,255,255,.16);
+  background:rgba(255,255,255,.05);color:#F8FAFC;
+  border-radius:12px;padding:10px 12px;font-size:13.5px;
+  outline:none;box-sizing:border-box}
+#dashNoteTitle,#dashNoteText,#dashOcrText{width:100%;
+  margin-top:10px;resize:vertical}
+.dash-search-device{font-size:12px;font-weight:800;
+  color:#7DD3FC;margin:14px 0 2px}
+.dash-search-result{cursor:pointer}
+.dash-search-actions{display:flex;gap:8px;flex-wrap:wrap;
+  margin:6px 0 10px}
+.dash-note-row{cursor:pointer}
+body.light .dash-feature-status{color:#334155}
+body.light .dash-search-row input,body.light #dashNoteTitle,
+body.light #dashNoteText,body.light #dashOcrText{
+  border-color:rgba(23,32,58,.18);
+  background:rgba(23,32,58,.04);color:#17203A}
+
+.dash-qr-box{background:#fff;border-radius:14px;padding:10px;
+  width:240px;max-width:80%;margin:12px auto 0}
+.dash-qr-box svg{display:block;width:100%;height:auto}
+#dashQrText{width:100%;margin-top:12px;border:1px solid
+  rgba(255,255,255,.16);background:rgba(255,255,255,.05);
+  color:#F8FAFC;border-radius:12px;padding:10px 12px;
+  font-size:13.5px;outline:none;box-sizing:border-box}
+.dash-qr-result{margin-top:12px;font-size:13.5px;
+  word-break:break-all}
+body.light #dashQrText{border-color:rgba(23,32,58,.18);
+  background:rgba(23,32,58,.04);color:#17203A}

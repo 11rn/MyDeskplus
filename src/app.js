@@ -48,6 +48,15 @@ async function saveSettings(patch) {
   applySettings(); renderSettings(); renderEngines();
 }
 function applySettings() {
+  // DeepSeek purani localStorage 'off' settings me bhi
+  // aa jaye taaki Rust side page bilkul na padhe.
+  try {
+    if (localStorage.getItem('mydeskDeepSeekExtension')
+          === 'off' &&
+        settings.deepseekExtensionOn !== false &&
+        settings.deepseekExtensionOn !== undefined)
+      saveSettings({ deepseekExtensionOn: false });
+  } catch { /* localStorage band ho to settings hi sach */ }
   if (typeof paintTempSave === 'function') paintTempSave();
   // Browser mode app appearance ke saath badle jab
   // mode "app" ho; plugins ke button bhi sync rahein.
@@ -3024,6 +3033,7 @@ function paintBrowserSettings() {
   if (bar) bar.classList.toggle('on',
     settings.browserBookmarkBar !== false);
   paintAiExtensionToggles();
+  paintDefaultExtensionToggles();
   const folder = $('#browserDownloadFolder');
   const custom = $('#browserDownloadCustom');
   if (folder && custom) {
@@ -3195,6 +3205,67 @@ document.querySelectorAll('[data-ai-ext-toggle]')
     };
   });
 paintAiExtensionToggles();
+// Default extensions (uBlock Origin / Adaptive Tab Color /
+// Muse) — teeno ka ALAG on/off switch (rn, 1.0.9). AI
+// walo ki tarah switch sirf pasand save karta hai: Chrome
+// extension is WebView me chal hi nahi sakta, isliye on
+// hone par bhi active NAHI dikhaya jata. Built-in ad-block
+// alag hai, uBlock Origin ke naam par nahi.
+const DEFAULT_EXT_KEY = 'mydeskDefaultExtensions';
+function defaultExtensionPrefs() {
+  let saved = {};
+  try {
+    saved = JSON.parse(
+      localStorage.getItem(DEFAULT_EXT_KEY) || '{}') || {};
+  } catch { saved = {}; }
+  return {
+    ublock: saved.ublock !== false,
+    adaptiveTabColor: saved.adaptiveTabColor !== false,
+    muse: saved.muse !== false,
+  };
+}
+function paintDefaultExtensionToggles() {
+  const prefs = defaultExtensionPrefs();
+  document.querySelectorAll('[data-default-ext-toggle]')
+    .forEach((b) => {
+      const on = prefs[b.dataset.defaultExtToggle] !== false;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+      const status = document.querySelector(
+        '[data-default-ext-status="' +
+        b.dataset.defaultExtToggle + '"]');
+      if (status) status.textContent = on
+        ? 'On (saved preference) — not active: this ' +
+          'WebView cannot run Chrome extensions.'
+        : 'Off — not active in this WebView.';
+    });
+}
+document.querySelectorAll('[data-default-ext-toggle]')
+  .forEach((b) => {
+    b.onclick = () => {
+      const prefs = defaultExtensionPrefs();
+      const key = b.dataset.defaultExtToggle;
+      prefs[key] = prefs[key] === false;
+      try {
+        localStorage.setItem(DEFAULT_EXT_KEY,
+          JSON.stringify(prefs));
+      } catch { /* pasand save na ho to bhi message saaf */ }
+      paintDefaultExtensionToggles();
+      const m = prefs[key]
+        ? b.dataset.defaultExtName + ' is on as a saved ' +
+          'preference only — it is NOT active: Chrome ' +
+          "extensions cannot run in this app's WebView " +
+          '(WKWebView on Mac, WebView2 on Windows). Use ' +
+          'Download to open its Chrome Web Store page ' +
+          'for Google Chrome.'
+        : b.dataset.defaultExtName + ' is off. It was not ' +
+          'active in this WebView.';
+      const note = $('#extensionsNote');
+      if (note) note.textContent = m;
+      $('#browserStatus').textContent = m;
+    };
+  });
+paintDefaultExtensionToggles();
 // DeepSeek built-in extension (rn, 1.0.9): apna side
 // panel Browser me, website bagal wali side window me
 // (chat.deepseek.com iframe embed mana karta hai:
@@ -3213,9 +3284,23 @@ const AI_FULLSCREEN_MSG = 'AI Chat (DeepSeek) works ' +
   'only in full-screen Browser. Tap Full Screen ' +
   'first, then tap AI Chat. Internet is required.';
 function deepseekExtensionOn() {
+  // Privacy (rn): extension off = page/data bilkul nahi
+  // padha jayega. Pasand settings me bhi save hoti hai
+  // taaki Rust side bhi gate kar sake; purani
+  // localStorage 'off' bhi off hi maani jayegi.
+  if (settings && settings.deepseekExtensionOn === false)
+    return false;
   try {
     return localStorage.getItem(DEEPSEEK_EXT_KEY) !== 'off';
   } catch { return true; }
+}
+function deepseekOffGate() {
+  if (deepseekExtensionOn()) return true;
+  hideDeepSeekPanel(true);
+  deepseekStatus('AI Chat (DeepSeek) is off — ' +
+    'nothing was read or sent. Turn it on in ' +
+    'Browser Settings > Extensions first.');
+  return false;
 }
 function aiFullscreenGate() {
   if (browserFullscreen) return true;
@@ -3305,6 +3390,7 @@ if (deepseekPanelClose)
     hideDeepSeekPanel(false);
 const deepseekOpenBtn = $('#deepseekOpenBtn');
 if (deepseekOpenBtn) deepseekOpenBtn.onclick = async () => {
+  if (!deepseekOffGate()) return;
   if (!aiFullscreenGate()) return;
   try {
     const ok = await openDeepSeekSite();
@@ -3318,6 +3404,7 @@ if (deepseekOpenBtn) deepseekOpenBtn.onclick = async () => {
 };
 const deepseekReadBtn = $('#deepseekReadBtn');
 if (deepseekReadBtn) deepseekReadBtn.onclick = async () => {
+  if (!deepseekOffGate()) return;
   if (!aiFullscreenGate()) return;
   const invoke = window.__TAURI__?.core?.invoke;
   const box = $('#deepseekText');
@@ -3354,6 +3441,7 @@ if (deepseekReadBtn) deepseekReadBtn.onclick = async () => {
 };
 const deepseekSendBtn = $('#deepseekSendBtn');
 if (deepseekSendBtn) deepseekSendBtn.onclick = async () => {
+  if (!deepseekOffGate()) return;
   if (!aiFullscreenGate()) return;
   const text = ($('#deepseekText')?.value || '').trim();
   if (!text) {
@@ -3401,6 +3489,7 @@ if (deepseekSendBtn) deepseekSendBtn.onclick = async () => {
 const deepseekInsertBtn = $('#deepseekInsertBtn');
 if (deepseekInsertBtn)
   deepseekInsertBtn.onclick = async () => {
+    if (!deepseekOffGate()) return;
     if (!aiFullscreenGate()) return;
     const text = $('#deepseekText')?.value || '';
     if (!text.trim()) {
@@ -3438,14 +3527,18 @@ if (deepseekInsertBtn)
   };
 const deepseekExtToggle = $('#deepseekExtToggle');
 if (deepseekExtToggle)
-  deepseekExtToggle.onclick = () => {
-    if (!aiFullscreenGate()) return;
+  deepseekExtToggle.onclick = async () => {
     const next = !deepseekExtensionOn();
+    // On karna full screen par hi; OFF kabhi bhi ho
+    // sake taaki page padhna turant band ho.
+    if (next && !aiFullscreenGate()) return;
     try {
       localStorage.setItem(DEEPSEEK_EXT_KEY,
         next ? 'on' : 'off');
     } catch { /* pasand save na ho to bhi toggle chale */ }
+    await saveSettings({ deepseekExtensionOn: next });
     paintDeepSeekExtension();
+    if (!next) hideDeepSeekPanel(true);
     const m = next
       ? 'AI Chat (DeepSeek) is on. Use the AI Chat ' +
         'button in full-screen Browser (internet ' +
@@ -3462,11 +3555,12 @@ paintDeepSeekExtension();
 // Bolne se isi device par app ke command chalte hain —
 // Dashboard/Tools/Browser/Settings, naya tab, tab band,
 // search, AI Chat, back/forward/reload. Web Speech API
-// (SpeechRecognition) jahan uplabdh hai wahi chalega;
-// WKWebView (Mac) / WebView2 (Windows) me ye aam taur
-// par uplabdh nahi hota — wahan mic dabane par saaf
-// message dikhega, jhootha "listening" nahi. Chrome me
-// recognition ke liye internet bhi lagta hai.
+// (SpeechRecognition) SIRF on-device (processLocally)
+// chalega — privacy (rn): awaaz cloud par kabhi nahi
+// jayegi. Jahan on-device recognition nahi hai
+// (WKWebView/WebView2 me aam taur par API hi nahi,
+// Chrome me cloud wala) wahan mic dabane par saaf
+// message dikhega, jhootha "listening" nahi.
 function voiceCommandFor(raw) {
   const orig = String(raw || '')
     .replace(/[.!?।]/g, ' ').replace(/\s+/g, ' ')
@@ -3617,7 +3711,8 @@ function runVoiceCommand(cmd, heard) {
       const panel = $('#deepseekPanel');
       if (panel && !panel.classList.contains('hidden')) {
         voiceStatus('AI Chat is already open ✓');
-      } else if (!click('#deepseekBtn')) {
+      } else if (!deepseekExtensionOn() ||
+          !click('#deepseekBtn')) {
         voiceStatus('AI Chat is off — turn it on in ' +
           'Browser Settings > AI Chat (DeepSeek).');
       }
@@ -3655,10 +3750,10 @@ function runVoiceCommand(cmd, heard) {
         'Hello message karo", "search …".', 7000);
   }
 }
-const VOICE_UNAVAILABLE_MSG = 'Voice recognition is ' +
-  'not available on this device, so voice control ' +
-  'cannot run here. It works only where the Web ' +
-  'Speech API is supported (for example Chrome).';
+const VOICE_UNAVAILABLE_MSG = 'On-device voice ' +
+  'recognition is not available here, so voice ' +
+  'control cannot run. Your voice is never sent to ' +
+  'the cloud for recognition.';
 let voiceRec = null;
 let voiceListening = false;
 function paintVoiceBtn() {
@@ -3681,6 +3776,16 @@ if (voiceCmdBtn) voiceCmdBtn.onclick = () => {
     return;
   }
   const rec = new Rec();
+  // Privacy pakka: cloud recognition wala rasta band.
+  // processLocally support na ho to shuru hi mat karo.
+  if (!('processLocally' in rec)) {
+    voiceStatus(VOICE_UNAVAILABLE_MSG, 7000);
+    return;
+  }
+  try { rec.processLocally = true; } catch {
+    voiceStatus(VOICE_UNAVAILABLE_MSG, 7000);
+    return;
+  }
   voiceRec = rec;
   rec.lang = 'hi-IN';
   rec.interimResults = false;
@@ -3690,7 +3795,8 @@ if (voiceCmdBtn) voiceCmdBtn.onclick = () => {
     voiceListening = true; paintVoiceBtn();
     voiceStatus('Listening… say a command: ' +
       '"Dashboard kholo", "WhatsApp kholo", ' +
-      '"search …"', 8000);
+      '"search …" (voice recognition here may use ' +
+      'the internet)', 8000);
   };
   rec.onresult = (e) => {
     const alts = [];
@@ -3714,10 +3820,11 @@ if (voiceCmdBtn) voiceCmdBtn.onclick = () => {
     else if (err === 'no-speech')
       voiceStatus('Nothing heard — tap the mic and ' +
         'speak again.');
-    else if (err === 'network')
-      voiceStatus('Voice recognition needs an ' +
-        'internet connection here — check the ' +
-        'connection and try again.', 7000);
+    else if (err === 'network' ||
+        err === 'language-not-supported')
+      voiceStatus('On-device voice recognition could ' +
+        'not run here. Your voice was not sent to ' +
+        'the cloud.', 7000);
     else if (err !== 'aborted')
       voiceStatus('Voice recognition could not run ' +
         'on this device (' + (err || 'unknown') + ').',
@@ -3814,6 +3921,14 @@ async function setPlugin(key, on, name) {
       ? 'Ad block on — common ad spaces will be ' +
         'hidden on new pages.'
       : 'Ad block off — new pages will show ad spaces.';
+  if (key === 'browserAdBlock') {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        await invoke('browser_adblock_apply', { on });
+      } catch { /* nayi page par setting lagegi */ }
+    }
+  }
   if (key === 'pluginDarkMode') {
     const invoke = window.__TAURI__?.core?.invoke;
     if (invoke) {
@@ -3862,12 +3977,25 @@ if (pluginTranslateBtn)
       if (!text.trim())
         throw new Error('No page text found to ' +
           'translate.');
+      // Privacy (rn): page text khud Google ko nahi
+      // bheja jata. Text copy hota hai, Translate
+      // khaali khulta hai — paste rn khud kare to hi
+      // text Google ko jayega.
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch { /* clipboard band ho to aage nahi */ }
+      if (!copied)
+        throw new Error('Page text could not be ' +
+          'copied, so nothing was sent anywhere. ' +
+          'Select the text and copy it yourself.');
       openPage('https://translate.google.com/' +
-        '?sl=auto&tl=hi&op=translate&text=' +
-        encodeURIComponent(text));
-      pluginStatus('Opened in Google Translate ' +
-        '(Hindi). Page text was sent to Google ' +
-        'Translate.');
+        '?sl=auto&tl=hi&op=translate');
+      pluginStatus('Page text copied \u2713 — Google ' +
+        'Translate opened empty. Paste there only if ' +
+        'you want Google to translate it; nothing ' +
+        'has been sent yet.');
     } catch (e) {
       pluginStatus('Translate could not start: ' +
         (e.message || e));
@@ -6301,6 +6429,655 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     dashTmFooter(note, '');
   }
 
+  // ---- v1.0.9 features: Find Phone / Phone Camera /
+  // Universal Search / Notes / Screenshot / OCR ----
+  const fmtBytes = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v < 0) return '';
+    if (v >= 1e9) return (v / 1e9).toFixed(2) + ' GB';
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + ' MB';
+    if (v >= 1e3) return Math.round(v / 1e3) + ' KB';
+    return v + ' B';
+  };
+  const fmtBps = (bps) => {
+    const v = Number(bps);
+    if (!Number.isFinite(v) || v < 0) return '';
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + ' Mbps';
+    if (v >= 1e3) return Math.round(v / 1e3) + ' Kbps';
+    return Math.round(v) + ' bps';
+  };
+  async function dashFindPhone() {
+    const ringing = !!(state && state.findPhone &&
+      state.findPhone.ringing);
+    try {
+      const r = await post('/api/local/find-phone',
+        { action: ringing ? 'stop' : 'ring' });
+      dashToast(r.ok
+        ? (r.message || (ringing
+            ? 'Phone ringing stopped'
+            : 'Ringing your phone'))
+        : (r.error || 'Find Phone did not work'));
+    } catch (e) { dashToast(e.message); }
+    pollState();
+  }
+  // Phone Camera: stream app ke andar hi, virtual camera
+  // nahi (overlay me saaf likha hai).
+  let phoneCamOn = false;
+  function dashPhoneCamStatus(m) {
+    const el = $('#dashPhoneCamStatus');
+    if (el) el.textContent = m;
+  }
+  async function dashPhoneCamStart() {
+    if (needPhone()) return;
+    $('#dashPhoneCamOverlay').classList.remove('hidden');
+    const img = $('#dashPhoneCamImg');
+    img.classList.add('hidden');
+    dashPhoneCamStatus('Starting phone camera…');
+    try {
+      const r = await post('/api/local/phone-camera',
+        { action: 'start' });
+      if (!r.ok) {
+        dashPhoneCamStatus(r.error ||
+          'Phone camera could not start.');
+        return;
+      }
+      phoneCamOn = true;
+      img.onload = () => {
+        img.classList.remove('hidden');
+        dashPhoneCamStatus('Phone camera is live ✓ ' +
+          '(preview inside MyDesk Plus only — not in ' +
+          'the Zoom/Meet camera list).');
+      };
+      img.onerror = () => {
+        if (!phoneCamOn) return;
+        img.classList.add('hidden');
+        dashPhoneCamStatus('Phone camera stream did not ' +
+          'arrive. Update MyDesk Plus on the phone, allow ' +
+          'camera permission there, keep it on the same ' +
+          'Wi-Fi, then tap Retry.');
+      };
+      const base = window.__mydeskApiUrl
+        ? window.__mydeskApiUrl(r.streamUrl) : r.streamUrl;
+      // Phone ko camera/server chalu karne ka pal do.
+      setTimeout(() => {
+        if (phoneCamOn)
+          img.src = base + '?t=' + Date.now();
+      }, 700);
+    } catch (e) { dashPhoneCamStatus(e.message); }
+  }
+  async function dashPhoneCamStop(close) {
+    phoneCamOn = false;
+    const img = $('#dashPhoneCamImg');
+    if (img) { img.removeAttribute('src'); }
+    if (close)
+      $('#dashPhoneCamOverlay').classList.add('hidden');
+    try {
+      await post('/api/local/phone-camera',
+        { action: 'stop' });
+    } catch { /* band karne ki koshish ho gayi */ }
+    if (!close) dashPhoneCamStatus('Phone camera stopped.');
+  }
+  $('#dashPhoneCamClose').onclick = () =>
+    dashPhoneCamStop(true);
+  $('#dashPhoneCamStop').onclick = () =>
+    dashPhoneCamStop(false);
+  $('#dashPhoneCamRetry').onclick = dashPhoneCamStart;
+
+  // Universal Search + result se Save to Mac/PC/Phone.
+  let dashSearchBusy = false;
+  function dashSearchStatus(m) {
+    const el = $('#dashSearchStatus');
+    if (el) el.textContent = m;
+  }
+  function dashOpenSearch() {
+    $('#dashSearchOverlay').classList.remove('hidden');
+    setTimeout(() => $('#dashSearchInput')?.focus(), 50);
+  }
+  async function dashRunSearch() {
+    if (dashSearchBusy) return;
+    const query = $('#dashSearchInput').value.trim();
+    if (!query) {
+      dashSearchStatus('Type a file name to search.');
+      return;
+    }
+    dashSearchBusy = true;
+    $('#dashSearchBtn').disabled = true;
+    dashSearchStatus('Searching this computer, phone ' +
+      'and the other computer…');
+    $('#dashSearchResults').innerHTML = '';
+    try {
+      const r = await post('/api/local/universal-search',
+        { query });
+      if (!r.ok) {
+        dashSearchStatus(r.error || 'Search did not work.');
+        return;
+      }
+      dashPaintSearch(r);
+    } catch (e) {
+      dashSearchStatus(e.message);
+    } finally {
+      dashSearchBusy = false;
+      $('#dashSearchBtn').disabled = false;
+    }
+  }
+  function dashPaintSearch(r) {
+    const list = $('#dashSearchResults');
+    const total = (r.devices || []).reduce(
+      (n, d) => n + (d.results || []).length, 0);
+    dashSearchStatus(total
+      ? total + ' result(s). Tap a file to save/copy it ' +
+        'to another connected device. ' + (r.limitNote || '')
+      : 'No file found on the searched devices. ' +
+        (r.limitNote || ''));
+    list.innerHTML = '';
+    for (const dev of r.devices || []) {
+      const head = document.createElement('div');
+      head.className = 'dash-search-device';
+      head.textContent = dev.device +
+        (dev.connected ? '' : ' — not connected');
+      list.appendChild(head);
+      if (dev.error) {
+        const err = document.createElement('div');
+        err.className = 'dash-srow';
+        err.innerHTML = '<div><div class="mt">' +
+          escHtml(dev.error) + '</div></div>';
+        list.appendChild(err);
+      }
+      if (dev.searched && !(dev.results || []).length &&
+          !dev.error) {
+        const none = document.createElement('div');
+        none.className = 'dash-srow';
+        none.innerHTML = '<div><div class="mt">' +
+          'No match here.</div></div>';
+        list.appendChild(none);
+      }
+      for (const f of dev.results || []) {
+        const row = document.createElement('div');
+        row.className = 'dash-srow dash-search-result';
+        row.setAttribute('role', 'button');
+        row.tabIndex = 0;
+        row.innerHTML = '<span style="font-size:16px">' +
+          (f.dir ? '📁' : '📄') + '</span><div ' +
+          'style="min-width:0"><div>' + escHtml(f.name) +
+          '</div><div class="mt">' +
+          escHtml(dev.device) + ' · ' +
+          escHtml(f.folder || '') +
+          (f.size ? ' · ' + fmtBytes(f.size) : '') +
+          '</div></div>';
+        const actions = document.createElement('div');
+        actions.className = 'dash-search-actions hidden';
+        row.onclick = () => {
+          const open = !actions.classList
+            .contains('hidden');
+          list.querySelectorAll('.dash-search-actions')
+            .forEach((a) => a.classList.add('hidden'));
+          if (!open) actions.classList.remove('hidden');
+        };
+        // Sirf connected target; jahan file hai wahan nahi.
+        const targets = [
+          ['local', 'Save to ' +
+            (dashIsWindows() ? 'This PC' : 'This Mac'), true],
+          ['phone', 'Save to Phone',
+            !!(state && state.connected)],
+          ['peer', 'Save to ' + dashPeerName(),
+            !!(state && state.pcConnected)],
+        ].filter(([kind, , ok]) => ok && kind !== dev.kind);
+        if (!targets.length) {
+          const span = document.createElement('span');
+          span.className = 'mt';
+          span.textContent = 'No other connected device ' +
+            'to copy to — connect the phone or ' +
+            dashPeerName() + ' first.';
+          actions.appendChild(span);
+        }
+        for (const [kind, label] of targets) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'dash-end';
+          b.textContent = label;
+          b.onclick = async (ev) => {
+            ev.stopPropagation();
+            actions.querySelectorAll('button')
+              .forEach((x) => { x.disabled = true; });
+            dashSearchStatus('Copying ' + f.name +
+              ' — ' + label + '…');
+            try {
+              const res = await post(
+                '/api/local/universal-search/save', {
+                  source: dev.kind, target: kind,
+                  name: f.name, path: f.path,
+                  dir: !!f.dir,
+                });
+              dashSearchStatus(res.ok
+                ? (res.message || 'Saved ✓')
+                : (res.error || 'Copy did not work.'));
+              dashToast(res.ok
+                ? (res.message || 'Saved ✓')
+                : (res.error || 'Copy did not work.'));
+            } catch (e) {
+              dashSearchStatus(e.message);
+            } finally {
+              actions.querySelectorAll('button')
+                .forEach((x) => { x.disabled = false; });
+            }
+          };
+          actions.appendChild(b);
+        }
+        list.appendChild(row);
+        list.appendChild(actions);
+      }
+    }
+  }
+  $('#dashSearchBtn').onclick = dashRunSearch;
+  $('#dashSearchInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') dashRunSearch();
+  });
+
+  // Notes sync section.
+  let dashNoteId = '';
+  function dashNotesStatus(m) {
+    const el = $('#dashNotesStatus');
+    if (el) el.textContent = m;
+  }
+  function dashPaintNotes(notes) {
+    const list = $('#dashNotesList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!notes || !notes.length) {
+      list.innerHTML = '<div class="dash-srow"><div>' +
+        '<div>No notes yet</div><div class="mt">Write ' +
+        'below and Save — it will sync on local Wi-Fi.' +
+        '</div></div></div>';
+      return;
+    }
+    for (const n of notes) {
+      const row = document.createElement('div');
+      row.className = 'dash-srow dash-note-row';
+      row.innerHTML = '<span style="font-size:16px">📝' +
+        '</span><div style="min-width:0"><div>' +
+        escHtml(n.title || 'Untitled note') +
+        '</div><div class="mt">' +
+        escHtml(String(n.text || '').slice(0, 90)) +
+        '</div></div>';
+      row.onclick = () => {
+        dashNoteId = n.id;
+        $('#dashNoteTitle').value = n.title || '';
+        $('#dashNoteText').value = n.text || '';
+        dashNotesStatus('Note open — edit and Save, ' +
+          'or Delete.');
+      };
+      list.appendChild(row);
+    }
+  }
+  async function dashLoadNotes(sync) {
+    try {
+      const r = sync
+        ? await post('/api/local/notes', { action: 'sync' })
+        : await (await fetch('/api/local/notes')).json();
+      dashPaintNotes(r.notes || []);
+      if (sync && r.phone && r.peer)
+        dashNotesStatus(r.phone.message + '\n' +
+          r.peer.message);
+      return r;
+    } catch (e) {
+      dashNotesStatus(e.message);
+      return null;
+    }
+  }
+  function dashOpenNotes() {
+    $('#dashNotesOverlay').classList.remove('hidden');
+    dashNotesStatus('Loading notes…');
+    dashLoadNotes(true);
+  }
+  $('#dashNotesSyncBtn').onclick = () => {
+    dashNotesStatus('Syncing notes on local Wi-Fi…');
+    dashLoadNotes(true);
+  };
+  $('#dashNoteNewBtn').onclick = () => {
+    dashNoteId = '';
+    $('#dashNoteTitle').value = '';
+    $('#dashNoteText').value = '';
+    $('#dashNoteTitle').focus();
+    dashNotesStatus('New note — write and Save.');
+  };
+  $('#dashNoteSaveBtn').onclick = async () => {
+    const title = $('#dashNoteTitle').value.trim();
+    const text = $('#dashNoteText').value;
+    if (!title && !text.trim()) {
+      dashNotesStatus('Write something in the note first.');
+      return;
+    }
+    dashNotesStatus('Saving note…');
+    try {
+      const r = await post('/api/local/notes', {
+        action: 'save',
+        note: { id: dashNoteId, title, text },
+      });
+      if (!r.ok) {
+        dashNotesStatus(r.error || 'Note could not save.');
+        return;
+      }
+      dashPaintNotes(r.notes || []);
+      const sync = r.sync || {};
+      dashNotesStatus((r.message || 'Note saved.') +
+        (sync.phone ? '\n' + sync.phone.message : '') +
+        (sync.peer ? '\n' + sync.peer.message : ''));
+      dashToast('Note saved ✓');
+    } catch (e) { dashNotesStatus(e.message); }
+  };
+  $('#dashNoteDeleteBtn').onclick = async () => {
+    if (!dashNoteId) {
+      dashNotesStatus('Open a note first, then Delete.');
+      return;
+    }
+    if (!window.confirm('Delete this note on all ' +
+        'synced devices?')) return;
+    try {
+      const r = await post('/api/local/notes', {
+        action: 'delete',
+        note: { id: dashNoteId,
+          title: $('#dashNoteTitle').value,
+          text: $('#dashNoteText').value },
+      });
+      dashNoteId = '';
+      $('#dashNoteTitle').value = '';
+      $('#dashNoteText').value = '';
+      dashPaintNotes(r.notes || []);
+      dashNotesStatus(r.message || 'Note deleted.');
+    } catch (e) { dashNotesStatus(e.message); }
+  };
+
+  // Screenshot aapas me: sirf connected option.
+  function dashOpenScreenshot() {
+    const phoneOn = !!(state && state.connected);
+    const peerOn = !!(state && state.pcConnected);
+    if (!phoneOn && !peerOn) {
+      dashToast('No connected device — connect the phone ' +
+        'or ' + dashPeerName() + ' first, then send a ' +
+        'screenshot.');
+      return;
+    }
+    $('#dashShotOverlay').classList.remove('hidden');
+    $('#dashShotStatus').textContent = '';
+    $('#dashShotPhoneBtn').classList.toggle('hidden',
+      !phoneOn);
+    const peerBtn = $('#dashShotPeerBtn');
+    peerBtn.classList.toggle('hidden', !peerOn);
+    peerBtn.textContent = 'Send to ' + dashPeerName();
+  }
+  async function dashSendScreenshot(target) {
+    const label = target === 'phone'
+      ? 'Phone' : dashPeerName();
+    const st = $('#dashShotStatus');
+    st.textContent = 'Taking screenshot and sending to ' +
+      label + '…';
+    $('#dashShotPhoneBtn').disabled = true;
+    $('#dashShotPeerBtn').disabled = true;
+    try {
+      const r = await post('/api/local/screenshot-send',
+        { target });
+      st.textContent = r.ok
+        ? (r.message || 'Screenshot sent ✓')
+        : (r.error || 'Screenshot did not work.');
+      dashToast(st.textContent);
+      if (r.ok)
+        setTimeout(() => $('#dashShotOverlay')
+          .classList.add('hidden'), 900);
+    } catch (e) {
+      st.textContent = e.message;
+    } finally {
+      $('#dashShotPhoneBtn').disabled = false;
+      $('#dashShotPeerBtn').disabled = false;
+    }
+  }
+  $('#dashShotPhoneBtn').onclick = () =>
+    dashSendScreenshot('phone');
+  $('#dashShotPeerBtn').onclick = () =>
+    dashSendScreenshot('peer');
+
+  // OCR: photo -> text; Copy par note automatic save.
+  let dashOcrFile = null;
+  function dashOcrStatus(m) {
+    const el = $('#dashOcrStatus');
+    if (el) el.textContent = m;
+  }
+  function dashOpenOcr() {
+    $('#dashOcrOverlay').classList.remove('hidden');
+  }
+  $('#dashOcrPickBtn').onclick = () =>
+    $('#dashOcrFile').click();
+  $('#dashOcrFile').onchange = () => {
+    const file = $('#dashOcrFile').files &&
+      $('#dashOcrFile').files[0];
+    dashOcrFile = file || null;
+    $('#dashOcrRunBtn').disabled = !file;
+    if (file) {
+      const img = $('#dashOcrImg');
+      img.src = URL.createObjectURL(file);
+      img.classList.remove('hidden');
+      dashOcrStatus(file.name +
+        ' — tap Extract Text.');
+    }
+  };
+  $('#dashOcrRunBtn').onclick = async () => {
+    if (!dashOcrFile) return;
+    $('#dashOcrRunBtn').disabled = true;
+    dashOcrStatus('Reading text from photo…');
+    try {
+      const r = await fetch('/api/local/ocr', {
+        method: 'POST',
+        headers: { 'X-File-Name':
+          encodeURIComponent(dashOcrFile.name) },
+        body: dashOcrFile,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!d.ok) {
+        dashOcrStatus(d.error || 'OCR did not work.');
+        return;
+      }
+      const box = $('#dashOcrText');
+      box.value = d.text || '';
+      box.classList.remove('hidden');
+      $('#dashOcrCopyBtn').classList.remove('hidden');
+      dashOcrStatus(d.message ||
+        'Text read ✓ — Copy will also save it as a note.');
+    } catch (e) {
+      dashOcrStatus(e.message);
+    } finally {
+      $('#dashOcrRunBtn').disabled = false;
+    }
+  };
+  $('#dashOcrCopyBtn').onclick = async () => {
+    const text = $('#dashOcrText').value;
+    if (!text.trim()) return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch { copied = false; }
+    // Copy par note me automatic save (notes sync se
+    // teeno device par jayega).
+    try {
+      const title = 'OCR — ' +
+        new Date().toLocaleString();
+      const r = await post('/api/local/notes', {
+        action: 'save',
+        note: { id: '', title, text },
+      });
+      dashOcrStatus((copied
+        ? 'Text copied ✓ and saved as a note ✓'
+        : 'Copy was blocked here, but the text is ' +
+          'saved as a note ✓') +
+        (r.sync && r.sync.phone
+          ? '\n' + r.sync.phone.message : '') +
+        (r.sync && r.sync.peer
+          ? '\n' + r.sync.peer.message : ''));
+      dashToast('OCR text saved as note ✓');
+    } catch (e) {
+      dashOcrStatus((copied ? 'Text copied ✓. ' : '') +
+        'Note could not be saved: ' + e.message);
+    }
+  };
+
+  // QR banana + scan. Link ek tap par MyDesk Browser me
+  // khulega (openPage), bahar ke browser me nahi.
+  let dashQrStream = null;
+  let dashQrScanTimer = null;
+  let dashQrResultText = '';
+  let dashQrSvg = '';
+  function dashQrStatus(m) {
+    const el = $('#dashQrStatus');
+    if (el) el.textContent = m;
+  }
+  function dashOpenQr() {
+    $('#dashQrOverlay').classList.remove('hidden');
+  }
+  function dashQrStopCamera() {
+    if (dashQrScanTimer) {
+      clearInterval(dashQrScanTimer);
+      dashQrScanTimer = null;
+    }
+    if (dashQrStream) {
+      dashQrStream.getTracks().forEach((t) => t.stop());
+      dashQrStream = null;
+    }
+    $('#dashQrVideo').classList.add('hidden');
+    $('#dashQrCameraBtn').textContent = 'Scan with Camera';
+  }
+  $('#dashQrClose').onclick = () => {
+    dashQrStopCamera();
+    $('#dashQrOverlay').classList.add('hidden');
+  };
+  $('#dashQrMakeBtn').onclick = async () => {
+    const text = $('#dashQrText').value.trim();
+    if (!text) {
+      dashQrStatus('Type text or a link first.');
+      return;
+    }
+    dashQrStatus('Making QR code…');
+    try {
+      const r = await post('/api/local/qr/generate',
+        { text });
+      if (!r.ok) {
+        dashQrStatus(r.error || 'QR could not be made.');
+        return;
+      }
+      dashQrSvg = r.svg;
+      const box = $('#dashQrBox');
+      box.innerHTML = r.svg;
+      box.classList.remove('hidden');
+      $('#dashQrDownloadBtn').classList.remove('hidden');
+      dashQrStatus('QR code ready ✓');
+    } catch (e) { dashQrStatus(e.message); }
+  };
+  $('#dashQrDownloadBtn').onclick = () => {
+    if (!dashQrSvg) return;
+    const url = URL.createObjectURL(new Blob(
+      [dashQrSvg], { type: 'image/svg+xml' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'MyDesk-QR.svg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+  function dashQrShowResult(d) {
+    dashQrResultText = d.text || '';
+    $('#dashQrResult').classList.remove('hidden');
+    $('#dashQrResultText').textContent = dashQrResultText;
+    $('#dashQrOpenBtn').classList.toggle('hidden',
+      !d.isLink);
+    dashQrStatus(d.isLink
+      ? 'Link found ✓ — tap Open in MyDesk Browser.'
+      : 'QR text found ✓');
+  }
+  async function dashQrScanBlob(blob) {
+    const r = await fetch('/api/local/qr/scan', {
+      method: 'POST', body: blob,
+    });
+    return r.json().catch(() => ({}));
+  }
+  $('#dashQrImageBtn').onclick = () =>
+    $('#dashQrFile').click();
+  $('#dashQrFile').onchange = async () => {
+    const file = $('#dashQrFile').files &&
+      $('#dashQrFile').files[0];
+    $('#dashQrFile').value = '';
+    if (!file) return;
+    dashQrStatus('Scanning QR from image…');
+    try {
+      const d = await dashQrScanBlob(file);
+      if (d.ok) dashQrShowResult(d);
+      else dashQrStatus(d.error || 'No QR code found.');
+    } catch (e) { dashQrStatus(e.message); }
+  };
+  $('#dashQrCameraBtn').onclick = async () => {
+    if (dashQrStream) {
+      dashQrStopCamera();
+      dashQrStatus('Camera stopped.');
+      return;
+    }
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      dashQrStatus('Camera is not available in this ' +
+        'window — use Scan from Image instead.');
+      return;
+    }
+    try {
+      dashQrStream = await navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: 'environment' },
+          audio: false });
+    } catch (e) {
+      dashQrStatus('Camera could not open: ' + e.message +
+        ' — allow camera for MyDesk Plus in system ' +
+        'settings, or use Scan from Image.');
+      return;
+    }
+    const video = $('#dashQrVideo');
+    video.srcObject = dashQrStream;
+    video.classList.remove('hidden');
+    $('#dashQrCameraBtn').textContent = 'Stop Camera';
+    dashQrStatus('Point the camera at a QR code…');
+    let busy = false;
+    dashQrScanTimer = setInterval(async () => {
+      if (busy || !dashQrStream ||
+          !video.videoWidth) return;
+      busy = true;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', 0.9));
+        if (blob) {
+          const d = await dashQrScanBlob(blob);
+          if (d.ok) {
+            dashQrStopCamera();
+            dashQrShowResult(d);
+          }
+        }
+      } catch { /* agla frame try hoga */ }
+      busy = false;
+    }, 900);
+  };
+  $('#dashQrOpenBtn').onclick = () => {
+    if (!/^https?:\/\//i.test(dashQrResultText)) return;
+    dashQrStopCamera();
+    $('#dashQrOverlay').classList.add('hidden');
+    // MyDesk Browser ke andar hi khulega, bahar nahi.
+    showPage('browser');
+    openPage(dashQrResultText, { newTab: true });
+  };
+  $('#dashQrCopyBtn').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(dashQrResultText);
+      dashQrStatus('Copied ✓');
+    } catch {
+      dashQrStatus('Copy was blocked here — select the ' +
+        'text above and copy it.');
+    }
+  };
+
   // ---- controls grid ----
   function dashControls() {
     if (dashDevice === 'pc') {
@@ -6330,6 +7107,24 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // Social web is machine ka apna hai — PC connected
       // ho ya na ho, shortcut chale.
       pcList.push(...socialShortcutControls());
+      // v1.0.9: Search/Notes/OCR is machine par hamesha;
+      // Find Phone sirf phone connected ho tabhi dikhe;
+      // Screenshot sirf koi device connected ho tabhi.
+      pcList.push(
+        { i: '🔍', l: 'Search Files', fn: dashOpenSearch },
+        { i: '📝', l: 'Notes', fn: dashOpenNotes },
+        { i: '🔤', l: 'OCR', fn: dashOpenOcr },
+        { i: '⬛', l: 'QR Code', fn: dashOpenQr },
+      );
+      if (state && state.connected)
+        pcList.push({ i: '🔔', l: state.findPhone &&
+            state.findPhone.ringing
+            ? 'Stop Ringing' : 'Find Phone',
+          fn: dashFindPhone });
+      if ((state && state.connected) ||
+          (state && state.pcConnected))
+        pcList.push({ i: '📸', l: 'Screenshot',
+          fn: dashOpenScreenshot });
       return pcList;
     }
     const off = !(state && state.connected);
@@ -6368,6 +7163,21 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // phone connected ho ya na ho khule; unke phone
       // notification Notification History me aate hain.
       ...socialShortcutControls(),
+      // v1.0.9 (rn): Find Phone sirf connected par dikhe
+      // (na ho to hide); ringing par wahi Stop Ringing.
+      ...(!off ? [{ i: '🔔', l: state.findPhone &&
+            state.findPhone.ringing
+            ? 'Stop Ringing' : 'Find Phone',
+          fn: dashFindPhone }] : []),
+      { i: '📷', l: 'Phone Camera', dis: off,
+        fn: dashPhoneCamStart },
+      { i: '🔍', l: 'Search Files', fn: dashOpenSearch },
+      { i: '📝', l: 'Notes', fn: dashOpenNotes },
+      { i: '🔤', l: 'OCR', fn: dashOpenOcr },
+      { i: '⬛', l: 'QR Code', fn: dashOpenQr },
+      ...((!off || (state && state.pcConnected))
+        ? [{ i: '📸', l: 'Screenshot',
+            fn: dashOpenScreenshot }] : []),
       // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
       // apne sahi context mein rehte hain.
     ];
@@ -6382,6 +7192,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   // ======================================================
   const dashWindowIds = ['dashNotifOverlay',
     'dashClipOverlay', 'dashCamOverlay',
+    'dashPhoneCamOverlay', 'dashSearchOverlay',
+    'dashNotesOverlay', 'dashOcrOverlay',
+    'dashShotOverlay', 'dashQrOverlay',
     'dashDesktopOverlay', 'dashCallOverlay',
     'storageModal', 'mediaSection', 'notifCard',
     'page-browser', 'page-settings'];
@@ -6716,6 +7529,14 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       pcSt.storage, pcSt.storage_used, pcSt.storage_total,
       (pcSt.processes || pcSt.runningApps || []).length,
       state && state.computer && state.computer.locked,
+      state && state.findPhone && state.findPhone.ringing,
+      state && state.hotspot &&
+        state.hotspot.dataUsedBytes,
+      state && state.hotspot &&
+        Math.round(Number(state.hotspot.downBps) || 0),
+      state && state.hotspot &&
+        Math.round(Number(state.hotspot.upBps) || 0),
+      state && state.hotspot && state.hotspot.hasData,
       dashTmData && dashTmData.at].join('|');
     if (sig === dashSig) return;
     dashSig = sig;
@@ -6820,6 +7641,36 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       p.charging);
     setStorage('#dashPhoneStorage', phoneStorage);
     setStat('#dashPhoneRam', connected, p.ram);
+    // Hotspot (rn, 1.0.9): phone card me battery/storage
+    // ke neeche data use + live speed. Sirf asal number jo
+    // phone bheje; na mile to dash + saaf note (title me).
+    {
+      const el = $('#dashPhoneHotspot');
+      if (el) {
+        const hs = (state && state.hotspot) || {};
+        const used = hs.dataUsedBytes != null
+          ? fmtBytes(hs.dataUsedBytes) : '';
+        const down = hs.downBps != null
+          ? fmtBps(hs.downBps) : '';
+        const up = hs.upBps != null
+          ? fmtBps(hs.upBps) : '';
+        if (connected && hs.hasData &&
+            (used || down || up)) {
+          el.textContent = 'Hotspot' +
+            (hs.on === false ? ' (off)' : '') +
+            (used ? ' ' + used + ' used' : '') +
+            (down || up
+              ? ' · ↓' + (down || '—') +
+                ' ↑' + (up || '—') : '');
+          el.classList.remove('is-off');
+        } else {
+          el.textContent = 'Hotspot —';
+          el.classList.add('is-off');
+        }
+        el.title = hs.note ||
+          'Phone hotspot data used and live speed';
+      }
+    }
     setBatt('#dashPcBattery', pcConn, pcSt.battery,
       pcSt.charging);
     setStorage('#dashPcStorage', pcStorage);

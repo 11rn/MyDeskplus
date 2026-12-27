@@ -139,6 +139,23 @@ struct Inner {
     phone_wallpaper: Option<(Vec<u8>, u64)>,
     mirror_frame: Option<(Vec<u8>, u32, u32, u64, u64)>, // data,w,h,at,seq
     mirror_status: Value,
+    // Find Phone (1.0.9): ringing kab tak, aur generation —
+    // purana auto-stop timer nayi ring ko band na kare.
+    find_phone_until: u64,
+    find_phone_gen: u64,
+    find_phone_result: Value,
+    // Universal Search: phone ke file_search_result jawab,
+    // request id se (purane jawab prune hote hain).
+    file_search_results: HashMap<String, Value>,
+    // Hotspot live speed: phone ke cumulative rx/tx bytes ka
+    // pichhla sample (at, rx, tx) + hisaab ki gayi rate
+    // (down_bps, up_bps). Phone data na bheje to rate khaali.
+    hotspot_sample: (u64, u64, u64),
+    hotspot_rate: Option<(f64, f64)>,
+    // Notes sync (1.0.9): local network, cloud nahi.
+    // {id,title,text,updatedAt,deleted} — delete tombstone
+    // bhi sync hota hai taaki dusre device se wapas na aaye.
+    notes: Vec<Value>,
     call_audio: CallAudio,
     // local app state
     settings: Map<String, Value>,
@@ -307,6 +324,10 @@ fn default_settings() -> Map<String, Value> {
         "pluginScreenshot": true,
         "pluginTranslate": true,
         "pluginPdf": true,
+        // DeepSeek extension on/off settings me bhi (rn
+        // privacy): off = Rust side page bilkul nahi
+        // padhega, panel/fill bhi band.
+        "deepseekExtensionOn": true,
         "browserBookmarkBar": true,
         "browserDownloadFolder": "downloads",
         // Temp/Save (rn, 1.0.9): "save" = browser data
@@ -412,6 +433,9 @@ impl Inner {
             .unwrap_or(0)
             + 1;
         let browser = read_json_file(&data_dir.join("browser.json")).unwrap_or_else(|| json!({}));
+        let notes = read_json_file(&data_dir.join("notes.json"))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
         let file_meta = read_json_file(&enc_store_dir().join("meta.json"))
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
@@ -494,6 +518,13 @@ impl Inner {
             phone_wallpaper: None,
             mirror_frame: None,
             mirror_status: json!({"state": "stopped", "message": "", "at": 0}),
+            find_phone_until: 0,
+            find_phone_gen: 0,
+            find_phone_result: Value::Null,
+            file_search_results: HashMap::new(),
+            hotspot_sample: (0, 0, 0),
+            hotspot_rate: None,
+            notes,
             call_audio: CallAudio::default(),
             settings,
             clipboard_history,
@@ -562,6 +593,13 @@ impl Inner {
         write_json_atomic(
             &sysinfo::app_data_dir().join("clipboard-history.json"),
             &Value::Array(self.clipboard_history.clone()),
+        );
+    }
+
+    fn save_notes(&self) {
+        write_json_atomic(
+            &sysinfo::app_data_dir().join("notes.json"),
+            &Value::Array(self.notes.clone()),
         );
     }
 
@@ -1007,6 +1045,13 @@ enum Response {
         download_name: Option<String>,
         total: u64,
     },
+    // Phone camera MJPEG proxy: phone ke /camera.mjpeg se
+    // stream lekar webview ko waisa hi relay (Content-Length
+    // nahi hota, connection band = stream band).
+    PhoneCamera {
+        ip: String,
+        port: u16,
+    },
 }
 
 fn json_response(status: u16, value: Value) -> Response {
@@ -1161,6 +1206,25 @@ impl<'a> BodyReader<'a> {
     }
 }
 
+impl<'a> BodyReader<'a> {
+    /// Exact n byte padho (encrypted frame ke liye).
+    fn read_exact_n(&mut self, n: usize)
+        -> std::io::Result<Vec<u8>>
+    {
+        let mut out = Vec::with_capacity(n);
+        let mut buf = [0u8; 64 * 1024];
+        while out.len() < n {
+            let want = (n - out.len()).min(buf.len());
+            let got = self.read_chunk(&mut buf[..want])?;
+            if got == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..got]);
+        }
+        Ok(out)
+    }
+}
+
 fn cors_origin_allowed(origin: &str) -> bool {
     origin == "tauri://localhost"
         || origin == "http://tauri.localhost"
@@ -1170,12 +1234,156 @@ fn cors_origin_allowed(origin: &str) -> bool {
         || origin.starts_with("https://localhost")
 }
 
+/// Phone camera MJPEG proxy: phone ke HTTP server
+/// GET /camera.mjpeg se stream lekar webview ko relay.
+/// Phone stream na de (purana version, camera permission
+/// band, server band) to JSON me saaf error — khaali/kali
+/// preview ko success nahi dikhayenge.
+fn write_phone_camera(
+    stream: &mut TcpStream,
+    req: &Request,
+    ip: &str,
+    port: u16,
+) -> std::io::Result<()> {
+    let fail = |stream: &mut TcpStream, msg: String| {
+        let body = json!({"ok": false, "error": msg}).to_string();
+        let head = format!(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: \
+             application/json; charset=utf-8\r\nContent-Length: \
+             {}\r\nCache-Control: no-store\r\nConnection: \
+             close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(body.as_bytes())?;
+        stream.flush()
+    };
+    let addr: SocketAddr = match format!("{ip}:{port}").parse() {
+        Ok(a) => a,
+        Err(_) => {
+            return fail(stream, "Phone address is not valid — \
+                reconnect the phone and try again.".to_string())
+        }
+    };
+    let mut phone = match TcpStream::connect_timeout(
+        &addr,
+        Duration::from_secs(4),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            return fail(
+                stream,
+                format!(
+                    "Phone camera stream did not start ({e}). \
+                     Keep MyDesk Plus open on the phone on the \
+                     same Wi-Fi, allow camera permission there, \
+                     then tap Phone Camera again."
+                ),
+            )
+        }
+    };
+    let _ = phone.set_nodelay(true);
+    let _ = phone.set_read_timeout(Some(Duration::from_secs(10)));
+    let request = format!(
+        "GET /camera.mjpeg HTTP/1.1\r\nHost: {ip}:{port}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    if phone.write_all(request.as_bytes()).is_err() {
+        return fail(
+            stream,
+            "Phone camera stream could not be requested — \
+             try again."
+                .to_string(),
+        );
+    }
+    let mut reader = BufReader::with_capacity(64 * 1024, phone);
+    let mut status_line = String::new();
+    if reader.read_line(&mut status_line).unwrap_or(0) == 0 {
+        return fail(
+            stream,
+            "Phone did not send a camera stream. Update \
+             MyDesk Plus on the phone and allow camera \
+             permission there, then try again."
+                .to_string(),
+        );
+    }
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut content_type = String::new();
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-type") {
+                        content_type = v.trim().to_string();
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if status != 200
+        || !(content_type.contains("multipart")
+            || content_type.contains("image"))
+    {
+        return fail(
+            stream,
+            format!(
+                "Phone camera stream is not available \
+                 (phone answered {status}). Update MyDesk \
+                 Plus on the phone, allow camera permission \
+                 there, then try again."
+            ),
+        );
+    }
+    let mut head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n"
+    );
+    if let Some(origin) = req.header("origin") {
+        if cors_origin_allowed(origin) {
+            head.push_str(&format!(
+                "Access-Control-Allow-Origin: {origin}\r\n"
+            ));
+        }
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.flush()?;
+    // Relay jab tak phone ya webview band na kare. Read
+    // timeout par stream khatm mano (phone ruk gaya).
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                stream.write_all(&buf[..n])?;
+                stream.flush()?;
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 fn write_response(
     stream: &mut TcpStream,
     req: &Request,
     response: Response,
 ) -> std::io::Result<()> {
+    if let Response::PhoneCamera { ip, port } = &response {
+        return write_phone_camera(stream, req, ip, *port);
+    }
     let reason = match &response {
+        Response::PhoneCamera { .. } => "OK", // upar handle ho gaya
         Response::Bytes { status, .. } | Response::File { status, .. } => match status {
             200 => "OK",
             204 => "No Content",
@@ -1205,6 +1413,7 @@ fn write_response(
             content_type,
             ..
         } => (*status, content_type.clone(), *len),
+        Response::PhoneCamera { .. } => (200, "image/jpeg".to_string(), 0),
     };
     head.push_str(&format!("HTTP/1.1 {status} {reason}\r\n"));
     head.push_str(&format!("Content-Type: {content_type}\r\n"));
@@ -1274,10 +1483,12 @@ fn write_response(
                 ));
             }
         }
+        Response::PhoneCamera { .. } => {}
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     match response {
+        Response::PhoneCamera { .. } => {}
         Response::Bytes { body, .. } => stream.write_all(&body)?,
         Response::File {
             path, start, len, ..
@@ -1467,7 +1678,61 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
     if p == "/api/save-to-pc" && method == "POST" {
         return handle_save_to_pc(state, req, body);
     }
+    // Universal Search peer side (1.0.9): dusra desktop is
+    // machine ki file search maange, ya search result wali
+    // file apne paas bhejne ko kahe. Auth wahi token/known-IP.
+    if p == "/api/file-search" && method == "POST" {
+        return handle_peer_file_search(state, req, body);
+    }
+    if p == "/api/file-send" && method == "POST" {
+        return handle_peer_file_send(state, req, body);
+    }
+    // Notes sync peer side: dusra desktop apne notes bheje,
+    // yahan merge hokar merged list wapas jaye (two-way).
+    if p == "/api/notes-sync" && method == "POST" {
+        if !peer_authorized(state, req) {
+            drain_body(body);
+            return err_json(403, "Connection not allowed");
+        }
+        let raw = match read_json_body(body) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let Some(d) = peer_payload(state, &raw) else {
+            return err_json(403, "Encrypted request could                 not be read — reconnect the devices and                 update MyDesk Plus on both.");
+        };
+        let incoming = d.get("notes")
+            .and_then(|n| n.as_array()).cloned()
+            .unwrap_or_default();
+        let merged = {
+            let mut inner = state.lock();
+            merge_notes(&mut inner, &incoming);
+            inner.notes.clone()
+        };
+        return peer_enc_response(state, json!({"ok": true,
+            "notes": merged}));
+    }
 
+    // Peer capability (privacy): encrypted file transfer
+    // support hai ya nahi — purane peer par file bhejne se
+    // pehle ye poochha jata hai, taaki encrypted data purane
+    // receiver par kharab file bankar na save ho.
+    if p == "/api/peer-capabilities" && method == "POST" {
+        if !peer_authorized(state, req) {
+            drain_body(body);
+            return err_json(403, "Connection not allowed");
+        }
+        let raw = read_json_body(body)
+            .unwrap_or_else(|_| json!({}));
+        if peer_payload(state, &raw).is_none() {
+            return err_json(403, "Encrypted request could \
+                not be read.");
+        }
+        return peer_enc_response(state, json!({
+            "ok": true, "encryptedFiles": true,
+            "notesSync": true, "fileSearch": true,
+        }));
+    }
     // Send Tab contract (1.0.9): dusra device is desktop ke
     // Browser me page khulwane ke liye POST kare. Phone/peer
     // auth wahi X-Auth token wala hai jo hub use karta hai;
@@ -1483,6 +1748,19 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
         let d = match body.read_all(64 * 1024).and_then(|b| json_body(&b)) {
             Ok(d) => d,
             Err(e) => return err_json(400, &e),
+        };
+        // Privacy: dusra desktop (peer) URL plaintext
+        // nahi bhej sakta — {enc} zaroori. Phone ka purana
+        // plain contract abhi chalta hai; phone enc bheje
+        // to yahi rasta khol lega.
+        let d = match peer_payload(state, &d) {
+            Some(dec) => dec,
+            None if auth == Auth::Pc => {
+                return err_json(400,
+                    "Send Tab needs the updated MyDesk Plus \
+                     on both computers — tab was not sent.");
+            }
+            None => d,
         };
         let url = d.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
         if !valid_browser_url(&url) {
@@ -1804,6 +2082,18 @@ fn peer_http_json(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<(u16, Value), String> {
+    peer_http_json_auth(method, ip, port, path, body, timeout, None)
+}
+
+fn peer_http_json_auth(
+    method: &str,
+    ip: &str,
+    port: u16,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+    token: Option<&str>,
+) -> Result<(u16, Value), String> {
     let addr: SocketAddr = format!("{ip}:{port}")
         .parse()
         .map_err(|_| "bad device address".to_string())?;
@@ -1818,6 +2108,12 @@ fn peer_http_json(
     if body.is_some() {
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    if let Some(t) = token {
+        if !t.is_empty() {
+            req.push_str(&format!("X-Auth: {t}\r\n"));
+            req.push_str(&format!("X-MyDesk-Token: {t}\r\n"));
+        }
     }
     req.push_str("\r\n");
     req.push_str(&payload);
@@ -3714,55 +4010,269 @@ fn handle_hub_upload(
 
 /// POST /api/save-to-pc — raw file body into Downloads (receiver for
 /// the Windows app's Save to PC, and for our own relay target).
-fn handle_save_to_pc(
-    state: &Arc<ServerState>,
-    req: &Request,
-    body: &mut BodyReader,
-) -> Response {
+/// Peer desktop/phone auth: sahi token, ya token na ho to
+/// sirf known/paired IP (last phone/PC ya UDP-detected) —
+/// wahi rule jo save-to-PC receiver hamesha se use karta hai.
+fn peer_authorized(state: &ServerState, req: &Request) -> bool {
     let token = req
         .header("x-mydesk-token")
         .or_else(|| req.header("x-auth"))
         .or_else(|| req.header("x-mydesk-auth"));
     let peer_ip = req.peer.ip().to_string();
-    let authorized = {
-        let inner = state.lock();
-        match token {
-            Some(t) => {
-                inner.crypto.check_auth(Some(t))
-                    || inner
-                        .pc_crypto
-                        .as_ref()
-                        .map(|pc| pc.check_auth(Some(t)))
-                        .unwrap_or(false)
-                    || normalize_code(t) == normalize_code(&inner.pairing_code)
-                    || (!inner.pc_pairing_code.is_empty()
-                        && normalize_code(t) == normalize_code(&inner.pc_pairing_code))
-            }
-            None => {
-                // No token: only a known/paired IP (last phone/PC or
-                // a UDP-detected device), like the Windows receiver.
-                inner.last_phone_ip == peer_ip
-                    || inner.pc_last_ip == peer_ip
-                    || inner
-                        .detected_phone
-                        .as_ref()
-                        .map(|d| d.ip == peer_ip)
-                        .unwrap_or(false)
-                    || inner
-                        .detected_pc
-                        .as_ref()
-                        .map(|d| d.ip == peer_ip)
-                        .unwrap_or(false)
-            }
+    let inner = state.lock();
+    match token {
+        Some(t) => {
+            inner.crypto.check_auth(Some(t))
+                || inner
+                    .pc_crypto
+                    .as_ref()
+                    .map(|pc| pc.check_auth(Some(t)))
+                    .unwrap_or(false)
+                || normalize_code(t) == normalize_code(&inner.pairing_code)
+                || (!inner.pc_pairing_code.is_empty()
+                    && normalize_code(t)
+                        == normalize_code(&inner.pc_pairing_code))
         }
-    };
-    if !authorized {
+        None => {
+            inner.last_phone_ip == peer_ip
+                || inner.pc_last_ip == peer_ip
+                || inner
+                    .detected_phone
+                    .as_ref()
+                    .map(|d| d.ip == peer_ip)
+                    .unwrap_or(false)
+                || inner
+                    .detected_pc
+                    .as_ref()
+                    .map(|d| d.ip == peer_ip)
+                    .unwrap_or(false)
+        }
+    }
+}
+
+
+/// Privacy (1.0.9): peer desktop ke saath notes/search/
+/// file-send payload AES-256-GCM encrypted jata hai —
+/// wahi key jo Connect + Allow par bani (requester ka
+/// pc_crypto = receiver ka apna crypto). Plaintext
+/// fallback in naye endpoints par NAHI hai; purana peer
+/// ho to saaf "update karo" error, data khula nahi jayega.
+fn peer_encrypt(state: &ServerState, payload: &Value)
+    -> Option<String>
+{
+    state.lock().pc_crypto.as_ref()
+        .map(|pc| pc.enc_obj(payload))
+}
+
+fn peer_decrypt_response(state: &ServerState, v: &Value)
+    -> Option<Value>
+{
+    let enc = v.get("enc").and_then(|e| e.as_str())?;
+    state.lock().pc_crypto.as_ref()?.dec_obj(enc)
+}
+
+/// Receiver side: {enc} kholo apne crypto se.
+fn peer_payload(state: &ServerState, d: &Value)
+    -> Option<Value>
+{
+    let enc = d.get("enc").and_then(|e| e.as_str())?;
+    state.lock().crypto.dec_obj(enc)
+}
+
+/// Peer ko encrypted payload bhejo, encrypted jawab kholo.
+/// Purana peer (endpoint/enc nahi) par saaf error — data
+/// plaintext me dobara NAHI bheja jata.
+fn peer_enc_call(
+    state: &ServerState,
+    ip: &str,
+    port: u16,
+    path: &str,
+    payload: &Value,
+    timeout: Duration,
+    token: &str,
+) -> Result<Value, String> {
+    let enc = peer_encrypt(state, payload).ok_or_else(|| {
+        format!(
+            "{} is not paired yet — Connect and Allow on \
+             it first.",
+            peer_label()
+        )
+    })?;
+    let (status, v) = peer_http_json_auth(
+        "POST", ip, port, path,
+        Some(&json!({ "enc": enc })),
+        timeout,
+        if token.is_empty() { None } else { Some(token) },
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(v.get("error")
+            .and_then(|e| e.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if status == 404 || status == 501 {
+                    format!(
+                        "{} par MyDesk Plus ka purana version \
+                         hai — use update karo, phir ye \
+                         chalega (data khula nahi bheja gaya).",
+                        peer_label()
+                    )
+                } else {
+                    format!("answered {status}")
+                }
+            }));
+    }
+    peer_decrypt_response(state, &v).ok_or_else(|| {
+        "Peer reply could not be decrypted — reconnect \
+         the devices and update MyDesk Plus on both."
+            .to_string()
+    })
+}
+
+fn peer_enc_response(state: &ServerState, payload: Value)
+    -> Response
+{
+    let enc = state.lock().crypto.enc_obj(&payload);
+    ok_json(json!({"ok": true, "enc": enc}))
+}
+
+/// POST /api/file-search {query} — dusra desktop is machine
+/// ke Downloads/Documents/Desktop me dhundhe (seema wahi).
+fn handle_peer_file_search(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    if !peer_authorized(state, req) {
+        drain_body(body);
         return err_json(403, "Connection not allowed");
     }
-    let raw_name = req
-        .header("x-mydesk-filename")
-        .map(|s| url_decode(s))
-        .unwrap_or_else(|| "file".to_string());
+    let raw = match read_json_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(d) = peer_payload(state, &raw) else {
+        return err_json(403, "Encrypted request could not             be read — reconnect the devices and update             MyDesk Plus on both.");
+    };
+    let query = clean_field(d.get("query"), 120);
+    if query.is_empty() {
+        return err_json(400, "Type a file name to search.");
+    }
+    let (results, scanned, truncated) = search_local_files(&query);
+    peer_enc_response(state, json!({
+        "ok": true,
+        "device": sysinfo::hostname(),
+        "platform": if cfg!(target_os = "windows") { "windows" }
+                    else if cfg!(target_os = "macos") { "mac" }
+                    else { "linux" },
+        "results": results,
+        "scanned": scanned,
+        "truncated": truncated,
+        "limitNote": SEARCH_LIMIT_NOTE,
+    }))
+}
+
+/// POST /api/file-send {path, replyPort} — Universal Search
+/// result wali file maangne wale desktop ko bhejo, uske
+/// /api/save-to-pc receiver par (Downloads me save hogi).
+/// Sirf search roots (Downloads/Documents/Desktop) ke andar
+/// ki file; bahar ki path par saaf mana.
+fn handle_peer_file_send(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    if !peer_authorized(state, req) {
+        drain_body(body);
+        return err_json(403, "Connection not allowed");
+    }
+    let raw = match read_json_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(d) = peer_payload(state, &raw) else {
+        return err_json(403, "Encrypted request could not             be read — reconnect the devices and update             MyDesk Plus on both.");
+    };
+    let raw_path = d.get("path").and_then(|p| p.as_str()).unwrap_or("");
+    let path = PathBuf::from(raw_path);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if name.is_empty() || !path.is_file() {
+        return ok_json(json!({"ok": false,
+            "error": "That file is no longer there — search again."}));
+    }
+    if !path_in_search_roots(&path) {
+        return ok_json(json!({"ok": false,
+            "error": "Only files in Downloads, Documents or \
+                      Desktop can be copied from search."}));
+    }
+    let reply_ip = req.peer.ip().to_string();
+    let reply_port = d
+        .get("replyPort")
+        .and_then(|p| p.as_u64())
+        .filter(|p| *p > 0 && *p < 65536)
+        .map(|p| p as u16)
+        .unwrap_or(PORT);
+    let (token, peer_crypto) = {
+        let inner = state.lock();
+        (
+            inner.pc_crypto.as_ref()
+                .map(|pc| pc.auth_token.clone())
+                .unwrap_or_default(),
+            inner.pc_crypto.clone(),
+        )
+    };
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    // File bhi encrypted frames me wapas jayegi.
+    match save_to_pc_upload_enc(
+        &reply_ip, reply_port, &token, &name, &path, size,
+        peer_crypto.as_ref(),
+    ) {
+        Ok(saved) => peer_enc_response(state, json!({
+            "ok": true, "saved": saved,
+            "message": format!("Sent {saved} ✓")})),
+        Err(e) => peer_enc_response(state, json!({
+            "ok": false,
+            "error": format!("File could not be sent: {e}")})),
+    }
+}
+
+fn handle_save_to_pc(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    if !peer_authorized(state, req) {
+        return err_json(403, "Connection not allowed");
+    }
+    // Privacy: naya peer filename bhi encrypted bhejta
+    // hai (X-MyDesk-Filename-Enc). Plain header sirf
+    // phone ke purane raste ke liye bacha hai.
+    let raw_name = match req.header("x-mydesk-filename-enc") {
+        Some(token) => {
+            let inner = state.lock();
+            match inner.crypto.dec_obj(token.trim())
+                .and_then(|o| o.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.to_string()))
+            {
+                Some(name) => name,
+                None => {
+                    drop(inner);
+                    drain_body(body);
+                    return err_json(400,
+                        "Encrypted file name could not be \
+                         read — reconnect the devices and \
+                         update MyDesk Plus on both.");
+                }
+            }
+        }
+        None => req
+            .header("x-mydesk-filename")
+            .map(|s| url_decode(s))
+            .unwrap_or_else(|| "file".to_string()),
+    };
     let clean = safe_file_name(&raw_name);
     let clean = if clean.is_empty() { "file".to_string() } else { clean };
     let downloads = sysinfo::downloads_dir();
@@ -3781,7 +4291,71 @@ fn handle_save_to_pc(
         final_name = format!("{stem} ({n}){ext}");
         dest = downloads.join(&final_name);
     }
-    match body.copy_to_file(&dest, false) {
+    // Privacy: naya peer file encrypted frames me bhejta
+    // hai (X-MyDesk-Encrypted: 1) — yahan apne crypto se
+    // khol kar save. Purana peer/phone plaintext bhejta
+    // hai, woh rasta bhi chalta rahega.
+    let encrypted = req.header("x-mydesk-encrypted")
+        .map(|v| v.trim() == "1").unwrap_or(false);
+    let received: Result<u64, String> = if encrypted {
+        (|| -> Result<u64, String> {
+            let crypto = state.lock().crypto.clone();
+            let base_vec = body.read_exact_n(12)
+                .map_err(|e| e.to_string())?;
+            if base_vec.len() != 12 {
+                return Err("encrypted file was incomplete"
+                    .to_string());
+            }
+            let mut base = [0u8; 12];
+            base.copy_from_slice(&base_vec);
+            let mut out = std::fs::File::create(&dest)
+                .map_err(|e| e.to_string())?;
+            let mut total: u64 = 0;
+            let mut index: u32 = 0;
+            loop {
+                let len_bytes = body.read_exact_n(4)
+                    .map_err(|e| e.to_string())?;
+                if len_bytes.is_empty() {
+                    break;
+                }
+                if len_bytes.len() != 4 {
+                    return Err("encrypted file was incomplete"
+                        .to_string());
+                }
+                let len = u32::from_be_bytes([
+                    len_bytes[0], len_bytes[1],
+                    len_bytes[2], len_bytes[3],
+                ]) as usize;
+                if len > crate::crypto::FILE_CHUNK + 16 {
+                    return Err("encrypted frame too large"
+                        .to_string());
+                }
+                let frame = body.read_exact_n(len)
+                    .map_err(|e| e.to_string())?;
+                if frame.len() != len {
+                    return Err("encrypted file was incomplete"
+                        .to_string());
+                }
+                let plain = crypto
+                    .decrypt_frame(&base, index, &frame)
+                    .ok_or_else(|| {
+                        "encrypted file could not be opened                          — reconnect the devices and try                          again.".to_string()
+                    })?;
+                out.write_all(&plain)
+                    .map_err(|e| e.to_string())?;
+                total += plain.len() as u64;
+                index += 1;
+                if plain.len() < crate::crypto::FILE_CHUNK {
+                    break;
+                }
+            }
+            out.flush().map_err(|e| e.to_string())?;
+            Ok(total)
+        })()
+    } else {
+        body.copy_to_file(&dest, false)
+    };
+    match received {
         Ok(bytes) => {
             let mut inner = state.lock();
             inner.saved_files.push((final_name.clone(), now_ms()));
@@ -3855,6 +4429,20 @@ const PHONE_COMMANDS: &[&str] = &[
     "mirror_start",
     "mirror_stop",
     "mirror_input",
+    // Phone camera webcam (1.0.9): phone camera + apna HTTP
+    // server chalu karke /camera.mjpeg par MJPEG de; desktop
+    // proxy se app ke andar preview dikhata hai.
+    "camera_stream_start",
+    "camera_stream_stop",
+    // Universal Search (1.0.9): phone apni file list me
+    // query dhundh kar desktop command file_search_result
+    // se jawab de {id, results:[{name, folder, size}]}.
+    "file_search_request",
+    // Notes sync: desktop apne notes phone ko bheje, ya
+    // phone se maange (phone jawab me desktop command
+    // notes_sync {notes:[...]} bhejega).
+    "notes_sync",
+    "notes_sync_request",
 ];
 
 fn queue_command(
@@ -3906,6 +4494,17 @@ fn queue_command(
             );
         }
     }
+    if (action == "find_phone" || action == "find_phone_stop")
+        && target == "phone"
+        && !state.lock().phone_connected()
+    {
+        return Err(
+            "Phone is not connected — it cannot ring from here. \
+             Keep MyDesk Plus open on the phone on the same Wi-Fi, \
+             connect it, then tap Find Phone."
+                .to_string(),
+        );
+    }
     if action == "disconnect" && target == "phone" && !state.lock().phone_connected() {
         return Err(
             "Phone is not connected — there is nothing to disconnect. \
@@ -3943,23 +4542,35 @@ fn queue_command(
     let queued = {
         let mut inner = state.lock();
         if action == "find_phone" && target == "phone" {
+            let secs = inner
+                .settings
+                .get("ringAutoStopSec")
+                .and_then(|v| v.as_u64())
+                .filter(|s| (10..=300).contains(s))
+                .unwrap_or(60);
+            inner.find_phone_gen += 1;
+            let gen = inner.find_phone_gen;
+            inner.find_phone_until = now_ms() + secs * 1000;
+            inner.find_phone_result = Value::Null;
             inner.set_live_status(
                 "Ringing your phone",
-                "It will stop automatically",
+                &format!("Tap Stop Ringing to stop — it also stops \
+                          automatically after {secs} seconds"),
                 true,
                 false,
                 3000,
                 "",
             );
-            let secs = inner
-                .settings
-                .get("ringAutoStopSec")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(60);
             let state2 = state.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(secs));
                 let mut inner = state2.lock();
+                // Beech me Stop + dobara ring hua ho to ye purana
+                // timer nayi ring ko band nahi karega.
+                if inner.find_phone_gen != gen {
+                    return;
+                }
+                inner.find_phone_until = 0;
                 inner.add_command("phone", "find_phone_stop", json!({}));
                 inner.set_live_status(
                     "Phone ringing stopped",
@@ -3974,6 +4585,8 @@ fn queue_command(
             });
         }
         if action == "find_phone_stop" && target == "phone" {
+            inner.find_phone_gen += 1;
+            inner.find_phone_until = 0;
             inner.set_live_status("Phone ringing stopped", "", true, false, 3000, "");
         }
         let queued = inner.add_command(target, &action, data);
@@ -4000,8 +4613,19 @@ fn queue_command(
     };
     state.notify();
     match queued {
-        Some(q) => Ok(json!({"ok": true, "action": action, "target": target,
-                             "queued": q})),
+        Some(q) => {
+            let mut out = json!({"ok": true, "action": action,
+                                 "target": target, "queued": q});
+            if action == "find_phone" {
+                out["message"] = json!("Ringing your phone — tap Stop \
+                    Ringing here or on the phone to stop it.");
+                out["ringingUntil"] =
+                    json!(state.lock().find_phone_until);
+            } else if action == "find_phone_stop" {
+                out["message"] = json!("Phone ringing stopped.");
+            }
+            Ok(out)
+        }
         None => Err(format!("Unknown command target: {target}")),
     }
 }
@@ -4040,6 +4664,12 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             "app_quit",
             "open_link",
             "ring_computer",
+            "presentation_next",
+            "presentation_prev",
+            "presentation_previous",
+            "presentation_start",
+            "presentation_stop",
+            "presentation",
         ]
         .iter()
         .any(|a| action == *a || action.starts_with("mac_media_"));
@@ -4332,6 +4962,112 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             drop(inner);
             state.notify();
         }
+        // Presentation remote (1.0.9): phone se command aaye
+        // to is Mac/PC par asal key jaye — next Right arrow,
+        // previous Left arrow, start F5, stop Esc. Phone ek
+        // action bhi bhej sakta hai (presentation_next aadi)
+        // ya "presentation" + data.key/command. Result phone
+        // ko desktop_result se wapas, permission fail par
+        // saaf error — jhoothi success kabhi nahi.
+        "presentation_next" | "presentation_prev"
+        | "presentation_previous" | "presentation_start"
+        | "presentation_stop" | "presentation" => {
+            let key = if action == "presentation" {
+                data.get("key")
+                    .or_else(|| data.get("command"))
+                    .or_else(|| data.get("action"))
+                    .and_then(|k| k.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                action.trim_start_matches("presentation_").to_string()
+            };
+            let (ok, message) = send_presentation_key(&key);
+            let mut inner = state.lock();
+            inner.log_line(format!(
+                "Presentation remote ({key}): {message}"
+            ));
+            inner.report_desktop_result(
+                action, ok, &message, Value::Null,
+            );
+            drop(inner);
+            state.notify();
+        }
+        // Find Phone ack: phone asal me ring shuru/band kare
+        // to yahan bataye; desktop UI wahi sach dikhaye.
+        "find_phone_result" => {
+            let ringing = data
+                .get("ringing")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let ok = data.get("ok").and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let message = data
+                .get("message")
+                .or_else(|| data.get("error"))
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .chars().take(300).collect::<String>();
+            let mut inner = state.lock();
+            if !ringing {
+                inner.find_phone_until = 0;
+            }
+            inner.find_phone_result = json!({
+                "ok": ok, "ringing": ringing,
+                "message": message, "at": now_ms(),
+            });
+            if !message.is_empty() {
+                inner.set_live_status(
+                    if ok && ringing { "Phone is ringing" }
+                    else if ok { "Phone ringing stopped" }
+                    else { "Find Phone did not work" },
+                    &message, ok, false, 4000, "",
+                );
+            }
+            drop(inner);
+            state.notify();
+        }
+        // Universal Search phone jawab: {id, results, error}.
+        "file_search_result" => {
+            let id = data.get("id").and_then(|v| v.as_str())
+                .unwrap_or("").chars().take(80).collect::<String>();
+            if !id.is_empty() {
+                let mut inner = state.lock();
+                let cut = now_ms().saturating_sub(120_000);
+                inner.file_search_results.retain(|_, v| {
+                    v.get("at").and_then(|a| a.as_u64())
+                        .unwrap_or(0) >= cut
+                });
+                inner.file_search_results.insert(id, json!({
+                    "results": data.get("results").cloned()
+                        .unwrap_or_else(|| json!([])),
+                    "error": data.get("error").and_then(|e| e.as_str())
+                        .unwrap_or("").chars().take(300)
+                        .collect::<String>(),
+                    "at": now_ms(),
+                }));
+                drop(inner);
+                state.notify();
+            }
+        }
+        // Notes sync phone se: merge (naya updatedAt jeete),
+        // save, aur merged list phone ko wapas taaki teeno
+        // device ek jaise rahen.
+        "notes_sync" => {
+            let incoming = data.get("notes")
+                .and_then(|n| n.as_array()).cloned()
+                .unwrap_or_default();
+            let merged = {
+                let mut inner = state.lock();
+                merge_notes(&mut inner, &incoming);
+                inner.notes.clone()
+            };
+            let _ = queue_command(
+                state, "notes_sync",
+                json!({"notes": merged, "from": "desktop"}), "phone",
+            );
+            state.notify();
+        }
         "phone_disconnecting" => {
             let mut inner = state.lock();
             inner.last_phone_seen = 0;
@@ -4608,6 +5344,1076 @@ fn open_url(url: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
         sysinfo::spawn_detached("xdg-open", &[url]).is_ok()
+    }
+}
+
+/// Presentation remote key is machine par asal me bhejo.
+/// macOS: System Events key code (Accessibility permission
+/// chahiye — na ho to osascript fail, saaf error). Windows:
+/// PowerShell + SendKeys (admin/elevated window par Windows
+/// khud rok sakta hai — tab bhi error hi jayega, success
+/// nahi). Linux: xdotool ho to.
+fn send_presentation_key(key: &str) -> (bool, String) {
+    let key = key.trim().to_ascii_lowercase();
+    let (label, mac_code, win_keys, linux_key) = match key.as_str() {
+        "next" | "right" => ("Next slide", 124, "{RIGHT}", "Right"),
+        "prev" | "previous" | "left" | "back" => {
+            ("Previous slide", 123, "{LEFT}", "Left")
+        }
+        "start" | "play" | "f5" => ("Start presentation", 96, "{F5}", "F5"),
+        "stop" | "esc" | "escape" | "end" => {
+            ("Stop presentation", 53, "{ESC}", "Escape")
+        }
+        _ => {
+            return (
+                false,
+                format!("Unknown presentation command: {key}"),
+            )
+        }
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (win_keys, linux_key);
+        let script = format!(
+            "tell application \"System Events\" to key code {mac_code}"
+        );
+        match sysinfo::run_capture_input(
+            "osascript", &["-e", &script], None, 5000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (
+                false,
+                format!(
+                    "{label} could not be sent — allow MyDesk Plus \
+                     in System Settings > Privacy & Security > \
+                     Accessibility on this Mac, keep the \
+                     presentation in front, then try again."
+                ),
+            ),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (mac_code, linux_key);
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             [System.Windows.Forms.SendKeys]::SendWait('{win_keys}')"
+        );
+        match sysinfo::run_capture_input(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            None,
+            8000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (
+                false,
+                format!(
+                    "{label} could not be sent on this PC — keep \
+                     the presentation window in front (an \
+                     administrator window can block keys), then \
+                     try again."
+                ),
+            ),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (mac_code, win_keys);
+        match sysinfo::run_capture_input(
+            "xdotool", &["key", linux_key], None, 5000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (
+                false,
+                format!(
+                    "{label} could not be sent — xdotool is \
+                     needed on this computer for presentation keys."
+                ),
+            ),
+        }
+    }
+}
+
+// ------------------------------------------------- Universal Search
+
+/// Search seema saaf hai: poori disk scan nahi — sirf aam
+/// folder (Downloads, Documents, Desktop), depth 4 tak,
+/// zyada se zyada 20000 entry aur 50 result har device par.
+const SEARCH_LIMIT_NOTE: &str = "Searches Downloads, Documents \
+    and Desktop only (folders up to 4 levels deep, first 50 \
+    matches per device) — not the whole disk.";
+
+fn search_roots() -> Vec<PathBuf> {
+    let home = sysinfo::home_dir();
+    vec![
+        sysinfo::downloads_dir(),
+        home.join("Documents"),
+        home.join("Desktop"),
+    ]
+}
+
+fn search_local_files(query: &str) -> (Vec<Value>, u64, bool) {
+    let needle = query.trim().to_ascii_lowercase();
+    let mut results: Vec<Value> = Vec::new();
+    let mut scanned: u64 = 0;
+    let mut truncated = false;
+    if needle.is_empty() {
+        return (results, scanned, truncated);
+    }
+    // (folder, depth) stack; hidden/system bhaari folder chhodo.
+    let mut stack: Vec<(PathBuf, u32)> =
+        search_roots().into_iter().map(|r| (r, 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if results.len() >= 50 || scanned >= 20_000 {
+            truncated = true;
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            scanned += 1;
+            if scanned > 20_000 {
+                truncated = true;
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.')
+                || ["node_modules", "Library", "AppData"]
+                    .contains(&name.as_str())
+            {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|t| t.is_dir())
+                .unwrap_or(false);
+            if name.to_ascii_lowercase().contains(&needle)
+                && results.len() < 50
+            {
+                let size = if is_dir {
+                    0
+                } else {
+                    entry.metadata().map(|m| m.len()).unwrap_or(0)
+                };
+                results.push(json!({
+                    "name": name,
+                    "folder": dir.display().to_string(),
+                    "path": path.display().to_string(),
+                    "size": size,
+                    "dir": is_dir,
+                }));
+            }
+            if is_dir && depth < 4 {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        a.get("name").and_then(|n| n.as_str()).unwrap_or("")
+            .to_ascii_lowercase()
+            .cmp(&b.get("name").and_then(|n| n.as_str())
+                .unwrap_or("").to_ascii_lowercase())
+    });
+    (results, scanned, truncated)
+}
+
+/// Search result wali file asal me search roots ke andar hai
+/// ya nahi — Save/copy sirf unhi file par, manmaani path nahi.
+fn path_in_search_roots(path: &Path) -> bool {
+    let Ok(canon) = path.canonicalize() else {
+        return false;
+    };
+    search_roots().iter().any(|root| {
+        root.canonicalize()
+            .map(|r| canon.starts_with(&r))
+            .unwrap_or(false)
+    })
+}
+
+fn this_device_label() -> String {
+    if cfg!(target_os = "windows") {
+        "This PC".to_string()
+    } else if cfg!(target_os = "macos") {
+        "This Mac".to_string()
+    } else {
+        "This computer".to_string()
+    }
+}
+
+/// Peer desktop (dusra Mac/PC) se uski file search maango —
+/// wahi token/IP rasta jo file transfer use karta hai.
+/// Peer purane version par ho to endpoint nahi milega:
+/// saaf error, khaali result ko "nahi mila" nahi kahenge.
+fn peer_file_search(
+    state: &Arc<ServerState>,
+    query: &str,
+) -> Result<Value, String> {
+    let (token, mut candidates, port) = peer_candidates(state);
+    if candidates.is_empty() {
+        candidates = connect_candidates(state, "pc", "");
+    }
+    if candidates.is_empty() {
+        return Err(format!(
+            "{} ka address nahi mila — keep MyDesk Plus open \
+             on it on the same Wi-Fi.",
+            peer_label()
+        ));
+    }
+    let mut last_err = String::new();
+    for ip in &candidates {
+        match peer_enc_call(
+            state, ip, port, "/api/file-search",
+            &json!({ "query": query }),
+            Duration::from_secs(10), &token,
+        ) {
+            Ok(value) => {
+                if value.get("ok").and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    return Ok(value);
+                }
+                last_err = value.get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("search failed").to_string();
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!(
+        "{} se search jawab nahi aaya ({last_err}).",
+        peer_label()
+    ))
+}
+
+/// Phone camera stream ka address: connected phone ka IP,
+/// port discovery wala (na mile to 8765). Contract: phone
+/// GET /camera.mjpeg par multipart MJPEG deta hai.
+fn phone_camera_addr(state: &ServerState) -> Option<(String, u16)> {
+    let inner = state.lock();
+    if !inner.phone_connected() {
+        return None;
+    }
+    let ip = if !inner.last_phone_ip.is_empty() {
+        inner.last_phone_ip.clone()
+    } else {
+        inner.detected_phone.as_ref().map(|d| d.ip.clone())?
+    };
+    let port = inner
+        .detected_phone
+        .as_ref()
+        .filter(|d| d.ip == ip && d.port > 0)
+        .map(|d| d.port)
+        .unwrap_or(PORT);
+    Some((ip, port))
+}
+
+
+/// Universal Search: teeno device ek saath (phone/peer
+/// parallel thread me, taaki ek slow ho to dusra na ruke).
+fn universal_search(state: &Arc<ServerState>, query: &str) -> Value {
+    let (phone_connected, pc_connected, pc_name) = {
+        let inner = state.lock();
+        (
+            inner.phone_connected(),
+            inner.pc_connected(),
+            inner.pc_name.clone(),
+        )
+    };
+    let phone_thread = {
+        let state = state.clone();
+        let query = query.to_string();
+        std::thread::spawn(move || -> Value {
+            if !phone_connected {
+                return json!({
+                    "kind": "phone", "device": "Phone",
+                    "connected": false, "searched": false,
+                    "results": [],
+                    "error": "Phone is not connected — its files \
+                              were not searched. Connect the \
+                              phone on the same Wi-Fi to include it.",
+                });
+            }
+            let id = format!(
+                "search-{}-{}",
+                now_ms(),
+                crate::crypto::random_hex(4)
+            );
+            if let Err(e) = queue_command(
+                &state,
+                "file_search_request",
+                json!({"query": query, "id": id}),
+                "phone",
+            ) {
+                return json!({
+                    "kind": "phone", "device": "Phone",
+                    "connected": true, "searched": false,
+                    "results": [], "error": e,
+                });
+            }
+            let deadline = now_ms() + 9_000;
+            loop {
+                {
+                    let inner = state.lock();
+                    if let Some(got) =
+                        inner.file_search_results.get(&id)
+                    {
+                        let error = got
+                            .get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let results: Vec<Value> = got
+                            .get("results")
+                            .and_then(|r| r.as_array())
+                            .map(|list| {
+                                list.iter()
+                                    .take(50)
+                                    .filter_map(|r| {
+                                        let name = r
+                                            .get("name")
+                                            .and_then(|n| n.as_str())?;
+                                        if name.is_empty() {
+                                            return None;
+                                        }
+                                        Some(json!({
+                                            "name": name.chars()
+                                                .take(200)
+                                                .collect::<String>(),
+                                            "folder": r.get("folder")
+                                                .and_then(|f| f.as_str())
+                                                .unwrap_or("")
+                                                .chars().take(400)
+                                                .collect::<String>(),
+                                            "path": r.get("path")
+                                                .and_then(|f| f.as_str())
+                                                .unwrap_or("")
+                                                .chars().take(600)
+                                                .collect::<String>(),
+                                            "size": r.get("size")
+                                                .and_then(|v| v.as_u64())
+                                                .unwrap_or(0),
+                                            "dir": r.get("dir")
+                                                .and_then(|v| v.as_bool())
+                                                .unwrap_or(false),
+                                        }))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        return json!({
+                            "kind": "phone", "device": "Phone",
+                            "connected": true,
+                            "searched": error.is_empty(),
+                            "results": results,
+                            "error": error,
+                        });
+                    }
+                }
+                if now_ms() >= deadline {
+                    return json!({
+                        "kind": "phone", "device": "Phone",
+                        "connected": true, "searched": false,
+                        "results": [],
+                        "error": "Phone did not answer the search. \
+                                  Update MyDesk Plus on the phone \
+                                  and keep it open on the same \
+                                  Wi-Fi, then search again.",
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        })
+    };
+    let peer_thread = {
+        let state = state.clone();
+        let query = query.to_string();
+        std::thread::spawn(move || -> Value {
+            let label = if pc_name.is_empty()
+                || pc_name == "Windows PC"
+            {
+                peer_label().to_string()
+            } else {
+                pc_name.clone()
+            };
+            if !pc_connected {
+                return json!({
+                    "kind": "peer", "device": label,
+                    "connected": false, "searched": false,
+                    "results": [],
+                    "error": format!(
+                        "{} is not connected — its files were \
+                         not searched. Connect it on the same \
+                         Wi-Fi to include it.",
+                        peer_label()
+                    ),
+                });
+            }
+            match peer_file_search(&state, &query) {
+                Ok(v) => json!({
+                    "kind": "peer",
+                    "device": v.get("device")
+                        .and_then(|d| d.as_str())
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or(&label),
+                    "connected": true, "searched": true,
+                    "results": v.get("results").cloned()
+                        .unwrap_or_else(|| json!([])),
+                    "truncated": v.get("truncated").cloned()
+                        .unwrap_or(json!(false)),
+                    "error": "",
+                }),
+                Err(e) => json!({
+                    "kind": "peer", "device": label,
+                    "connected": true, "searched": false,
+                    "results": [], "error": e,
+                }),
+            }
+        })
+    };
+    let (local_results, scanned, truncated) =
+        search_local_files(query);
+    let local = json!({
+        "kind": "local",
+        "device": format!("{} ({})", this_device_label(),
+                          sysinfo::hostname()),
+        "connected": true, "searched": true,
+        "results": local_results,
+        "scanned": scanned, "truncated": truncated,
+        "error": "",
+    });
+    let phone = phone_thread.join().unwrap_or_else(|_| {
+        json!({"kind": "phone", "device": "Phone",
+               "connected": phone_connected, "searched": false,
+               "results": [],
+               "error": "Phone search stopped — try again."})
+    });
+    let peer = peer_thread.join().unwrap_or_else(|_| {
+        json!({"kind": "peer", "device": peer_label(),
+               "connected": pc_connected, "searched": false,
+               "results": [],
+               "error": "Peer search stopped — try again."})
+    });
+    json!({
+        "ok": true,
+        "query": query,
+        "limitNote": SEARCH_LIMIT_NOTE,
+        "devices": [local, phone, peer],
+    })
+}
+
+/// Universal Search result -> Save to Mac/PC/Phone.
+/// Existing transfer raste hi: phone file_ready queue,
+/// phone_file_request upload, peer /api/save-to-pc receiver,
+/// peer /api/file-send. Sirf connected device par; progress
+/// Live Activity + jawab dono me, success tabhi jab asal
+/// transfer confirm ho.
+fn universal_search_save(
+    state: &Arc<ServerState>,
+    d: &Value,
+) -> Response {
+    let source = d.get("source").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let target = d.get("target").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let name = safe_file_name(
+        d.get("name").and_then(|n| n.as_str()).unwrap_or(""),
+    );
+    let path = d.get("path").and_then(|p| p.as_str())
+        .unwrap_or("").to_string();
+    let is_dir = d.get("dir").and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let fail = |msg: String| {
+        ok_json(json!({"ok": false, "error": msg}))
+    };
+    if name.is_empty()
+        || !["local", "phone", "peer"].contains(&source)
+        || !["local", "phone", "peer"].contains(&target)
+    {
+        return fail("Choose a file and a device to save to."
+            .to_string());
+    }
+    if source == target {
+        return fail(format!(
+            "{name} is already on that device — choose a \
+             different device to copy it to."
+        ));
+    }
+    let (phone_connected, pc_connected) = {
+        let inner = state.lock();
+        (inner.phone_connected(), inner.pc_connected())
+    };
+    for (kind, connected, label) in [
+        ("phone", phone_connected, "Phone".to_string()),
+        ("peer", pc_connected, peer_label().to_string()),
+    ] {
+        if (source == kind || target == kind) && !connected {
+            return fail(format!(
+                "{label} is not connected, so nothing was \
+                 copied. Connect it on the same Wi-Fi, then \
+                 try again."
+            ));
+        }
+    }
+    let target_label = match target {
+        "local" => this_device_label(),
+        "phone" => "Phone".to_string(),
+        _ => peer_label().to_string(),
+    };
+    {
+        let mut inner = state.lock();
+        inner.set_live_status(
+            &format!("Copying {name}"),
+            &format!("Saving to {target_label}…"),
+            true, true, 3000, "",
+        );
+    }
+    let done = |state: &Arc<ServerState>, msg: String| {
+        let mut inner = state.lock();
+        inner.set_live_status(
+            &msg, "", true, false, 6000, "",
+        );
+        drop(inner);
+        state.notify();
+        ok_json(json!({"ok": true, "saved": true,
+                       "message": msg}))
+    };
+    match (source, target) {
+        ("local", "phone") | ("local", "peer") => {
+            let file = PathBuf::from(&path);
+            if is_dir || !file.is_file() {
+                return fail(format!(
+                    "{name} is a folder or is no longer there \
+                     — folders cannot be copied from search; \
+                     search for a file inside it."
+                ));
+            }
+            if !path_in_search_roots(&file) {
+                return fail(
+                    "Only files in Downloads, Documents or \
+                     Desktop can be copied from search."
+                        .to_string(),
+                );
+            }
+            let result = if target == "phone" {
+                store_shared_file(state, &name, &file)
+            } else {
+                send_file_to_peer(state, &file, &name)
+            };
+            match result {
+                Ok(saved) => done(
+                    state,
+                    format!("Saved to {target_label}: {saved} ✓"),
+                ),
+                Err(e) => fail(format!(
+                    "Could not save to {target_label}: {e}"
+                )),
+            }
+        }
+        ("phone", "local") | ("phone", "peer") => {
+            let since = now_ms();
+            if let Err(e) = queue_command(
+                state,
+                "phone_file_request",
+                json!({"name": name, "path": path, "dir": is_dir}),
+                "phone",
+            ) {
+                return fail(e);
+            }
+            if !wait_saved_file(state, &name, since, 60_000) {
+                return ok_json(json!({"ok": false,
+                    "pending": true,
+                    "error": format!(
+                        "{name} is still copying from the \
+                         phone — it will save in Downloads \
+                         when the copy finishes.")}));
+            }
+            if target == "local" {
+                return done(
+                    state,
+                    format!(
+                        "Saved to {} Downloads: {name} ✓",
+                        this_device_label()
+                    ),
+                );
+            }
+            let relay_name = if is_dir {
+                format!("{name}.zip")
+            } else {
+                name.clone()
+            };
+            match relay_file_to_pc(state, &relay_name) {
+                Ok(saved) => done(
+                    state,
+                    format!("Saved to {target_label}: {saved} ✓"),
+                ),
+                Err(e) => fail(format!(
+                    "{name} reached this computer but could \
+                     not be sent to {target_label}: {e}"
+                )),
+            }
+        }
+        ("peer", "local") | ("peer", "phone") => {
+            // Peer se file is machine ke Downloads me maango
+            // (peer ka /api/file-send wahi receiver use karta
+            // hai), phir phone target ho to aage bhej do.
+            let (token, mut candidates, port) =
+                peer_candidates(state);
+            if candidates.is_empty() {
+                candidates = connect_candidates(state, "pc", "");
+            }
+            let mut last_err = String::new();
+            let mut saved_name = String::new();
+            for ip in &candidates {
+                match peer_enc_call(
+                    state, ip, port, "/api/file-send",
+                    &json!({
+                        "path": path,
+                        "replyPort": state.port,
+                    }),
+                    Duration::from_secs(120), &token,
+                ) {
+                    Ok(v) => {
+                        if v.get("ok").and_then(|x| x.as_bool())
+                            .unwrap_or(false)
+                        {
+                            saved_name = v.get("saved")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or(&name).to_string();
+                            break;
+                        }
+                        last_err = v.get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("copy failed")
+                            .to_string();
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            if saved_name.is_empty() {
+                return fail(format!(
+                    "Could not copy from {}: {last_err}",
+                    peer_label()
+                ));
+            }
+            if target == "local" {
+                return done(
+                    state,
+                    format!(
+                        "Saved to {} Downloads: {saved_name} ✓",
+                        this_device_label()
+                    ),
+                );
+            }
+            let file =
+                sysinfo::downloads_dir().join(&saved_name);
+            match store_shared_file(state, &saved_name, &file) {
+                Ok(saved) => done(
+                    state,
+                    format!("Saved to Phone: {saved} ✓"),
+                ),
+                Err(e) => fail(format!(
+                    "{saved_name} reached this computer's \
+                     Downloads but could not be sent to the \
+                     phone: {e}"
+                )),
+            }
+        }
+        _ => fail("That copy is not supported.".to_string()),
+    }
+}
+
+
+// ------------------------------------------------------ Notes sync
+// Local network sync, cloud nahi. Har note:
+// {id, title, text, updatedAt, deleted}. Merge rule ek hi
+// har jagah: ek id par bada updatedAt jeetega; delete
+// tombstone (deleted:true) bhi sync hota hai.
+
+fn clean_note(v: &Value) -> Option<Value> {
+    let id = v.get("id").and_then(|i| i.as_str())?
+        .chars().filter(|c| c.is_ascii_alphanumeric()
+            || "-_".contains(*c)).take(80).collect::<String>();
+    if id.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "id": id,
+        "title": v.get("title").and_then(|t| t.as_str())
+            .unwrap_or("").chars().take(200).collect::<String>(),
+        "text": v.get("text").and_then(|t| t.as_str())
+            .unwrap_or("").chars().take(50_000)
+            .collect::<String>(),
+        "updatedAt": v.get("updatedAt")
+            .and_then(|t| t.as_u64()).unwrap_or(0),
+        "deleted": v.get("deleted").and_then(|d| d.as_bool())
+            .unwrap_or(false),
+    }))
+}
+
+fn merge_notes(inner: &mut Inner, incoming: &[Value]) {
+    for raw in incoming.iter().take(500) {
+        let Some(note) = clean_note(raw) else { continue };
+        let id = note["id"].as_str().unwrap_or("").to_string();
+        let at = note["updatedAt"].as_u64().unwrap_or(0);
+        match inner.notes.iter_mut().find(|n| {
+            n.get("id").and_then(|i| i.as_str()) == Some(&id)
+        }) {
+            Some(existing) => {
+                let old_at = existing.get("updatedAt")
+                    .and_then(|t| t.as_u64()).unwrap_or(0);
+                if at > old_at {
+                    *existing = note;
+                }
+            }
+            None => inner.notes.push(note),
+        }
+    }
+    inner.notes.sort_by(|a, b| {
+        b.get("updatedAt").and_then(|t| t.as_u64()).unwrap_or(0)
+            .cmp(&a.get("updatedAt")
+                .and_then(|t| t.as_u64()).unwrap_or(0))
+    });
+    inner.notes.truncate(500);
+    inner.save_notes();
+}
+
+fn visible_notes(inner: &Inner) -> Vec<Value> {
+    inner.notes.iter()
+        .filter(|n| !n.get("deleted")
+            .and_then(|d| d.as_bool()).unwrap_or(false))
+        .cloned().collect()
+}
+
+/// Notes connected device par bhejo/maango. Jawab me har
+/// device ki asal halat: phone ko command queue hua ya
+/// connected nahi; peer ne merge karke jawab diya ya error.
+/// "Sync ho gaya" tabhi jab asal jawab aaye (peer) — phone
+/// ke liye saaf "bheja gaya" hi kaha jayega.
+fn notes_sync_now(state: &Arc<ServerState>) -> Value {
+    let (phone_connected, pc_connected, notes) = {
+        let inner = state.lock();
+        (inner.phone_connected(), inner.pc_connected(),
+         inner.notes.clone())
+    };
+    let phone_msg = if phone_connected {
+        // Apne notes bhejo + phone ke maango; phone ka jawab
+        // desktop command notes_sync se merge hoga.
+        let push = queue_command(
+            state, "notes_sync",
+            json!({"notes": notes, "from": "desktop"}), "phone",
+        );
+        let pull = queue_command(
+            state, "notes_sync_request", json!({}), "phone",
+        );
+        match (push, pull) {
+            (Ok(_), Ok(_)) => "Notes sent to phone; phone \
+                notes will merge here when it replies."
+                .to_string(),
+            _ => "Notes could not be sent to the phone."
+                .to_string(),
+        }
+    } else {
+        "Phone is not connected — notes will sync when it \
+         connects on the same Wi-Fi.".to_string()
+    };
+    let peer_msg = if pc_connected {
+        let (token, mut candidates, port) = peer_candidates(state);
+        if candidates.is_empty() {
+            candidates = connect_candidates(state, "pc", "");
+        }
+        let mut last_err = String::new();
+        let mut done = false;
+        for ip in &candidates {
+            match peer_enc_call(
+                state, ip, port, "/api/notes-sync",
+                &json!({"notes": notes}),
+                Duration::from_secs(10), &token,
+            ) {
+                Ok(v) => {
+                    if v.get("ok").and_then(|x| x.as_bool())
+                        .unwrap_or(false)
+                    {
+                        if let Some(theirs) = v.get("notes")
+                            .and_then(|n| n.as_array())
+                        {
+                            let mut inner = state.lock();
+                            merge_notes(&mut inner, theirs);
+                        }
+                        done = true;
+                        break;
+                    }
+                    last_err = v.get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("notes sync failed")
+                        .to_string();
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        if done {
+            format!("Notes synced with {} ✓", peer_label())
+        } else {
+            format!("Notes could not sync with {} ({last_err}).",
+                    peer_label())
+        }
+    } else {
+        format!("{} is not connected — notes will sync when \
+                 it connects on the same Wi-Fi.", peer_label())
+    };
+    json!({
+        "ok": true,
+        "phone": {"connected": phone_connected,
+                  "message": phone_msg},
+        "peer": {"connected": pc_connected,
+                 "message": peer_msg},
+        "notes": visible_notes(&state.lock()),
+    })
+}
+
+// --------------------------------------------------- Screenshot send
+
+/// Is Mac/PC ka screenshot PNG me lo. Permission na ho to
+/// saaf error (Mac: Screen Recording), khaali file ko
+/// success kabhi nahi.
+fn capture_screenshot() -> Result<PathBuf, String> {
+    let dir = sysinfo::cache_dir().join("screenshots");
+    let _ = std::fs::create_dir_all(&dir);
+    let name = format!("MyDesk-Screenshot-{}.png", now_ms());
+    let path = dir.join(&name);
+    let path_str = path.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        match sysinfo::run_capture_input(
+            "screencapture", &["-x", &path_str], None, 15_000,
+        ) {
+            Some((_, true)) => {}
+            _ => {
+                return Err(
+                    "Screenshot could not be taken — allow \
+                     MyDesk Plus in System Settings > Privacy \
+                     & Security > Screen Recording on this \
+                     Mac, then try again.".to_string(),
+                )
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let esc = path_str.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             Add-Type -AssemblyName System.Drawing; \
+             $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+             $bmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height); \
+             $g=[System.Drawing.Graphics]::FromImage($bmp); \
+             $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); \
+             $bmp.Save('{esc}',[System.Drawing.Imaging.ImageFormat]::Png); \
+             $g.Dispose(); $bmp.Dispose()"
+        );
+        match sysinfo::run_capture_input(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            None,
+            20_000,
+        ) {
+            Some((_, true)) => {}
+            _ => {
+                return Err(
+                    "Screenshot could not be taken on this PC \
+                     — try again with the desktop in front."
+                        .to_string(),
+                )
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ok = ["gnome-screenshot", "scrot", "import"]
+            .iter()
+            .any(|tool| {
+                let args: Vec<&str> = if *tool == "gnome-screenshot" {
+                    vec!["-f", &path_str]
+                } else if *tool == "import" {
+                    vec!["-window", "root", &path_str]
+                } else {
+                    vec![&path_str]
+                };
+                matches!(
+                    sysinfo::run_capture_input(tool, &args, None, 15_000),
+                    Some((_, true))
+                )
+            });
+        if !ok {
+            return Err(
+                "Screenshot could not be taken — install \
+                 gnome-screenshot or scrot on this computer."
+                    .to_string(),
+            );
+        }
+    }
+    let size = std::fs::metadata(&path).map(|m| m.len())
+        .unwrap_or(0);
+    if size < 1024 {
+        let _ = std::fs::remove_file(&path);
+        return Err(
+            "Screenshot came out empty — on Mac, allow \
+             MyDesk Plus in System Settings > Privacy & \
+             Security > Screen Recording, then try again."
+                .to_string(),
+        );
+    }
+    Ok(path)
+}
+
+
+// ------------------------------------------------------------- OCR
+// Photo se text: jo asal OCR rasta is machine par ho wahi —
+// macOS Vision (swift ho to) ya tesseract, Windows par
+// Windows.Media.Ocr, Linux par tesseract. Kuch na mile to
+// saaf message, nakli text kabhi nahi.
+
+fn run_ocr(image: &Path) -> Result<(String, &'static str), String> {
+    let path_str = image.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        // 1) Apple Vision framework (swift command-line tools
+        //    hon to). Script file me likh kar chalao.
+        let script = r#"
+import Foundation
+import Vision
+import AppKit
+let path = CommandLine.arguments[1]
+guard let img = NSImage(contentsOfFile: path),
+      let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    FileHandle.standardError.write("bad image\n".data(using: .utf8)!)
+    exit(2)
+}
+let req = VNRecognizeTextRequest()
+req.recognitionLevel = .accurate
+req.usesLanguageCorrection = true
+let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+do {
+    try handler.perform([req])
+    let lines = (req.results ?? []).compactMap {
+        $0.topCandidates(1).first?.string
+    }
+    print(lines.joined(separator: "\n"))
+} catch {
+    FileHandle.standardError.write("\(error)\n".data(using: .utf8)!)
+    exit(3)
+}
+"#;
+        let script_path = sysinfo::cache_dir().join("mydesk-ocr.swift");
+        if std::fs::write(&script_path, script).is_ok() {
+            if let Some((out, true)) = sysinfo::run_capture_input(
+                "swift",
+                &[&script_path.to_string_lossy(), &path_str],
+                None,
+                60_000,
+            ) {
+                let text = out.trim().to_string();
+                if !text.is_empty() {
+                    return Ok((text, "Apple Vision"));
+                }
+                return Err(
+                    "No text was found in this photo (Apple \
+                     Vision read it, but found no words). Try \
+                     a clearer, straight photo.".to_string(),
+                );
+            }
+        }
+        // 2) tesseract ho to woh.
+        if let Some((out, true)) = sysinfo::run_capture_input(
+            "tesseract", &[&path_str, "stdout"], None, 60_000,
+        ) {
+            let text = out.trim().to_string();
+            if !text.is_empty() {
+                return Ok((text, "Tesseract"));
+            }
+            return Err(
+                "No text was found in this photo. Try a \
+                 clearer, straight photo.".to_string(),
+            );
+        }
+        Err(
+            "OCR is not available on this Mac yet — Apple \
+             Vision needs the Xcode Command Line Tools \
+             (run: xcode-select --install in Terminal), or \
+             install Tesseract (brew install tesseract). \
+             Then try again.".to_string(),
+        )
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let esc = path_str.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+             $null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; \
+             $null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Foundation,ContentType=WindowsRuntime]; \
+             $null=[Windows.Storage.StorageFile,Windows.Foundation,ContentType=WindowsRuntime]; \
+             function Await($t,$ty){{ $m=[System.WindowsRuntimeSystemExtensions].GetMethods() | \
+               Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and \
+                 $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }} | \
+               Select-Object -First 1; \
+               $task=$m.MakeGenericMethod($ty).Invoke($null,@($t)); \
+               $task.Wait(); $task.Result }} \
+             $file=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{esc}')) ([Windows.Storage.StorageFile]); \
+             $stream=Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); \
+             $decoder=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]); \
+             $bitmap=Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); \
+             $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); \
+             if($null -eq $engine){{ throw 'No OCR language is installed on this PC' }}; \
+             $result=Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]); \
+             $result.Text"
+        );
+        match sysinfo::run_capture_input(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            None,
+            60_000,
+        ) {
+            Some((out, true)) => {
+                let text = out.trim().to_string();
+                if text.is_empty() {
+                    Err("No text was found in this photo \
+                         (Windows OCR read it, but found no \
+                         words). Try a clearer, straight photo."
+                        .to_string())
+                } else {
+                    Ok((text, "Windows OCR"))
+                }
+            }
+            _ => Err(
+                "OCR could not run on this PC — Windows OCR \
+                 needs an OCR language pack (Settings > Time \
+                 & language > Language > add Hindi/English \
+                 with OCR), then try again.".to_string(),
+            ),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match sysinfo::run_capture_input(
+            "tesseract", &[&path_str, "stdout"], None, 60_000,
+        ) {
+            Some((out, true)) => {
+                let text = out.trim().to_string();
+                if text.is_empty() {
+                    Err("No text was found in this photo. Try \
+                         a clearer, straight photo.".to_string())
+                } else {
+                    Ok((text, "Tesseract"))
+                }
+            }
+            _ => Err(
+                "OCR is not available on this computer — \
+                 install Tesseract (sudo apt install \
+                 tesseract-ocr), then try again.".to_string(),
+            ),
+        }
     }
 }
 
@@ -5510,6 +7316,106 @@ fn local_state(state: &Arc<ServerState>) -> Value {
     let local_stats = local_stats_cached(widget_on);
     let settings = Value::Object(inner.settings.clone());
     let sync_enabled = inner.sync_enabled;
+    // Hotspot data (1.0.9): sirf wahi number jo phone asal
+    // me bheje. Contract (phone device telemetry):
+    // hotspotOn, hotspotDataUsedBytes (ya dataUsedBytes),
+    // hotspotRxBytes/hotspotTxBytes (cumulative — desktop
+    // delta se live speed nikaalta hai), ya seedha
+    // hotspotDownBps/hotspotUpBps. Kuch na mile to null —
+    // UI dash + saaf note dikhayegi, fake number kabhi nahi.
+    let hotspot = {
+        let get_u64 = |keys: &[&str]| -> Option<u64> {
+            if !connected {
+                return None;
+            }
+            let ph = phone.as_ref()?;
+            keys.iter().find_map(|k| {
+                ph.get(*k).and_then(|v| {
+                    v.as_u64().or_else(|| {
+                        v.as_f64()
+                            .filter(|f| *f >= 0.0)
+                            .map(|f| f as u64)
+                    })
+                })
+            })
+        };
+        let used = get_u64(&[
+            "hotspotDataUsedBytes",
+            "hotspotUsedBytes",
+            "dataUsedBytes",
+        ]);
+        let rx = get_u64(&["hotspotRxBytes", "hotspotDownloadBytes"]);
+        let tx = get_u64(&["hotspotTxBytes", "hotspotUploadBytes"]);
+        let direct_down = get_u64(&["hotspotDownBps"]);
+        let direct_up = get_u64(&["hotspotUpBps"]);
+        let on = if connected {
+            phone.as_ref().and_then(|ph| {
+                ph.get("hotspotOn").and_then(|v| v.as_bool())
+            })
+        } else {
+            None
+        };
+        // Cumulative bytes se asal rate: do sample ke beech
+        // ka delta / samay. Counter reset (rx ghat jaye) ya
+        // pehla sample ho to rate nahi — dash rahega.
+        if let (Some(rx), Some(tx)) = (rx, tx) {
+            let now = now_ms();
+            let (at, prx, ptx) = inner.hotspot_sample;
+            if at > 0 && now > at && rx >= prx && tx >= ptx {
+                let secs = (now - at) as f64 / 1000.0;
+                if secs >= 0.5 {
+                    inner.hotspot_rate = Some((
+                        (rx - prx) as f64 * 8.0 / secs,
+                        (tx - ptx) as f64 * 8.0 / secs,
+                    ));
+                    inner.hotspot_sample = (now, rx, tx);
+                }
+            } else {
+                inner.hotspot_sample = (now, rx, tx);
+                if rx < prx || tx < ptx {
+                    inner.hotspot_rate = None;
+                }
+            }
+        } else if !connected {
+            inner.hotspot_sample = (0, 0, 0);
+            inner.hotspot_rate = None;
+        }
+        let (down_bps, up_bps) = match (direct_down, direct_up) {
+            (Some(d), Some(u)) => (Some(d as f64), Some(u as f64)),
+            _ => match inner.hotspot_rate {
+                Some((d, u)) if connected => (Some(d), Some(u)),
+                _ => (None, None),
+            },
+        };
+        let has_data = used.is_some()
+            || rx.is_some()
+            || tx.is_some()
+            || down_bps.is_some();
+        json!({
+            "connected": connected,
+            "on": on,
+            "dataUsedBytes": used,
+            "rxBytes": rx,
+            "txBytes": tx,
+            "downBps": down_bps,
+            "upBps": up_bps,
+            "hasData": has_data,
+            "note": if !connected {
+                "Phone is not connected — hotspot data is not available."
+            } else if !has_data {
+                "Phone is not sending hotspot data yet — update                  MyDesk Plus on the phone."
+            } else if down_bps.is_none() {
+                "Live speed will appear in a few seconds."
+            } else {
+                ""
+            },
+        })
+    };
+    let find_phone = json!({
+        "ringing": inner.find_phone_until > now_ms(),
+        "until": inner.find_phone_until,
+        "result": inner.find_phone_result,
+    });
     json!({
         "ok": true,
         "connected": connected,
@@ -5548,6 +7454,8 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "saveFolder": sysinfo::downloads_dir().display().to_string(),
         "wallpaperAt": inner.phone_wallpaper.as_ref().map(|w| w.1).unwrap_or(0),
         "internetSpeed": internet_speed,
+        "hotspot": hotspot,
+        "findPhone": find_phone,
         "localStats": local_stats,
         "liveStatus": inner.live_status,
         "secondMonitor": {"active": false, "state": "stopped",
@@ -6102,7 +8010,23 @@ fn local_route(
                                   "message": "Windows PC disconnected"}));
         }
         ("POST", "/api/local/find-phone") => {
-            drain_body(body);
+            // {action:"ring"|"stop"} = Find Phone asal ring;
+            // bina action purana discovery wala jawab (connect
+            // flow use karta hai, woh nahi tootega).
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            let action = d.get("action").and_then(|a| a.as_str())
+                .unwrap_or("");
+            if action == "ring" || action == "stop" {
+                let cmd = if action == "ring" {
+                    "find_phone"
+                } else {
+                    "find_phone_stop"
+                };
+                return match queue_command(state, cmd, json!({}), "phone") {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({"ok": false, "error": e})),
+                };
+            }
             let (connected, detected_name) = {
                 let inner = state.lock();
                 (
@@ -6133,6 +8057,358 @@ fn local_route(
                               your phone on the same Wi-Fi, then try again.",
                 })),
             };
+        }
+        // Phone camera webcam (1.0.9): preview sirf app ke
+        // andar. System virtual camera driver nahi banta —
+        // Zoom/Meet ki camera list me ye NAHI aayega, UI me
+        // saaf likha hai. Stream phone ke /camera.mjpeg se
+        // proxy hota hai.
+        ("POST", "/api/local/phone-camera") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action").and_then(|a| a.as_str())
+                .unwrap_or("start");
+            if action == "stop" {
+                let _ = queue_command(
+                    state, "camera_stream_stop", json!({}), "phone",
+                );
+                return ok_json(json!({"ok": true,
+                    "message": "Phone camera stopped."}));
+            }
+            if !state.lock().phone_connected() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone is not connected — connect it                               on the same Wi-Fi, then tap Phone                               Camera."}));
+            }
+            if phone_camera_addr(state).is_none() {
+                return ok_json(json!({"ok": false,
+                    "error": "Phone address is not known yet —                               wait a few seconds after connecting,                               then try again."}));
+            }
+            return match queue_command(
+                state, "camera_stream_start", json!({}), "phone",
+            ) {
+                Ok(_) => ok_json(json!({"ok": true,
+                    "streamUrl": "/api/local/phone-camera.mjpeg",
+                    "message": "Starting phone camera…",
+                    "note": "Preview shows inside MyDesk Plus                              only. It will not appear in the                              Zoom/Meet camera list — no system                              virtual camera is created."})),
+                Err(e) => ok_json(json!({"ok": false, "error": e})),
+            };
+        }
+        ("GET", "/api/local/phone-camera.mjpeg") => {
+            return match phone_camera_addr(state) {
+                Some((ip, port)) => {
+                    Response::PhoneCamera { ip, port }
+                }
+                None => err_json(502, "Phone is not connected —                     phone camera stream is not available."),
+            };
+        }
+        // Universal Search (1.0.9): is machine + connected
+        // phone + connected peer (Mac/PC). Jo connected nahi,
+        // uska section saaf "not connected" — result nahi.
+        ("POST", "/api/local/universal-search") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let query = clean_field(d.get("query"), 120);
+            if query.is_empty() {
+                return ok_json(json!({"ok": false,
+                    "error": "Type a file name to search."}));
+            }
+            return ok_json(universal_search(state, &query));
+        }
+        ("POST", "/api/local/universal-search/save") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            return universal_search_save(state, &d);
+        }
+        // Notes (1.0.9): desktop section + local sync.
+        ("GET", "/api/local/notes") => {
+            let inner = state.lock();
+            return ok_json(json!({"ok": true,
+                "notes": visible_notes(&inner)}));
+        }
+        ("POST", "/api/local/notes") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action").and_then(|a| a.as_str())
+                .unwrap_or("save");
+            if action == "sync" {
+                return ok_json(notes_sync_now(state));
+            }
+            // save/delete: pehle yahan saved, phir connected
+            // device par sync ki koshish — jawab me dono sach.
+            let mut note = d.get("note").cloned()
+                .unwrap_or_else(|| d.clone());
+            if note.get("id").and_then(|i| i.as_str())
+                .unwrap_or("").is_empty()
+            {
+                note["id"] = json!(format!(
+                    "note-{}-{}", now_ms(),
+                    crate::crypto::random_hex(4)));
+            }
+            note["updatedAt"] = json!(now_ms());
+            if action == "delete" {
+                note["deleted"] = json!(true);
+            }
+            let Some(clean) = clean_note(&note) else {
+                return ok_json(json!({"ok": false,
+                    "error": "Note could not be saved."}));
+            };
+            if action != "delete"
+                && clean["title"].as_str().unwrap_or("").trim()
+                    .is_empty()
+                && clean["text"].as_str().unwrap_or("").trim()
+                    .is_empty()
+            {
+                return ok_json(json!({"ok": false,
+                    "error": "Write something in the note first."}));
+            }
+            {
+                let mut inner = state.lock();
+                merge_notes(&mut inner, &[clean]);
+            }
+            let sync = notes_sync_now(state);
+            return ok_json(json!({
+                "ok": true,
+                "message": if action == "delete" {
+                    "Note deleted on this computer."
+                } else {
+                    "Note saved on this computer."
+                },
+                "sync": sync,
+                "notes": sync.get("notes").cloned()
+                    .unwrap_or_else(|| json!([])),
+            }));
+        }
+        // Screenshot aapas me (1.0.9): ek tap screenshot lekar
+        // connected phone/peer par. Sirf connected option UI
+        // me; yahan bhi connected check + saaf error.
+        ("POST", "/api/local/screenshot-send")
+        | ("POST", "/api/local/screenshot-to-phone") => {
+            let d = read_json_body(body)
+                .unwrap_or_else(|_| json!({}));
+            let target = if p.ends_with("screenshot-to-phone") {
+                "phone"
+            } else {
+                d.get("target").and_then(|t| t.as_str())
+                    .unwrap_or("")
+            };
+            if target != "phone" && target != "peer" {
+                return ok_json(json!({"ok": false,
+                    "error": "Choose Phone or the other \
+                              computer to send the screenshot to."}));
+            }
+            let (phone_connected, pc_connected) = {
+                let inner = state.lock();
+                (inner.phone_connected(), inner.pc_connected())
+            };
+            let (connected, label) = if target == "phone" {
+                (phone_connected, "Phone".to_string())
+            } else {
+                (pc_connected, peer_label().to_string())
+            };
+            if !connected {
+                return ok_json(json!({"ok": false,
+                    "error": format!(
+                        "{label} is not connected, so the \
+                         screenshot was not taken or sent. \
+                         Connect it on the same Wi-Fi first.")}));
+            }
+            {
+                let mut inner = state.lock();
+                inner.set_live_status(
+                    "Taking screenshot",
+                    &format!("Sending to {label}…"),
+                    true, true, 3000, "",
+                );
+            }
+            let shot = match capture_screenshot() {
+                Ok(path) => path,
+                Err(e) => {
+                    let mut inner = state.lock();
+                    inner.set_live_status(
+                        "Screenshot failed", &e,
+                        false, false, 5000, "",
+                    );
+                    return ok_json(json!({"ok": false,
+                        "error": e}));
+                }
+            };
+            let name = shot.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "MyDesk-Screenshot.png"
+                    .to_string());
+            let result = if target == "phone" {
+                store_shared_file(state, &name, &shot)
+            } else {
+                send_file_to_peer(state, &shot, &name)
+            };
+            return match result {
+                Ok(saved) => {
+                    let msg = format!(
+                        "Screenshot sent to {label}: {saved} ✓");
+                    let mut inner = state.lock();
+                    inner.set_live_status(
+                        &msg, "", true, false, 6000, "");
+                    drop(inner);
+                    state.notify();
+                    ok_json(json!({"ok": true, "saved": saved,
+                        "message": msg}))
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "Screenshot was taken but could not \
+                         be sent to {label}: {e}");
+                    let mut inner = state.lock();
+                    inner.set_live_status(
+                        "Screenshot send failed", &msg,
+                        false, false, 6000, "");
+                    ok_json(json!({"ok": false, "error": msg}))
+                }
+            };
+        }
+        // OCR (1.0.9): photo raw body, x-file-name header.
+        ("POST", "/api/local/ocr") => {
+            let raw_name = req.header("x-file-name")
+                .map(|s| url_decode(s))
+                .unwrap_or_else(|| "photo.jpg".to_string());
+            let name = safe_file_name(&raw_name);
+            let ext = name.rsplit('.').next()
+                .unwrap_or("").to_ascii_lowercase();
+            if !["jpg", "jpeg", "png", "webp", "bmp", "tif",
+                  "tiff", "heic"].contains(&ext.as_str()) {
+                drain_body(body);
+                return ok_json(json!({"ok": false,
+                    "error": "Choose a photo (JPG, PNG, WebP \
+                              or BMP) for OCR."}));
+            }
+            let dir = sysinfo::cache_dir().join("ocr");
+            let _ = std::fs::create_dir_all(&dir);
+            let tmp = dir.join(format!(
+                "ocr-{}-{}.{}", now_ms(),
+                crate::crypto::random_hex(4), ext));
+            let size = match body.copy_to_file(&tmp, false) {
+                Ok(n) => n,
+                Err(e) => return ok_json(json!({"ok": false,
+                    "error": format!(
+                        "Photo could not be read: {e}")})),
+            };
+            if size == 0 || size > 32 * 1024 * 1024 {
+                let _ = std::fs::remove_file(&tmp);
+                return ok_json(json!({"ok": false,
+                    "error": "Photo is empty or larger than \
+                              32 MB — choose a smaller photo."}));
+            }
+            let result = run_ocr(&tmp);
+            let _ = std::fs::remove_file(&tmp);
+            return match result {
+                Ok((text, engine)) => ok_json(json!({
+                    "ok": true, "text": text, "engine": engine,
+                    "message": format!(
+                        "Text read with {engine} ✓"),
+                })),
+                Err(e) => ok_json(json!({"ok": false,
+                    "error": e})),
+            };
+        }
+        // QR banana (1.0.9): text/link -> QR SVG, offline.
+        ("POST", "/api/local/qr/generate") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let text = d.get("text").and_then(|t| t.as_str())
+                .unwrap_or("").trim().to_string();
+            if text.is_empty() || text.len() > 2000 {
+                return ok_json(json!({"ok": false,
+                    "error": "Type text or a link first \
+                              (up to 2000 characters)."}));
+            }
+            return match qrcode::QrCode::new(text.as_bytes()) {
+                Ok(code) => {
+                    let w = code.width();
+                    let quiet = 4usize;
+                    let size = w + quiet * 2;
+                    let mut path = String::new();
+                    for y in 0..w {
+                        for x in 0..w {
+                            if code[(x, y)]
+                                == qrcode::Color::Dark
+                            {
+                                path.push_str(&format!(
+                                    "M{} {}h1v1h-1z",
+                                    x + quiet, y + quiet));
+                            }
+                        }
+                    }
+                    let svg = format!(
+                        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                         viewBox=\"0 0 {size} {size}\" \
+                         shape-rendering=\"crispEdges\">\
+                         <rect width=\"{size}\" height=\"{size}\" \
+                         fill=\"#ffffff\"/><path d=\"{path}\" \
+                         fill=\"#000000\"/></svg>");
+                    ok_json(json!({"ok": true, "svg": svg,
+                        "text": text}))
+                }
+                Err(_) => ok_json(json!({"ok": false,
+                    "error": "That text is too long for a \
+                              QR code — shorten it and try \
+                              again."})),
+            };
+        }
+        // QR scan (1.0.9): camera frame ya image file, raw
+        // body. Decode yahin Rust me (rqrr) — Mac/PC dono.
+        ("POST", "/api/local/qr/scan") => {
+            let data = match body.read_all(32 * 1024 * 1024) {
+                Ok(d) => d,
+                Err(e) => return ok_json(json!({"ok": false,
+                    "error": format!(
+                        "Image could not be read: {e}")})),
+            };
+            if data.is_empty() {
+                return ok_json(json!({"ok": false,
+                    "error": "Choose a QR image or use the \
+                              camera first."}));
+            }
+            let img = match image::load_from_memory(&data) {
+                Ok(i) => i.to_luma8(),
+                Err(_) => return ok_json(json!({"ok": false,
+                    "error": "That image could not be opened \
+                              — choose a JPG or PNG photo of \
+                              the QR code."})),
+            };
+            let (w, h) = (img.width() as usize,
+                          img.height() as usize);
+            let mut prepared =
+                rqrr::PreparedImage::prepare_from_greyscale(
+                    w, h, |x, y| {
+                        img.get_pixel(x as u32, y as u32)[0]
+                    });
+            let grids = prepared.detect_grids();
+            for grid in grids {
+                if let Ok((_meta, content)) = grid.decode() {
+                    let text = content.trim().to_string();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let is_link = text.starts_with("http://")
+                        || text.starts_with("https://");
+                    return ok_json(json!({"ok": true,
+                        "text": text, "isLink": is_link,
+                        "message": "QR code read ✓"}));
+                }
+            }
+            return ok_json(json!({"ok": false,
+                "error": "No QR code found in that image — \
+                          keep the full QR code straight and \
+                          clear in the photo, then try again."}));
         }
         ("GET", "/api/local/task-manager") => {
             let mut data = task_manager_data(state, false);
@@ -7578,7 +9854,6 @@ fn local_route2(
         "/api/local/second-monitor",
         "/api/local/device-file-share",
         "/api/local/lock-toggle",
-        "/api/local/screenshot-to-phone",
         "/api/browser/open",
         "/api/browser/pdf",
     ];
@@ -8960,7 +11235,16 @@ fn send_browser_tab_to_peer(state: &ServerState, url: &str) -> Result<(), String
     if candidates.is_empty() {
         candidates = connect_candidates(state, "pc", "");
     }
-    let payload = json!({"url": url}).to_string();
+    // Privacy: tab URL Wi-Fi par plaintext nahi.
+    let Some(enc) = peer_encrypt(state, &json!({"url": url}))
+    else {
+        return Err(format!(
+            "{} is not paired yet — Connect and Allow on \
+             it first.",
+            peer_label()
+        ));
+    };
+    let payload = json!({"enc": enc}).to_string();
     let mut last_err = String::new();
     for ip in &candidates {
         let addr: SocketAddr = match format!("{ip}:{port}").parse() {
@@ -9047,9 +11331,33 @@ fn send_file_to_peer(
         candidates = connect_candidates(state, "pc", "");
     }
     let size = std::fs::metadata(&source).map(|m| m.len()).unwrap_or(0);
+    let peer_crypto = state.lock().pc_crypto.clone();
     let mut last_err = String::new();
     for ip in &candidates {
-        match save_to_pc_upload(ip, detected_port, &token, name, source, size) {
+        // Privacy pakka (rn): pehle poochho peer encrypted
+        // file leta hai ya nahi. Purana peer ho to file
+        // plaintext me bilkul nahi jayegi — saaf error,
+        // pehle use update karo.
+        let encrypted_ok = peer_enc_call(
+            state, ip, detected_port,
+            "/api/peer-capabilities", &json!({}),
+            Duration::from_secs(5), &token,
+        ).map(|v| v.get("encryptedFiles")
+            .and_then(|x| x.as_bool()).unwrap_or(false))
+        .unwrap_or(false);
+        let result = if encrypted_ok {
+            save_to_pc_upload_enc(
+                ip, detected_port, &token, name, source,
+                size, peer_crypto.as_ref(),
+            )
+        } else {
+            Err(format!(
+                "{} par purana MyDesk Plus hai — privacy \
+                 ke liye file unencrypted nahi bheji gayi. \
+                 Use update karo, phir dobara bhejo.",
+                peer_label()))
+        };
+        match result {
             Ok(saved) => return Ok(saved),
             Err(e) => last_err = e,
         }
@@ -9061,13 +11369,20 @@ fn send_file_to_peer(
     ))
 }
 
-fn save_to_pc_upload(
+
+/// Peer ko file: hamesha AES-256-GCM frames me
+/// (12-byte base nonce + u32be len + ciphertext frames,
+/// wahi format jo phone file blob ka hai) aur filename
+/// bhi encrypted header me. Crypto na ho to file
+/// plaintext me bilkul nahi jayegi — saaf error.
+fn save_to_pc_upload_enc(
     ip: &str,
     port: u16,
     token: &str,
     name: &str,
     source: &Path,
     size: u64,
+    crypto: Option<&CryptoBox>,
 ) -> Result<String, String> {
     let addr: SocketAddr = format!("{ip}:{port}")
         .parse()
@@ -9076,20 +11391,65 @@ fn save_to_pc_upload(
         .map_err(|e| format!("PC did not answer: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_nodelay(true);
+    let Some(crypto) = crypto else {
+        return Err(
+            "The other computer is not paired yet — \
+             Connect and Allow on it first. The file \
+             was not sent unencrypted."
+                .to_string(),
+        );
+    };
+    let frames = if size == 0 {
+        1
+    } else {
+        size.div_ceil(crate::crypto::FILE_CHUNK as u64)
+    };
+    let wire_size = 12 + size + frames * (4 + 16);
+    let name_enc = crypto.enc_obj(&json!({"name": name}));
     let head = format!(
         "POST /api/save-to-pc HTTP/1.1\r\nHost: {ip}:{port}\r\n\
          Content-Type: application/octet-stream\r\n\
-         Content-Length: {size}\r\n\
-         X-MyDesk-Filename: {}\r\n\
+         Content-Length: {wire_size}\r\n\
+         X-MyDesk-Filename-Enc: {name_enc}\r\n\
          X-MyDesk-Token: {token}\r\n\
+         X-MyDesk-Encrypted: 1\r\n\
          Connection: close\r\n\r\n",
-        url_encode(name)
     );
     stream
         .write_all(head.as_bytes())
         .map_err(|e| e.to_string())?;
     let mut file = std::fs::File::open(source).map_err(|e| e.to_string())?;
-    std::io::copy(&mut file, &mut stream).map_err(|e| e.to_string())?;
+    {
+        let base_vec = crate::crypto::random_bytes(12);
+        let mut base = [0u8; 12];
+        base.copy_from_slice(&base_vec);
+        stream.write_all(&base_vec)
+            .map_err(|e| e.to_string())?;
+        let mut index: u32 = 0;
+        let mut buf = vec![0u8; crate::crypto::FILE_CHUNK];
+        loop {
+            let mut filled = 0usize;
+            while filled < buf.len() {
+                let n = file.read(&mut buf[filled..])
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 && index > 0 {
+                break;
+            }
+            let frame = crypto.encrypt_frame(
+                &base, index, &buf[..filled]);
+            stream.write_all(&frame)
+                .map_err(|e| e.to_string())?;
+            index += 1;
+            if filled < buf.len() {
+                break;
+            }
+        }
+    }
     stream.flush().map_err(|e| e.to_string())?;
     let mut raw = String::new();
     stream
@@ -9260,6 +11620,22 @@ pub fn note_browser_download(
 }
 
 /// Temp/Save setting: "temp" ya "save" (default save).
+/// Plugin/extension on/off (rn privacy): off plugin ka
+/// page-read/write Rust side se bhi band — sirf button
+/// hide karna kaafi nahi.
+pub fn browser_plugin_on(state: &ServerState, key: &str) -> bool {
+    state
+        .lock()
+        .settings
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn deepseek_extension_on(state: &ServerState) -> bool {
+    browser_plugin_on(state, "deepseekExtensionOn")
+}
+
 pub fn browser_ad_block(state: &ServerState) -> bool {
     state
         .lock()

@@ -32,4 +32,9 @@ android {
 dependencies {
     implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
     implementation 'androidx.core:core:1.2.0'
+    // OCR (v1.0.9): ML Kit on-device text recognition,
+    // photo phone par hi padhi jaati hai, cloud nahi.
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // QR banana (v1.0.9): ZXing core encoder, phone par hi.
+    implementation 'com.google.zxing:core:3.5.3'
 }

@@ -120,6 +120,11 @@
           <div class="dash-dev-stats">
             <span class="dash-dev-stat">RAM <b class="is-off" id="dashPhoneRam">—</b></span>
           </div>
+          <!-- Hotspot data (rn, 1.0.9): battery/storage ke
+               neeche, phone card me hi. Sirf asal number jo
+               phone bheje; na mile to dash + saaf note. -->
+          <div class="dash-hotspot is-off" id="dashPhoneHotspot"
+            title="Phone is not connected — hotspot data is not available.">Hotspot —</div>
         </div>
         <div class="dash-dev dev-offline" id="dashDevPc" role="button"
           tabindex="0" aria-label="Select Windows PC">
@@ -202,6 +207,192 @@
             id="dashCamSnap">📷 Take Photo &amp; Send</button>
           <button type="button" class="dash-btn"
             id="dashCamCancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <!-- Phone Camera (rn, 1.0.9): phone camera stream app
+         ke andar preview. System virtual camera NAHI banta,
+         Zoom/Meet camera list me nahi aayega — saaf likha. -->
+    <div class="dash-overlay hidden" id="dashPhoneCamOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>📷 Phone Camera</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            id="dashPhoneCamClose" aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Your phone camera, live
+          inside MyDesk Plus. This preview is only inside
+          this app — it will <b>not</b> appear in the Zoom /
+          Meet camera list, because no system virtual camera
+          is created. The stream stays on your local Wi-Fi.</div>
+        <img id="dashPhoneCamImg" class="dash-cam-video hidden"
+          alt="Phone camera preview">
+        <div class="dash-feature-status" id="dashPhoneCamStatus"
+          role="status">Starting phone camera…</div>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashPhoneCamRetry">Retry</button>
+          <button type="button" class="dash-btn"
+            id="dashPhoneCamStop">Stop Camera</button>
+        </div>
+      </div>
+    </div>
+    <!-- Universal Search (rn, 1.0.9): Mac/PC/phone teeno me
+         file, device + folder ke saath. Result tap par
+         Save to Mac/PC/Phone (sirf connected). -->
+    <div class="dash-overlay hidden" id="dashSearchOverlay">
+      <div class="dash-sheet dash-search-sheet">
+        <div class="dash-sheet-head"><h2>🔍 Search Files</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashSearchOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Search this computer,
+          your phone and the other computer together. Only
+          connected devices are searched. Searches
+          Downloads, Documents and Desktop only (folders up
+          to 4 levels deep, first 50 matches per device) —
+          not the whole disk.</div>
+        <div class="dash-search-row">
+          <input id="dashSearchInput" type="search"
+            placeholder="File name…" autocomplete="off"
+            aria-label="Search file name">
+          <button type="button" class="dash-btn"
+            id="dashSearchBtn">Search</button>
+        </div>
+        <div class="dash-feature-status" id="dashSearchStatus"
+          role="status"></div>
+        <div class="dash-sheet-list" id="dashSearchResults"></div>
+      </div>
+    </div>
+    <!-- Notes sync (rn, 1.0.9): local network, cloud nahi.
+         Ek device par likho, teeno par dikhe. -->
+    <div class="dash-overlay hidden" id="dashNotesOverlay">
+      <div class="dash-sheet dash-search-sheet">
+        <div class="dash-sheet-head"><h2>📝 Notes</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-btn dash-head-btn"
+            id="dashNotesSyncBtn">Sync now</button>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashNotesOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Notes sync on your local
+          Wi-Fi between this computer, your phone and the
+          other computer — no cloud. Saved on this computer
+          even when others are offline.</div>
+        <div class="dash-feature-status" id="dashNotesStatus"
+          role="status"></div>
+        <div class="dash-sheet-list" id="dashNotesList"></div>
+        <input id="dashNoteTitle" type="text"
+          placeholder="Note title" autocomplete="off"
+          aria-label="Note title">
+        <textarea id="dashNoteText" rows="6"
+          placeholder="Write your note…"
+          aria-label="Note text"></textarea>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashNoteNewBtn">New Note</button>
+          <button type="button" class="dash-btn"
+            id="dashNoteSaveBtn">Save Note</button>
+          <button type="button" class="dash-btn"
+            id="dashNoteDeleteBtn">Delete</button>
+        </div>
+      </div>
+    </div>
+    <!-- OCR (rn, 1.0.9): photo se text, Copy par note me
+         automatic save (notes sync se teeno device par). -->
+    <div class="dash-overlay hidden" id="dashOcrOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>🔤 OCR — Photo to Text</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashOcrOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Choose a photo and read
+          the text in it on this computer. Copying the text
+          also saves it as a note automatically.</div>
+        <img id="dashOcrImg" class="dash-cam-video hidden"
+          alt="OCR photo preview">
+        <input id="dashOcrFile" class="hidden" type="file"
+          accept="image/*">
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashOcrPickBtn">Choose Photo</button>
+          <button type="button" class="dash-btn"
+            id="dashOcrRunBtn" disabled>Extract Text</button>
+        </div>
+        <div class="dash-feature-status" id="dashOcrStatus"
+          role="status"></div>
+        <textarea id="dashOcrText" rows="7" class="hidden"
+          aria-label="Extracted text"></textarea>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn hidden"
+            id="dashOcrCopyBtn">Copy Text (saves as note)</button>
+        </div>
+      </div>
+    </div>
+    <!-- Screenshot aapas me (rn, 1.0.9): sirf connected
+         device option dikhega. -->
+    <div class="dash-overlay hidden" id="dashShotOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>📸 Screenshot</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashShotOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Take a screenshot of
+          this computer and send it to a connected device.</div>
+        <div class="dash-feature-status" id="dashShotStatus"
+          role="status"></div>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn hidden"
+            id="dashShotPhoneBtn">Send to Phone</button>
+          <button type="button" class="dash-btn hidden"
+            id="dashShotPeerBtn">Send to PC</button>
+        </div>
+      </div>
+    </div>
+    <!-- QR (rn, 1.0.9): QR banana + camera/image se scan.
+         Link aaye to ek tap par MyDesk Browser me khule,
+         bahar ke browser me nahi. -->
+    <div class="dash-overlay hidden" id="dashQrOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>⬛ QR Code</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            id="dashQrClose" aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Make a QR code, or scan
+          one with the camera or an image. A scanned link
+          opens in MyDesk Browser only.</div>
+        <input id="dashQrText" type="text"
+          placeholder="Text or link for QR code"
+          autocomplete="off" aria-label="QR text or link">
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashQrMakeBtn">Make QR</button>
+          <button type="button" class="dash-btn hidden"
+            id="dashQrDownloadBtn">Download QR</button>
+        </div>
+        <div id="dashQrBox" class="dash-qr-box hidden"></div>
+        <video id="dashQrVideo" autoplay playsinline
+          class="dash-cam-video hidden"></video>
+        <input id="dashQrFile" class="hidden" type="file"
+          accept="image/*">
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn"
+            id="dashQrCameraBtn">Scan with Camera</button>
+          <button type="button" class="dash-btn"
+            id="dashQrImageBtn">Scan from Image</button>
+        </div>
+        <div class="dash-feature-status" id="dashQrStatus"
+          role="status"></div>
+        <div id="dashQrResult" class="dash-qr-result hidden">
+          <div id="dashQrResultText"></div>
+          <div class="dash-sheet-btns">
+            <button type="button" class="dash-btn hidden"
+              id="dashQrOpenBtn">Open in MyDesk Browser</button>
+            <button type="button" class="dash-btn"
+              id="dashQrCopyBtn">Copy</button>
+          </div>
         </div>
       </div>
     </div>
@@ -682,36 +873,54 @@
           <div class="default-extensions">
             <div class="browser-settings-row">
               <span>uBlock Origin
-                <small>Not active — cannot run in this
-                WebView. The built-in ad-block above is
+                <small><span data-default-ext-status="ublock">On
+                by default (saved preference) — not active in
+                this WebView.</span> The built-in ad-block above is
                 separate and is not uBlock Origin.</small></span>
-              <span>
+              <span class="ext-actions">
                 <button class="browser-link" type="button"
                   data-ext-download="https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm">Download</button>
                 <button class="browser-link" type="button"
                   data-ext-activate="uBlock Origin">Activate</button>
+                <button class="switch" type="button" role="switch"
+                  aria-checked="true"
+                  aria-label="uBlock Origin preference"
+                  data-default-ext-toggle="ublock"
+                  data-default-ext-name="uBlock Origin"></button>
               </span>
             </div>
             <div class="browser-settings-row">
               <span>Adaptive Tab Color
-                <small>Not active — cannot run in this
-                WebView.</small></span>
-              <span>
+                <small><span data-default-ext-status="adaptiveTabColor">On
+                by default (saved preference) — not active in
+                this WebView.</span></small></span>
+              <span class="ext-actions">
                 <button class="browser-link" type="button"
                   data-ext-download="https://chromewebstore.google.com/search/Adaptive%20Tab%20Color">Download</button>
                 <button class="browser-link" type="button"
                   data-ext-activate="Adaptive Tab Color">Activate</button>
+                <button class="switch" type="button" role="switch"
+                  aria-checked="true"
+                  aria-label="Adaptive Tab Color preference"
+                  data-default-ext-toggle="adaptiveTabColor"
+                  data-default-ext-name="Adaptive Tab Color"></button>
               </span>
             </div>
             <div class="browser-settings-row">
               <span>Muse Chrome extension
-                <small>Not active — cannot run in this
-                WebView.</small></span>
-              <span>
+                <small><span data-default-ext-status="muse">On
+                by default (saved preference) — not active in
+                this WebView.</span></small></span>
+              <span class="ext-actions">
                 <button class="browser-link" type="button"
                   data-ext-download="https://chromewebstore.google.com/search/Muse">Download</button>
                 <button class="browser-link" type="button"
                   data-ext-activate="Muse Chrome extension">Activate</button>
+                <button class="switch" type="button" role="switch"
+                  aria-checked="true"
+                  aria-label="Muse Chrome extension preference"
+                  data-default-ext-toggle="muse"
+                  data-default-ext-name="Muse Chrome extension"></button>
               </span>
             </div>
             <div class="browser-settings-row">

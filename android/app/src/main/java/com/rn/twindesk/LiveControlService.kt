@@ -246,7 +246,8 @@ class LiveControlService : AccessibilityService() {
             val builder = if (android.os.Build.VERSION.SDK_INT >=
                     android.os.Build.VERSION_CODES.O)
                 android.app.Notification.Builder(
-                    this, "mydesk_banking")
+                    this, DndSync.channelFor(
+                        this, "mydesk_banking"))
             else @Suppress("DEPRECATION")
                 android.app.Notification.Builder(this)
             nm.notify(4711, builder

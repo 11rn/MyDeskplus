@@ -245,6 +245,10 @@ class BrowserSection(
     // bookmark add hote hi wahi logo saath save hota hai.
     private val favicons =
         mutableMapOf<String, Bitmap>()
+    // Adaptive Tab Color: har tab ke page ka
+    // theme-color (meta tag) yaad rakho.
+    private val tabThemeColors =
+        mutableMapOf<WebView, Int>()
     private var sendStatusTv: TextView? = null
     private var sendProgress: ProgressBar? = null
     private var dropZone: TextView? = null
@@ -1502,7 +1506,7 @@ class BrowserSection(
             CookieManager.getInstance()
                 .setAcceptCookie(true)
             CookieManager.getInstance()
-                .setAcceptThirdPartyCookies(view, true)
+                .setAcceptThirdPartyCookies(view, false)
         } catch (_: Exception) {}
         applyAutofill(view)
         applyPageAppearance(view)
@@ -1566,6 +1570,7 @@ class BrowserSection(
                 if (v != null) {
                     applyPageAppearance(v)
                     applyAdBlockCosmetics(v)
+                    fetchTabThemeColor(v)
                 }
             }
 
@@ -1683,11 +1688,25 @@ class BrowserSection(
                 maxLines = 1
                 ellipsize = android.text.TextUtils
                     .TruncateAt.END
-                setTextColor(if (i == active)
-                    onPrimary
+                // Adaptive Tab Color On ho aur page
+                // theme-color de to active tab usi rang
+                // ka; text rang roshni ke hisaab se
+                // kaala/safed taaki padha jaye.
+                val adaptive = if (i == active &&
+                    adaptiveTabColorOn())
+                    tabThemeColors[v] else null
+                setTextColor(
+                    if (adaptive != null) {
+                        val lum = (0.299 *
+                            Color.red(adaptive) + 0.587 *
+                            Color.green(adaptive) + 0.114 *
+                            Color.blue(adaptive)) / 255.0
+                        if (lum > 0.6) Color.BLACK
+                        else Color.WHITE
+                    } else if (i == active) onPrimary
                     else ink)
                 background = rounded(
-                    if (i == active)
+                    adaptive ?: if (i == active)
                         teal
                     else card2, 12,
                     stroke)
@@ -1826,13 +1845,62 @@ class BrowserSection(
     // Ye uBlock jaisi poori filter list nahi hai:
     // kuch ads (khaas kar video / first-party) phir
     // bhi dikh sakte hain.
-    private fun adBlockOn(): Boolean =
+    // Ad block plugin switch (Plugins section) aur
+    // uBlock Origin extension switch (Extensions
+    // section) alag-alag hain (v1.0.9): asal ad-block
+    // tabhi chalega jab dono On hon. Asal Chrome
+    // uBlock Origin WebView mein chal nahi sakta —
+    // ye MyDesk ka built-in ad-block engine hai jo
+    // uBlock switch se chalta hai, poori uBlock
+    // filter list nahi.
+    private fun adBlockPluginOn(): Boolean =
         Hub.prefs(activity).getBoolean(
             "browser_adblock", true)
 
     private fun setAdBlockOn(on: Boolean) {
         Hub.prefs(activity).edit()
             .putBoolean("browser_adblock", on).apply()
+    }
+
+    private fun ublockOn(): Boolean =
+        Hub.prefs(activity).getBoolean(
+            "browser_ext_on_ublock_origin", true)
+
+    private fun adBlockOn(): Boolean =
+        adBlockPluginOn() && ublockOn()
+
+    // Adaptive Tab Color (v1.0.9): asal Chrome
+    // extension WebView mein nahi chalta, isliye
+    // MyDesk khud page ke theme-color se active tab
+    // ka rang badalta hai. Switch alag saved hai.
+    private fun adaptiveTabColorOn(): Boolean =
+        Hub.prefs(activity).getBoolean(
+            "browser_ext_on_adaptive_tab_color", false)
+
+    /** Page ka theme-color padh kar tab rang badlo. */
+    private fun fetchTabThemeColor(view: WebView) {
+        if (!adaptiveTabColorOn() || isHomeUrl(view.url)) {
+            tabThemeColors.remove(view)
+            return
+        }
+        val js = "(function(){var m=document" +
+            ".querySelector('meta[name=\"theme-color\"]');" +
+            "return m?m.getAttribute('content'):'';})()"
+        try {
+            view.evaluateJavascript(js) { raw ->
+                val value = raw?.trim()
+                    ?.removeSurrounding("\"")
+                    .orEmpty()
+                val parsed = try {
+                    if (value.isBlank()) null
+                    else Color.parseColor(value)
+                } catch (_: Exception) { null }
+                if (parsed != null)
+                    tabThemeColors[view] = parsed
+                else tabThemeColors.remove(view)
+                paintTabs()
+            }
+        } catch (_: Exception) {}
     }
 
     // ------------------------- page appearance / dark mode
@@ -2055,7 +2123,19 @@ class BrowserSection(
         Hub.prefs(activity).edit()
             .putBoolean("browser_ext_on_deepseek", on)
             .apply()
-        if (!on) deepSeekPanel?.visibility = View.GONE
+        if (!on) {
+            // Privacy (rn): extension Off = page/data
+            // bilkul nahi padhega. Panel hide ke saath
+            // DeepSeek WebView bhi band + destroy, taaki
+            // peeche load/network na chalta rahe.
+            deepSeekPanel?.visibility = View.GONE
+            deepSeekWeb?.let { web ->
+                try { web.stopLoading() } catch (_: Exception) {}
+                (web.parent as? ViewGroup)?.removeView(web)
+                try { web.destroy() } catch (_: Exception) {}
+            }
+            deepSeekWeb = null
+        }
         paintDeepSeekVisibility()
     }
 
@@ -2075,6 +2155,7 @@ class BrowserSection(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun ensureDeepSeekWeb(): WebView? {
+        if (!deepSeekOn()) return null
         deepSeekWeb?.let { return it }
         val hostView = deepSeekWebHost ?: return null
         val view = WebView(activity)
@@ -2091,7 +2172,7 @@ class BrowserSection(
             CookieManager.getInstance()
                 .setAcceptCookie(true)
             CookieManager.getInstance()
-                .setAcceptThirdPartyCookies(view, true)
+                .setAcceptThirdPartyCookies(view, false)
         } catch (_: Exception) {}
         applyAutofill(view)
         applyPageAppearance(view)
@@ -2209,6 +2290,12 @@ class BrowserSection(
      * clipboard me copy, saaf message ke saath.
      */
     private fun sendPageToDeepSeek() {
+        if (!deepSeekOn()) {
+            toast("DeepSeek is Off — it will not read " +
+                "this page. Turn it On in Browser " +
+                "settings > Extensions")
+            return
+        }
         if (tabs.isEmpty() || isHomeUrl(web().url)) {
             toast("Open a website first, then tap " +
                 "Send page")
@@ -2314,6 +2401,11 @@ class BrowserSection(
      * hain — tab bhi copy wala rasta rehta hai.
      */
     private fun insertTextIntoPage(text: String) {
+        if (!deepSeekOn()) {
+            toast("DeepSeek is Off — nothing was " +
+                "inserted into this page")
+            return
+        }
         if (tabs.isEmpty() || isHomeUrl(web().url)) {
             toast("Open a website first, then " +
                 "insert text")
@@ -3337,11 +3429,13 @@ class BrowserSection(
                 "boxes; some ads, especially " +
                 "video and first-party ads, may " +
                 "still show.",
-            isOn = { adBlockOn() },
+            isOn = { adBlockPluginOn() },
             setOn = { setAdBlockOn(it) },
             onStatus = "On — reload the page to " +
                 "apply it to a page that is " +
-                "already open.",
+                "already open. The uBlock Origin " +
+                "switch under Extensions must also " +
+                "be On.",
             offStatus = "Off — ads are not " +
                 "blocked. Reload the page to " +
                 "apply.")
@@ -3475,12 +3569,13 @@ class BrowserSection(
             secondAction = { printPage() })
         heading("Extensions")
         col.addView(TextView(activity).apply {
-            text = "DeepSeek is MyDesk's own " +
-                "built-in feature and really " +
-                "works here. Chrome " +
-                "extensions cannot run " +
-                "in Android WebView, so the other " +
-                "extensions below are not active in " +
+            text = "DeepSeek, uBlock Origin and " +
+                "Adaptive Tab Color below are " +
+                "MyDesk's own built-in versions and " +
+                "really work here, each with its own " +
+                "On/Off switch. The other Chrome " +
+                "extensions cannot run in Android " +
+                "WebView, so they are not active in " +
                 "MyDesk Browser — even when a switch " +
                 "is On; On/Off only saves your " +
                 "choice. Where a Download button is " +
@@ -3597,7 +3692,11 @@ class BrowserSection(
         fun extensionCard(id: String, name: String,
                 note: String, storeUrl: String?,
                 canTurnOn: Boolean = true,
-                offStatus: String? = null) {
+                offStatus: String? = null,
+                defaultOn: Boolean = false,
+                builtIn: Boolean = false,
+                onStatus: String? = null,
+                onToggle: ((Boolean) -> Unit)? = null) {
             val prefKey = "browser_ext_on_$id"
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -3618,12 +3717,13 @@ class BrowserSection(
             }
             fun paintStatus(on: Boolean) {
                 status.text = if (on)
-                    "Saved as On — but NOT active: " +
-                        "Chrome extensions cannot " +
-                        "run in Android WebView, so " +
-                        "this extension will not " +
-                        "read or write page data in " +
-                        "MyDesk Browser."
+                    onStatus ?: (
+                        "Saved as On — but NOT active: " +
+                            "Chrome extensions cannot " +
+                            "run in Android WebView, so " +
+                            "this extension will not " +
+                            "read or write page data in " +
+                            "MyDesk Browser.")
                 else offStatus ?: (
                     "Off — not active in MyDesk " +
                         "Browser (Chrome extensions " +
@@ -3653,14 +3753,16 @@ class BrowserSection(
                     .apply()
                 isChecked = canTurnOn &&
                     Hub.prefs(activity)
-                        .getBoolean(prefKey, false)
+                        .getBoolean(prefKey, defaultOn)
                 isEnabled = canTurnOn
                 paintStatus(isChecked)
                 setOnCheckedChangeListener { _, on ->
                     Hub.prefs(activity).edit()
                         .putBoolean(prefKey, on).apply()
                     paintStatus(on)
-                    if (on) AlertDialog.Builder(
+                    onToggle?.invoke(on)
+                    if (on && !builtIn)
+                        AlertDialog.Builder(
                             activity,
                             browserDialogTheme())
                         .setTitle("$name — not active here")
@@ -3713,9 +3815,11 @@ class BrowserSection(
             "https://chromewebstore.google.com/" +
                 "detail/chatgpt/" +
                 "hehggadaopoacecdllhhajmbjkdcmajg")
-        // Claude: paid plan chahiye, isliye by
-        // default download nahi (rn mana) — koi
-        // download button nahi, sirf note aur Off.
+        // Claude (v1.0.9): apna alag On/Off switch
+        // pakka. Paid plan chahiye, isliye download
+        // button ab bhi nahi; On sirf choice save
+        // karta hai, WebView mein asal extension
+        // chal nahi sakta — status mein saaf.
         extensionCard("claude_in_chrome",
             "Claude in Chrome",
             "Official extension by Anthropic. " +
@@ -3723,22 +3827,63 @@ class BrowserSection(
                 "required to use it, so it is " +
                 "not downloaded by default.",
             storeUrl = null,
-            canTurnOn = false,
             offStatus = "Off — not downloaded " +
-                "(paid Claude plan required).")
-        // uBlock jaisa ad-block yahan card bankar
-        // nahi hai — ad-block upar built-in hai.
-        listOf("Adaptive Tab Color").forEach { extName ->
-            extensionCard(
-                extName.lowercase()
-                    .replace(Regex("[^a-z0-9]+"), "_"),
-                extName,
-                "Listed by default.",
-                "https://chromewebstore." +
-                    "google.com/search/" +
-                    URLEncoder.encode(extName, "UTF-8")
-                        .replace("+", "%20"))
-        }
+                "(paid Claude plan required). " +
+                "Turn On to save your choice.")
+        // uBlock Origin (v1.0.9): apna alag switch,
+        // default On. Asal Chrome extension WebView
+        // mein nahi chalta — ye switch MyDesk ke
+        // built-in ad-block engine ko chalata hai
+        // (Plugins wala Ad block switch bhi On hona
+        // chahiye). Poori uBlock filter list nahi
+        // hai; kuch ads phir bhi dikh sakte hain.
+        extensionCard("ublock_origin",
+            "uBlock Origin (built-in)",
+            "MyDesk's built-in ad-block engine. " +
+                "The real Chrome uBlock Origin " +
+                "cannot run in Android WebView, " +
+                "and this is not its full filter " +
+                "list — some ads, especially video " +
+                "and first-party ads, may still show.",
+            storeUrl = null,
+            defaultOn = true,
+            builtIn = true,
+            onStatus = "On — known ad hosts are " +
+                "blocked and leftover ad boxes are " +
+                "hidden (the Ad block plugin switch " +
+                "above must also be On). Reload " +
+                "the page to apply.",
+            offStatus = "Off — ads are not blocked " +
+                "by uBlock Origin. Reload the page " +
+                "to apply.",
+            onToggle = { on ->
+                if (on) tabs.forEach {
+                    applyAdBlockCosmetics(it) }
+            })
+        // Adaptive Tab Color (v1.0.9): apna alag
+        // switch, default Off. On ho to active tab
+        // page ke theme-color ka rang le leta hai;
+        // site theme-color na de to aam rang.
+        extensionCard("adaptive_tab_color",
+            "Adaptive Tab Color (built-in)",
+            "The active tab takes the colour the " +
+                "website declares (its theme-color). " +
+                "Sites without a theme-color keep " +
+                "the normal tab colour.",
+            storeUrl = null,
+            builtIn = true,
+            onStatus = "On — the active tab " +
+                "follows each site's theme-color.",
+            offStatus = "Off — tabs keep the " +
+                "normal MyDesk colour.",
+            onToggle = { on ->
+                if (on) tabs.forEach {
+                    fetchTabThemeColor(it) }
+                else {
+                    tabThemeColors.clear()
+                    paintTabs()
+                }
+            })
         row("Chrome Web Store", "Open in a new tab") {
             settingsDialog?.dismiss()
             openTab("https://chromewebstore.google.com/")

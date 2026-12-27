@@ -11,8 +11,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -49,10 +47,12 @@ import android.widget.Toast
  * Browser / Settings / AI Chat, search, tab. Jo
  * pehchana jaye wahi hota hai; na pehchane to suna hua
  * text ke saath saaf message, kuch aur nahi chalta.
- * Note: SpeechRecognizer device ki speech service use
- * karta hai — pehle offline try hota hai, offline pack
- * na ho to service online bhi ja sakti hai; har phone
- * par poora offline hone ki guarantee nahi hai.
+ * Privacy (rn): voice sirf on-device/offline
+ * pehchani jaati hai. Android 12+ par on-device
+ * recognizer mile to wahi; warna EXTRA_PREFER_OFFLINE
+ * ke saath device ki speech service, aur offline fail
+ * ho to online retry KABHI nahi — saaf message aata
+ * hai. Awaaz kisi cloud/server ko nahi bheji jaati.
  */
 enum class VoiceKind {
     DASHBOARD, TOOLS, BROWSER, SETTINGS, AI_CHAT,
@@ -251,10 +251,8 @@ class SpeechVoice(
 ) {
     companion object { const val REQ_MIC = 9101 }
 
-    private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
-    private var offlineTried = false
 
     fun start() {
         if (activity.checkSelfPermission(
@@ -277,8 +275,7 @@ class SpeechVoice(
                 "phir try karo.")
             return
         }
-        offlineTried = false
-        listen(preferOffline = true)
+        listen()
     }
 
     /** true = ye result hamara tha. */
@@ -298,10 +295,18 @@ class SpeechVoice(
         return true
     }
 
-    private fun listen(preferOffline: Boolean) {
+    private fun listen() {
         try {
             if (recognizer == null) {
-                recognizer = SpeechRecognizer
+                // Privacy: on-device recognizer mile to
+                // wahi (awaaz phone se bahar nahi).
+                recognizer = if (
+                    android.os.Build.VERSION.SDK_INT >= 31 &&
+                    SpeechRecognizer
+                        .isOnDeviceRecognitionAvailable(activity)
+                ) SpeechRecognizer
+                    .createOnDeviceSpeechRecognizer(activity)
+                else SpeechRecognizer
                     .createSpeechRecognizer(activity)
                 recognizer?.setRecognitionListener(
                     listener)
@@ -362,21 +367,9 @@ class SpeechVoice(
 
         override fun onError(error: Int) {
             listening = false
-            // Offline pack na ho to ek baar online
-            // service se try; phir saaf message.
-            val offlineFail = error ==
-                SpeechRecognizer.ERROR_NETWORK ||
-                error == SpeechRecognizer
-                    .ERROR_NETWORK_TIMEOUT ||
-                error == SpeechRecognizer.ERROR_SERVER ||
-                error == 12 || error == 13
-            if (!offlineTried && offlineFail) {
-                offlineTried = true
-                handler.postDelayed(
-                    { listen(preferOffline = false) },
-                    250)
-                return
-            }
+            // Privacy (rn): offline fail ho to online
+            // service se retry KABHI nahi — awaaz cloud
+            // ko nahi jayegi. Saaf message bas.
             onMessage(when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH ->
                     voiceUnknownMessage("")
@@ -395,13 +388,14 @@ class SpeechVoice(
                     "Voice pehle se chal raha hai — " +
                         "ek pal ruk kar phir dabao."
                 SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                    "Speech service ko internet " +
-                        "chahiye aur network nahi " +
-                        "mila. Internet on karke, ya " +
-                        "phone Settings mein offline " +
-                        "speech pack download karke " +
-                        "try karo."
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER, 12, 13 ->
+                    "Offline voice is phone par " +
+                        "available nahi hai, aur " +
+                        "privacy ke liye awaaz online " +
+                        "nahi bheji jaati. Phone " +
+                        "Settings mein offline speech " +
+                        "pack download karke try karo."
                 else -> "Voice error ($error) — " +
                     "phir se mic dabakar boliye."
             })
@@ -453,7 +447,7 @@ object AiChat {
                 CookieManager.getInstance()
                     .setAcceptCookie(true)
                 CookieManager.getInstance()
-                    .setAcceptThirdPartyCookies(this, true)
+                    .setAcceptThirdPartyCookies(this, false)
             } catch (_: Exception) {}
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(

@@ -35,6 +35,9 @@ lopdf = "0.34"
 # Folder transfer: phone sends <folder>.mydesk-folder.zip, Mac extracts
 # it into Downloads (and relays the zip to the PC for Change 28).
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# QR banana + scan (1.0.9): pure Rust, offline.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rqrr = { version = "0.11", default-features = false }
 
 # Release profile tuned for small binary size (roadmap target:
 # Mac app under 60 MB, Windows installer under 40 MB).
