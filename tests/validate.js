@@ -44,14 +44,14 @@ check('native window title MyDesk Plus by RN (rn, 1.0.9)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.10', conf.version === '1.0.10');
+check('version is 1.0.11', conf.version === '1.0.11');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.10)',
-  read('android/app/build.gradle').includes("versionName '1.0.10'") &&
-  read('android/app/build.gradle').includes('versionCode 154'));
-check('cargo version matches (1.0.10)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.10"'));
+check('android versionName matches (1.0.11)',
+  read('android/app/build.gradle').includes("versionName '1.0.11'") &&
+  read('android/app/build.gradle').includes('versionCode 155'));
+check('cargo version matches (1.0.11)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.11"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -378,13 +378,13 @@ check('Dashboard/Tools/Browser/Settings tabs neeche wali line me (rn, 1.0.9)', (
   const iNav = html.indexOf('class="titlebar-nav"');
   const iDashTab = html.indexOf('id="dashTabDash"');
   const iToolsTab = html.indexOf('id="dashTabTools"');
-  const iBrowserTab = html.indexOf('id="dashTabBrowser"');
+  const iBrowserTab = html.indexOf('id="dashTabSocial"');
   const iGear = html.indexOf('id="dashTabSettings"');
   const iDash = html.indexOf('class="dash-head"');
   const css = read('src/style.css');
   return iStats > -1 && iStats < iNav && iNav < iDashTab &&
     iDashTab < iToolsTab && iToolsTab < iBrowserTab && iBrowserTab < iGear && iGear < iDash &&
-    ['dashTabDash','dashTabTools','dashTabBrowser','dashTabSettings'].every((id) =>
+    ['dashTabDash','dashTabTools','dashTabSocial','dashTabSettings'].every((id) =>
       html.split('id="' + id + '"').length === 2) &&
     css.includes('.titlebar-nav{display:flex') &&
     css.includes('body.settings-open .titlebar-nav') &&
@@ -648,11 +648,16 @@ check('Shortcuts hamesha left panel me (rn)', (() => {
   const css = read('src/style.css');
   return html.includes('id="dashCatTitle">Shortcuts<') &&
     !html.includes('dash-shortcuts-sec hidden') &&
-    appJs.includes('!dashCat || c.cat === dashCat') &&
+    appJs.includes("dashCat ? c.cat === dashCat") &&
+    appJs.includes(": c.cat === 'dashboard')") &&
     appJs.includes("DASH_CATS[dashCat] || 'Shortcuts'") &&
     css.includes('#dashControls{flex:1 1 auto;min-height:0;') &&
     css.includes('overflow-y:auto;align-content:flex-start;') &&
-    !appJs.includes("l: 'Browser'");
+    appJs.includes("l: 'Browser'") &&
+    !html.includes('id="dashTabBrowser"') &&
+    !html.includes('id="dashTabAi"') &&
+    !html.includes('id="dashTabDevices"') &&
+    !html.includes('id="dashTabFiles"');
 })());
 
 // rn: Mac<->Windows connect root — opposite desktop
@@ -732,7 +737,7 @@ check('Universal Search live + settings + Send File (rn)', (() => {
     server.includes('relay_file_to_pc') &&
     server.includes('"/api/file-send"') &&
     // Find button + asal reveal protocol.
-    appJs.includes("findBtn.textContent = 'Find'") &&
+    appJs.includes("findBtn.innerHTML = '🔍'") &&
     appJs.includes('/api/local/universal-search/find') &&
     server.includes('fn reveal_local_path') &&
     server.includes('"/api/file-reveal"') &&
@@ -764,8 +769,7 @@ check('Notification sirf Live Activity, duplicate nahi (rn)', (() => {
 // Devices, Social, Files, Settings — koi duplicate nahi.
 check('Top bar tab order (rn)', (() => {
   const ids = ['dashTabDash', 'dashTabTools',
-    'dashTabBrowser', 'dashTabAi', 'dashTabDevices',
-    'dashTabSocial', 'dashTabFiles', 'dashTabSettings'];
+    'dashTabSocial', 'dashTabSettings'];
   const at = ids.map((id) => html.indexOf('id="' + id + '"'));
   return at.every((x) => x >= 0) &&
     at.every((x, i) => i === 0 || x > at[i - 1]) &&
@@ -789,6 +793,41 @@ check('Voice native bridge + Hey Desk wake (rn)', (() => {
     appJs.includes('voiceWakeSync') &&
     appJs.includes('wake-listening') &&
     appJs.includes('handleVoiceState');
+})());
+
+
+// rn 27 Dec 2026 evening WhatsApp list (Mac scope).
+check('WhatsApp evening list (rn)', (() => {
+  const css = read('src/style.css');
+  return !html.includes('id="dashClipClear"') &&
+    !html.includes('dashPhoneCamOverlay') &&
+    !html.includes('dashShotOverlay') &&
+    !appJs.includes("l: 'Media'") &&
+    !appJs.includes("l: 'Phone Camera'") &&
+    !appJs.includes("l: 'Screenshot', fn: dashOpenScreenshot") &&
+    !appJs.includes("l: 'Hotspot Data'") &&
+    !appJs.includes("l: 'Presentation Remote'") &&
+    css.includes('body:not(.is-windows) .dash-livebar') &&
+    appJs.includes('dialDigitCount(dialFieldValue()) >= 3') &&
+    appJs.includes('SOCIAL_SVG') &&
+    appJs.includes('data-ai-provider') &&
+    html.includes('data-ai-provider="claude"') &&
+    html.includes('data-ai-provider="chatgpt"') &&
+    html.includes('data-ai-provider="flow"') &&
+    html.includes('data-ai-provider="deepseek"') &&
+    !appJs.includes('only in full-screen Browser. Tap') &&
+    html.includes('id="dashQrCamCloseBtn"') &&
+    appJs.includes('dashQrCamCloseBtn') &&
+    css.includes('.dash-ocr-preview{width:100%;height:240px') &&
+    css.includes('#dashNotesList{max-height:180px;overflow-y:auto') &&
+    html.includes('id="dashNoteText" rows="11"') &&
+    css.includes('#shelfPanel .shelf-plus{position:absolute;right:14px;bottom:14px') &&
+    appJs.includes('shelfCornerResize') &&
+    appJs.includes('reversals >= 3') &&
+    appJs.includes('/android system/i') &&
+    !html.includes('Search this computer,') &&
+    appJs.includes('list.appendChild(box)') &&
+    !appJs.includes("'browser mode dark light settings'");
 })());
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');

@@ -547,7 +547,8 @@ class SyncService : Service() {
         // par bhi background me chale (Phone Storage load
         // ho); connect na ho to background gate band karega.
         if (AppState.connected || AppState.pcConnected ||
-                Hub.hasValidPin(this)) {
+                Hub.hasValidPin(this) ||
+                Hub.hasValidPcPin(this)) {
             try {
                 startForegroundService(
                     Intent(this, SyncService::class.java))
@@ -664,6 +665,14 @@ class SyncService : Service() {
                 startInForeground()
                 return START_STICKY
             }
+            "wake_refresh" -> {
+                // Voice Wake haalat badli (toggle/phrase/
+                // app foreground-background): service
+                // wala listener usi hisaab se chale/ruke.
+                startInForeground()
+                refreshWakeListener()
+                return START_STICKY
+            }
             "camera_stop" -> {
                 // Notification ka Stop button.
                 if (CameraStream.isRunning) {
@@ -693,6 +702,7 @@ class SyncService : Service() {
         try { BtLink.ensureStarted(this) } catch (_: Exception) {}
         ensureBaseLoops()
         registerPhoneListenerIfNeeded()
+        mainHandler.post { refreshWakeListener() }
 
         when (intent?.action) {
             "allow_connect" -> handleAllowConnect(intent)
@@ -709,7 +719,9 @@ class SyncService : Service() {
             }
             else -> {
                 // "start" (and any restart with a null intent)
-                if (Hub.hasValidPin(this)) {
+                // PC-only pairing par bhi loops (v1.0.10).
+                if (Hub.hasValidPin(this) ||
+                    Hub.hasValidPcPin(this)) {
                     ensureSyncLoops()
                 } else {
                     AppState.setLiveStatus("Waiting for a MacBook to connect")
@@ -732,7 +744,27 @@ class SyncService : Service() {
                 val now = System.currentTimeMillis()
                 val hiddenSince = maxOf(
                     AppState.uiHiddenAt, serviceStartedAt)
-                val busy = AppState.connected ||
+                // v1.0.10 (rn: Phone Storage app band
+                // hone par load nahi hota, slow hai):
+                // pehle busy mein sirf Mac (connected)
+                // tha, PC nahi — sirf PC juda ho to
+                // 60s mein service band. Aur paired
+                // device se pal-bhar disconnect (Wi-Fi
+                // flap) par bhi service mar jaati thi,
+                // phir Mac/PC storage/search ka jawab
+                // dene wala koi nahi bachta tha jab tak
+                // app dobara na khule. Ab paired ho to
+                // service zinda rehti hai (auto-connect
+                // + storage + search background mein);
+                // band sirf tab jab koi pairing hi nahi.
+                val paired = Hub.hasValidPin(this@SyncService) ||
+                    Hub.hasValidPcPin(this@SyncService)
+                val wakeOn = Hub.prefs(this@SyncService)
+                    .getBoolean(WakePhrase.PREF_ENABLED,
+                        false)
+                val busy = paired || wakeOn ||
+                    AppState.connected ||
+                    AppState.pcConnected ||
                     AppState.uiVisible ||
                     AppState.transferActive ||
                     callStateNow != "idle" ||
@@ -759,10 +791,13 @@ class SyncService : Service() {
             dndReceiverRegistered = false
         }
         try { callAudioBridge.stop() } catch (_: Exception) {}
+        wakeListener?.stop(); wakeListener = null
         removeDropEdgeHandle()
         stopDropShakeWatch()
         running.set(false)
         syncRunning.set(false)
+        macLoopsStarted.set(false)
+        pcLoopStarted.set(false)
         synchronized(threads) {
             threads.forEach { it.interrupt() }
             threads.clear()
@@ -781,8 +816,11 @@ class SyncService : Service() {
 
     private fun stopEverything() {
         try { callAudioBridge.stop() } catch (_: Exception) {}
+        wakeListener?.stop(); wakeListener = null
         running.set(false)
         syncRunning.set(false)
+        macLoopsStarted.set(false)
+        pcLoopStarted.set(false)
         AppState.connected = false
         synchronized(threads) {
             threads.forEach { it.interrupt() }
@@ -1290,20 +1328,200 @@ class SyncService : Service() {
         startLoop("connect-http") { connectHttpLoop() }
     }
 
+    // Voice Wake background mein (v1.0.10, rn "Hey
+    // Desk"): app saamne ho to MainActivity sunta hai;
+    // app band/background ho to ye service listener
+    // sunta hai (foreground service, microphone type
+    // manifest + startInForeground mein hai). Dono ek
+    // saath kabhi nahi — uiVisible par service rukta
+    // hai. Sach: ye hardware wake-word nahi hai;
+    // lagatar SpeechRecognizer battery zyada leta hai
+    // aur kuch phone screen-off par mic rok sakte
+    // hain. Speaker verification (sirf rn ki awaaz)
+    // ismein NAHI hai — Android SpeechRecognizer
+    // bolne wale ko pehchanta hi nahi, aur app mein
+    // koi voice-embedding model/dependency nahi hai;
+    // jhootha daava nahi kiya gaya.
+    private var wakeListener: WakeListener? = null
+
+    private fun refreshWakeListener() {
+        val enabled = Hub.prefs(this).getBoolean(
+            WakePhrase.PREF_ENABLED, false)
+        val micOk = hasPermission(
+            Manifest.permission.RECORD_AUDIO)
+        if (!enabled || !micOk || AppState.uiVisible) {
+            wakeListener?.stop()
+            if (!enabled) AppState.setWakeListening(false)
+            return
+        }
+        if (wakeListener == null) {
+            wakeListener = WakeListener(this,
+                onCommand = { heard ->
+                    // Command MainActivity chalaye
+                    // (voice_command extra wala purana
+                    // rasta). Background launch block
+                    // ho to live status mein saaf dikhe.
+                    val cmd = heard.firstNotNullOfOrNull {
+                        parseVoiceCommand(it) }
+                    if (cmd != null) {
+                        AppState.setLiveStatus(
+                            "Voice command: " +
+                                heard.firstOrNull()
+                                    .orEmpty())
+                        try {
+                            startActivity(
+                                mainActivityIntent(null)
+                                    .putExtra(
+                                        "voice_command",
+                                        cmd.kind.name)
+                                    .putExtra("voice_arg",
+                                        cmd.arg))
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Voice command " +
+                                "open blocked", e)
+                        }
+                    } else {
+                        AppState.setLiveStatus(
+                            voiceUnknownMessage(
+                                heard.firstOrNull()
+                                    .orEmpty()))
+                    }
+                    AppState.notifyChanged()
+                },
+                onState = { on ->
+                    AppState.setWakeListening(on) },
+                onMessage = { msg ->
+                    AppState.setLiveStatus(msg)
+                    AppState.notifyChanged()
+                })
+        }
+        wakeListener?.start()
+    }
+
+    private val macLoopsStarted = AtomicBoolean(false)
+    private val pcLoopStarted = AtomicBoolean(false)
+
     private fun ensureSyncLoops() {
         // Bluetooth fallback (rn): Wi-Fi na ho to bhi connect,
         // file/notification/call/clipboard sab chale, internet
         // bilkul na chahiye. Phone MyDesk Bluetooth service
         // sunta hai, Mac khud judta hai.
         try { BtLink.ensureStarted(this) } catch (_: Exception) {}
-        if (!Hub.hasValidPin(this)) return
-        if (!syncRunning.compareAndSet(false, true)) return
-        startLoop("commands") { commandLoop() }
-        startLoop("call-commands") { callCommandLoop() }
-        startLoop("device-report") { deviceReportLoop() }
-        startLoop("media-report") { mediaReportLoop() }
-        startLoop("clipboard-poll") { clipboardPollLoop() }
-        startLoop("ping") { pingLoop() }
+        // v1.0.10: pehle sirf Mac pin par loops chalte
+        // the — sirf Windows PC paired ho to background
+        // mein kuch bhi nahi sunta tha (storage/search
+        // PC se app band hone par kabhi jawab nahi).
+        if (!Hub.hasValidPin(this) &&
+            !Hub.hasValidPcPin(this)) return
+        syncRunning.set(true)
+        if (Hub.hasValidPin(this) &&
+            macLoopsStarted.compareAndSet(false, true)) {
+            startLoop("commands") { commandLoop() }
+            startLoop("call-commands") { callCommandLoop() }
+            startLoop("device-report") { deviceReportLoop() }
+            startLoop("media-report") { mediaReportLoop() }
+            startLoop("clipboard-poll") { clipboardPollLoop() }
+            startLoop("ping") { pingLoop() }
+        }
+        if (pcLoopStarted.compareAndSet(false, true))
+            startLoop("pc-commands") { pcCommandLoop() }
+    }
+
+    /**
+     * Windows PC ke command background mein (v1.0.10).
+     * Pehle PC poll sirf MainActivity mein tha — app
+     * band ho to PC se Phone Storage / Universal
+     * Search / Second Monitor ka command queue mein
+     * pada rehta tha, jawab kabhi nahi jaata tha.
+     * App saamne ho to UI poll hi PC queue ka malik
+     * hai (stats wahi sambhalta hai), isliye ye loop
+     * tab rukta hai; app band hote hi ye sambhalta
+     * hai. Storage/search ka jawab usi PC ko jaata
+     * hai jisne maanga, Mac ko nahi.
+     */
+    private fun pcCommandLoop() {
+        while (syncRunning.get()) {
+            try {
+                val host = Hub.pcIp(this)
+                val code = Hub.pcPin(this)
+                if (AppState.uiVisible || host.isBlank() ||
+                    !Hub.isValidSecret(code) ||
+                    host == Hub.ip(this)) {
+                    sleepInterruptibly(1_000L)
+                    continue
+                }
+                val t0 = System.nanoTime()
+                val (ok, name) = Hub.pingAt(host,
+                    Hub.pcPort(this), code,
+                    timeoutMs = 2000, lite = true)
+                if (!ok) {
+                    if (AppState.pcConnected) {
+                        AppState.pcConnected = false
+                        AppState.pcLatencyMs = -1
+                        AppState.notifyChanged()
+                    }
+                    sleepInterruptibly(3_000L)
+                    continue
+                }
+                AppState.pcConnected = true
+                AppState.pcLatencyMs =
+                    (System.nanoTime() - t0) / 1_000_000
+                if (name.isNotBlank() && name != "Computer")
+                    AppState.pcName = name
+                val commands = Hub.pollCommandsFrom(
+                    host, Hub.pcPort(this), code,
+                    waitMs = 8_000)
+                for (cmd in commands) {
+                    if (!syncRunning.get()) break
+                    try {
+                        handlePcCommand(cmd.action, cmd.data)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "PC command " +
+                            "${cmd.action} failed", e)
+                    }
+                }
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "PC command poll failed", e)
+                sleepInterruptibly(2_000L)
+            }
+        }
+    }
+
+    private fun handlePcCommand(
+        action: String, data: JSONObject
+    ) {
+        when (action) {
+            // Stats UI poll ka kaam hai; background
+            // mein purane jawab chup-chaap chhodo.
+            "mac_status", "task_manager" -> {}
+            "phone_files_request" -> executor.execute {
+                sendPhoneStorageList(
+                    stringField(data, "", "path"), "pc")
+            }
+            "phone_file_request" -> executor.execute {
+                sendPhoneStorageFile(
+                    stringField(data, "", "path"),
+                    stringField(data, "", "name",
+                        "fileName"),
+                    data.optBoolean("preview", false),
+                    "pc")
+            }
+            "second_monitor_open" ->
+                openSecondMonitorOnPhone("pc")
+            "second_monitor_close" -> {
+                AppState.secondMonitorCloseAt =
+                    System.currentTimeMillis()
+                cancelNotification(
+                    SECOND_MONITOR_NOTIFICATION_ID)
+                AppState.setLiveStatus(
+                    "Second monitor is off")
+                AppState.notifyChanged()
+            }
+            else -> DesktopCommandDispatch.handle(
+                this, "pc", action, data)
+        }
     }
 
     private fun sleepInterruptibly(ms: Long) {
@@ -1457,7 +1675,8 @@ class SyncService : Service() {
     @Volatile private var lastBrowserTabLaunchAt = 0L
 
     private fun commandLoop() {
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 val commands = Hub.pollCommandsLong(this, "phone", 20_000L)
                 // Desktop se tab aaya ho aur app saamne
@@ -1506,7 +1725,8 @@ class SyncService : Service() {
     }
 
     private fun callCommandLoop() {
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 val commands = Hub.pollCallCommandsLong(this, 20_000L)
                 if (commands.isEmpty()) {
@@ -1532,7 +1752,8 @@ class SyncService : Service() {
 
     private fun deviceReportLoop() {
         var tick = 0
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 val report = buildDeviceReport()
                 Hub.reportDevice(this, report)
@@ -1586,7 +1807,8 @@ class SyncService : Service() {
     }
 
     private fun mediaReportLoop() {
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 reportMediaIfChanged()
             } catch (e: Exception) {
@@ -1597,7 +1819,8 @@ class SyncService : Service() {
     }
 
     private fun clipboardPollLoop() {
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 if (AppState.autoClipboardSyncEnabled(this)) {
                     val remote = Hub.getClip(this)?.trim().orEmpty()
@@ -1634,7 +1857,8 @@ class SyncService : Service() {
     private val latencySamples = ArrayDeque<Long>()
 
     private fun pingLoop() {
-        while (syncRunning.get()) {
+        while (syncRunning.get() &&
+            macLoopsStarted.get()) {
             try {
                 val pingStartedAt = System.nanoTime()
                 // 1.0.9 latency: halka lite ping, bhaari
@@ -2085,7 +2309,12 @@ class SyncService : Service() {
      * pairing hote hi auto sync dono taraf khud resume hoga.
      */
     private fun enterWaitingForPairing(message: String) {
-        syncRunning.set(false)
+        // Sirf Mac loops band (v1.0.10): PC paired ho
+        // to uska background loop (storage/search)
+        // Mac disconnect se nahi rukna chahiye.
+        macLoopsStarted.set(false)
+        if (!Hub.hasValidPcPin(this))
+            syncRunning.set(false)
         Hub.clearPin(this)
         AppState.connected = false
         // Stale Task Manager values disconnected par nahi.
@@ -2882,13 +3111,14 @@ class SyncService : Service() {
         Build.VERSION.SDK_INT < 30 ||
             Environment.isExternalStorageManager()
 
-    private fun sendPhoneStorageList(relPath: String) {
+    private fun sendPhoneStorageList(relPath: String,
+            dest: String = "mac") {
         // Mac storage click (rn, baar-baar fail): har haal mein
         // jawab bhejo — exception par bhi saaf wajah + All Files
         // Access flag, taaki Mac par Allow on phone dikhe aur
         // "storage open nahi ho rahi" par atka na rahe.
         try {
-            sendPhoneStorageListInner(relPath)
+            sendPhoneStorageListInner(relPath, dest)
         } catch (e: Exception) {
             Log.e(TAG, "Phone storage list failed", e)
             val needs = !hasAllFilesAccess()
@@ -2901,21 +3131,31 @@ class SyncService : Service() {
                         "the Mac can browse the full storage."
                 else "Phone storage could not be read: " +
                     (e.message ?: "unknown error") +
-                    ". Tap Try again."))
+                    ". Tap Try again."), dest)
         }
     }
 
-    private fun sendStorageReply(out: JSONObject) {
+    private fun sendStorageReply(out: JSONObject,
+            dest: String = "mac") {
         // Teen koshish (rn: storage open nahi ho rahi): jawab
         // raste mein choot jaye to Mac intezaar karke haar
-        // maan leta tha.
+        // maan leta tha. v1.0.10: jawab maangne wale ko
+        // hi — PC ne maanga ho to PC ko, pehle jawab
+        // hamesha Mac jaata tha isliye PC par storage
+        // kabhi khulta hi nahi tha.
         repeat(3) { i ->
-            if (sendDesktop("phone_files", out)) return
+            val ok = if (dest == "pc")
+                Hub.sendCommandTo(Hub.pcIp(this),
+                    Hub.pcPort(this), Hub.pcPin(this),
+                    "phone_files", out) is Hub.Result.Ok
+            else sendDesktop("phone_files", out)
+            if (ok) return
             if (i < 2) try { Thread.sleep(800) } catch (_: Exception) {}
         }
     }
 
-    private fun sendPhoneStorageListInner(relPath: String) {
+    private fun sendPhoneStorageListInner(relPath: String,
+            dest: String = "mac") {
         val dir = storageFile(relPath)
         if (dir == null || !dir.isDirectory) {
             sendStorageReply(JSONObject()
@@ -2925,7 +3165,7 @@ class SyncService : Service() {
                 .put("error", if (!hasAllFilesAccess())
                     "Allow All Files Access on the phone so " +
                         "the Mac can browse the full storage."
-                else "That folder was not found on the phone."))
+                else "That folder was not found on the phone."), dest)
             return
         }
         val children = try { dir.listFiles() } catch (_: Exception) { null }
@@ -2938,17 +3178,31 @@ class SyncService : Service() {
                 .put("error", if (needs)
                     "Allow All Files Access on the phone so the " +
                         "Mac can browse the full storage."
-                else "That folder could not be read on the phone."))
+                else "That folder could not be read on the phone."), dest)
             return
         }
         val parentRel = relPath.trim('/')
         val files = JSONArray()
+        // Tez listing (v1.0.10, rn: storage slow load
+        // hota hai): isDirectory/length/lastModified
+        // har file par sirf ek baar — pehle sort
+        // comparator har tulna par disk stat karta tha.
+        data class Row(val f: java.io.File, val dir: Boolean,
+            val size: Long, val modified: Long)
         children
             .filter { !it.name.startsWith(".") }
-            .sortedWith(compareByDescending<java.io.File> { it.isDirectory }
-                .thenBy { it.name.lowercase() })
+            .map { f ->
+                val dir = f.isDirectory
+                Row(f, dir,
+                    if (dir) 0L else try { f.length() }
+                        catch (_: Exception) { 0L },
+                    f.lastModified() / 1000)
+            }
+            .sortedWith(compareByDescending<Row> { it.dir }
+                .thenBy { it.f.name.lowercase() })
             .take(500)
-            .forEach { f ->
+            .forEach { row ->
+                val f = row.f
                 // Relative rasta parent + naam se banao: canonical
                 // prefix (symlink) alag padne par purana tareeka
                 // poora rasta bhej deta tha aur folder khulta
@@ -2958,10 +3212,9 @@ class SyncService : Service() {
                 files.put(JSONObject()
                     .put("name", f.name)
                     .put("path", rel)
-                    .put("dir", f.isDirectory)
-                    .put("size", if (f.isDirectory) 0L else
-                        try { f.length() } catch (_: Exception) { 0L })
-                    .put("modified", f.lastModified() / 1000))
+                    .put("dir", row.dir)
+                    .put("size", row.size)
+                    .put("modified", row.modified))
             }
         val needsAccess = !hasAllFilesAccess()
         // All Files Access band + jad khaali (rn): aam folder
@@ -2990,15 +3243,42 @@ class SyncService : Service() {
         if (needsAccess && files.length() == 0)
             out.put("error", "Allow All Files Access on the " +
                 "phone so the Mac can browse the full storage.")
-        sendStorageReply(out)
+        sendStorageReply(out, dest)
     }
 
+    /** File usi device ko jisne maangi (v1.0.10):
+     *  Mac = encrypted upload, PC = /api/save-to-pc. */
+    private fun uploadToDest(dest: String, name: String,
+            size: Long, open: () -> java.io.InputStream?,
+            progress: (Long, Long) -> Unit): Hub.Result? =
+        try {
+            if (dest == "pc")
+                Hub.saveToPcFile(this, name, size, open,
+                    progress)
+            else Hub.uploadDetailed(this, name, size,
+                open, progress)
+        } catch (e: Exception) {
+            Log.e(TAG, "Uploading $name to $dest failed", e)
+            null
+        }
+
+    private fun fileReadyToDest(dest: String, name: String) {
+        if (dest == "pc") Hub.sendCommandTo(Hub.pcIp(this),
+            Hub.pcPort(this), Hub.pcPin(this), "file_ready",
+            JSONObject().put("name", name))
+        else sendDesktop("file_ready",
+            JSONObject().put("name", name))
+    }
+
+    private fun destLabel(dest: String) =
+        if (dest == "pc") "Windows PC" else "MacBook"
+
     private fun sendPhoneStorageFile(relPath: String,
-            name: String, preview: Boolean = false) {
+            name: String, preview: Boolean = false, dest: String = "mac") {
         val file = if (relPath.isNotBlank()) storageFile(relPath)
             else null
         if (file != null && file.isDirectory) {
-            sendPhoneStorageFolder(file); return
+            sendPhoneStorageFolder(file, dest); return
         }
         if (file == null || !file.isFile) {
             // Purana rasta: sirf naam aaya ho to Downloads se.
@@ -3010,36 +3290,35 @@ class SyncService : Service() {
         val fileName = if (preview)
             ".mydesk-preview-" + file.name else file.name
         var lastShown = 0L
-        val result = try {
-            Hub.uploadDetailed(this, fileName, file.length(),
-                { java.io.FileInputStream(file) }) { done, total ->
+        val result = uploadToDest(dest, fileName,
+            file.length(),
+            { java.io.FileInputStream(file) }) { done, total ->
                 val now = System.currentTimeMillis()
                 if (now - lastShown > 1000) {
                     lastShown = now
                     AppState.setLiveStatus(
                         (if (preview) "Sending preview of " +
-                            "${file.name} to MacBook… "
-                         else "Sending $fileName to MacBook… ") +
+                            "${file.name} to " +
+                            "${destLabel(dest)}… "
+                         else "Sending $fileName to " +
+                            "${destLabel(dest)}… ") +
                             if (total > 0) "${done * 100 / total}%"
                             else "${done / (1024 * 1024)} MB",
                         hold = true)
                     AppState.notifyChanged()
                 }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Uploading $fileName failed", e)
-            null
-        }
         if (result is Hub.Result.Ok) {
-            sendDesktop("file_ready",
-                JSONObject().put("name", fileName))
+            fileReadyToDest(dest, fileName)
             AppState.setLiveStatus(
                 if (preview)
-                    "Preview sent to MacBook: ${file.name} ✓"
-                else "Sent to MacBook Downloads: $fileName ✓")
+                    "Preview sent to ${destLabel(dest)}: " +
+                        "${file.name} ✓"
+                else "Sent to ${destLabel(dest)} " +
+                    "Downloads: $fileName ✓")
         } else {
             val message = "File $fileName could not be sent to " +
-                "the MacBook" +
+                "the ${destLabel(dest)}" +
                 ((result as? Hub.Result.Err)?.message
                     ?.takeIf { it.isNotBlank() }
                     ?.let { ": $it" } ?: ".")
@@ -3051,7 +3330,8 @@ class SyncService : Service() {
 
     /** Folder drag-drop (rn): poora folder zip karke bhejo,
      *  Mac Downloads mein khul kar poora folder banta hai. */
-    private fun sendPhoneStorageFolder(folder: java.io.File) {
+    private fun sendPhoneStorageFolder(folder: java.io.File,
+            dest: String = "mac") {
         val zipName = folder.name + ".mydesk-folder.zip"
         val zipFile = java.io.File(cacheDir, zipName)
         try {
@@ -3084,23 +3364,22 @@ class SyncService : Service() {
             return
         }
         AppState.setLiveStatus(
-            "Sending folder ${folder.name} to MacBook…",
+            "Sending folder ${folder.name} to " +
+                "${destLabel(dest)}…",
             hold = true)
         AppState.notifyChanged()
-        val result = try {
-            Hub.uploadDetailed(this, zipName, zipFile.length(),
-                { java.io.FileInputStream(zipFile) }) { _, _ -> }
-        } catch (e: Exception) { null }
+        val result = uploadToDest(dest, zipName,
+            zipFile.length(),
+            { java.io.FileInputStream(zipFile) }) { _, _ -> }
         try { zipFile.delete() } catch (_: Exception) {}
         if (result is Hub.Result.Ok) {
-            sendDesktop("file_ready",
-                JSONObject().put("name", folder.name))
+            fileReadyToDest(dest, folder.name)
             AppState.setLiveStatus(
-                "Sent folder to MacBook Downloads: " +
-                    "${folder.name} ✓")
+                "Sent folder to ${destLabel(dest)} " +
+                    "Downloads: ${folder.name} ✓")
         } else {
             val message = "Folder ${folder.name} could not " +
-                "be sent to the MacBook" +
+                "be sent to the ${destLabel(dest)}" +
                 ((result as? Hub.Result.Err)?.message
                     ?.takeIf { it.isNotBlank() }
                     ?.let { ": $it" } ?: ".")
@@ -3617,25 +3896,35 @@ class SyncService : Service() {
             .put("androidSdk", Build.VERSION.SDK_INT)
     }
 
-    private fun sendSecondMonitorStatus(state: String) {
+    private fun sendSecondMonitorStatus(state: String,
+            source: String = "mac") {
         executor.execute {
             try {
-                Hub.sendCommandDetailed(this, "desktop",
-                    "second_monitor_phone_status",
-                    JSONObject().put("state", state)
-                        .put("diag", secondMonitorDiag()))
+                val data = JSONObject().put("state", state)
+                    .put("diag", secondMonitorDiag())
+                // Jawab maangne wale ko hi (v1.0.10):
+                // PC ne khola ho to status PC ko, pehle
+                // hamesha Mac jaata tha.
+                if (source == "pc") Hub.sendCommandTo(
+                    Hub.pcIp(this), Hub.pcPort(this),
+                    Hub.pcPin(this),
+                    "second_monitor_phone_status", data)
+                else Hub.sendCommandDetailed(this, "desktop",
+                    "second_monitor_phone_status", data)
             } catch (e: Exception) {
                 Log.w(TAG, "Second monitor status ack failed", e)
             }
         }
     }
 
-    private fun openSecondMonitorOnPhone() {
+    private fun openSecondMonitorOnPhone(
+            source: String = "mac") {
         val requestedAt = System.currentTimeMillis()
         AppState.secondMonitorOpenRequestedAt = requestedAt
         createChannels()
         fun prompt() {
             val intent = mainActivityIntent("second_monitor")
+                .putExtra("second_monitor_source", source)
             val pendingIntent = PendingIntent.getActivity(
                 this, SECOND_MONITOR_NOTIFICATION_ID, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or
@@ -3644,8 +3933,11 @@ class SyncService : Service() {
                 notificationBuilder(SECOND_MONITOR_CHANNEL_ID)
                     .setContentTitle("Second monitor")
                     .setContentText(
-                        "Your phone is now the Mac's second " +
-                        "monitor. Tap to open it full screen.")
+                        "Your phone is now the " +
+                        (if (source == "pc") "Windows PC's"
+                         else "Mac's") +
+                        " second monitor. Tap to open " +
+                        "it full screen.")
                     .setPriority(Notification.PRIORITY_MAX)
                     .setCategory(Notification.CATEGORY_CALL)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -3658,10 +3950,15 @@ class SyncService : Service() {
             // Display over other apps / auto-start allowed ho to
             // ye seedha khul jayega; block ho to upar wala
             // full-screen intent / heads-up kaam karega.
-            openMainActivity("second_monitor")
+            // Wahi intent (source extra ke saath) — naya
+            // intent banane se source kho jaata tha.
+            try { startActivity(intent) }
+            catch (e: Exception) {
+                Log.w(TAG, "Second monitor open blocked", e)
+            }
         }
         prompt()
-        sendSecondMonitorStatus("prompted")
+        sendSecondMonitorStatus("prompted", source)
         AppState.setLiveStatus("Second monitor")
         AppState.notifyChanged()
         // View asal mein na khule to dobara prompt karo — ek
@@ -3680,7 +3977,7 @@ class SyncService : Service() {
             }
             if (AppState.secondMonitorViewOpenedAt < requestedAt &&
                 AppState.secondMonitorCloseAt <= requestedAt) {
-                sendSecondMonitorStatus("blocked")
+                sendSecondMonitorStatus("blocked", source)
             }
         }
     }

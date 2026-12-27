@@ -9,8 +9,8 @@ android {
         applicationId 'com.rn.twindesk'
         minSdk 26
         targetSdk 34
-        versionCode 154
-        versionName '1.0.10'
+        versionCode 155
+        versionName '1.0.11'
     }
     signingConfigs {
         release {
@@ -35,6 +35,11 @@ dependencies {
     // OCR (v1.0.9): ML Kit on-device text recognition,
     // photo phone par hi padhi jaati hai, cloud nahi.
     implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // OCR Hindi/Devanagari (v1.0.10 rn: OCR kaam nahi
+    // karta tha): sirf Latin recognizer tha, Hindi
+    // photo par khaali result aata tha. Devanagari
+    // model bhi bundled, phone par hi chalta hai.
+    implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
     // QR banana (v1.0.9): ZXing core encoder, phone par hi.
     implementation 'com.google.zxing:core:3.5.3'
 }

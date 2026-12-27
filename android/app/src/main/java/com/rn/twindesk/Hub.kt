@@ -1080,6 +1080,27 @@ object Hub {
         }
     }
 
+    /** Second monitor frame Windows PC se bhi
+     *  (v1.0.10): wahi /api/mac-screen, PC slot ke
+     *  host/code se — Mac slot chhua nahi jaata. */
+    fun getFrameFrom(host: String, port: Int, code: String,
+                     since: Long, cursorSince: Long = 0L,
+                     focusSince: Long = 0L): JSONObject? {
+        return try {
+            val obj = httpAt(host, port, code, "GET",
+                "/api/mac-screen?since=$since" +
+                    "&csince=$cursorSince&fsince=$focusSince",
+                connectTimeoutMs = 3000,
+                readTimeoutMs = 4000).json()
+            val token = obj.optString("enc")
+            if (token.isBlank()) obj
+            else decObjWithKey(keyForCode(code), token)
+        } catch (e: Exception) {
+            Log.w(TAG, "getFrameFrom failed: ${e.message}")
+            null
+        }
+    }
+
     // --------------------------------------------------------------- commands
 
     fun sendCommandDetailed(

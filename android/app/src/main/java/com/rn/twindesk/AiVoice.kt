@@ -388,6 +388,17 @@ class SpeechVoice(
                 .putExtra(
                     RecognizerIntent.EXTRA_PREFER_OFFLINE,
                     true)
+                // Bolne ke beech chhota rukna command
+                // kaat na de (v1.0.10).
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    1200)
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    800)
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    1000)
                 .putExtra(RecognizerIntent.EXTRA_PROMPT,
                     "Boliye: Dashboard, Tools, " +
                         "Browser, Settings, Search…, " +
@@ -677,7 +688,10 @@ object AiChat {
  * prefer hoti hai, online retry kabhi nahi.
  */
 class WakeListener(
-    private val activity: Activity,
+    // Context (Activity ya SyncService): app band/
+    // background ho tab bhi service se wake chale
+    // (v1.0.10) — pehle sirf foreground app sunta tha.
+    private val activity: android.content.Context,
     private val onCommand: (List<String>) -> Unit,
     private val onState: (Boolean) -> Unit,
     private val onMessage: (String) -> Unit
@@ -788,6 +802,17 @@ class WakeListener(
                 .putExtra(
                     RecognizerIntent.EXTRA_PREFER_OFFLINE,
                     true)
+                // Bolne ke beech chhota rukna command
+                // kaat na de (v1.0.10).
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    1200)
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    800)
+                .putExtra(RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    1000)
                 .putExtra(RecognizerIntent.EXTRA_PROMPT,
                     phrase())
             recognizer?.startListening(intent)
@@ -896,7 +921,14 @@ class WakeListener(
                             "\"" + phrase() +
                             "\" bolkar phir try karo.")
                     }
-                    destroyRecognizer()
+                    // Recognizer zinda rakho (v1.0.10):
+                    // har khaali cycle par destroy+create
+                    // se beep/der aur kuch phone par
+                    // ERROR_CLIENT aata tha, wake mar
+                    // jaata tha. Cancel karke wahi
+                    // dobara sunega.
+                    try { recognizer?.cancel() }
+                    catch (_: Exception) {}
                     scheduleRestart(600)
                 }
                 SpeechRecognizer

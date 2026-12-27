@@ -36,16 +36,23 @@ object WakePhrase {
         val h = normalize(heard)
         val p = normalize(phrase)
         if (h.isBlank() || p.isBlank()) return null
-        if (h == p) return ""
-        val idx = (" $h ").indexOf(" $p ")
-        if (idx < 0) {
-            // Boli ke bilkul aakhir mein phrase ho to
-            // upar wala padded match use pakad lega;
-            // yahan sirf exact phrase bacha hai.
-            return if (h == p) "" else null
+        // Default phrase ke aam mishear (v1.0.10):
+        // en-IN recognizer "Hey Desk" ko aksar
+        // "hay desk" / "hey text" sunta hai — phrase
+        // bola phir bhi wake nahi hota tha. Sirf
+        // default phrase par ye chhoot hai; user ka
+        // apna phrase exact hi chalega.
+        val variants = if (p == normalize(DEFAULT_PHRASE))
+            listOf(p, "hay desk", "hey text", "a desk")
+        else listOf(p)
+        for (v in variants) {
+            if (h == v) return ""
+            val idx = (" $h ").indexOf(" $v ")
+            if (idx >= 0)
+                return h.substring(idx + v.length + 1)
+                    .trim().removePrefix("please ").trim()
         }
-        return h.substring(idx + p.length + 1).trim()
-            .removePrefix("please ").trim()
+        return null
     }
 
     fun matches(heard: String, phrase: String): Boolean =

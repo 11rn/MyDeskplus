@@ -191,7 +191,7 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:launchMode="singleTop" />
-        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode" />
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode,ocr" />
         <!-- Camera photo ke liye (rn): photo app ke apne folder
              mein banti hai, FileProvider URI camera ko milta hai.
              MediaStore IS_PENDING row par kuch phone (ColorOS)

@@ -39,8 +39,9 @@
       <span class="titlebar-badges"><img class="dash-logo" id="dashLogoHome" src="logo.svg"
           alt="MyDesk Plus" role="button" tabindex="0"
           title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat" id="tbCpuPill">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat" id="tbGpuPill">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span><span class="titlebar-stat" id="tbNetPill" title="This computer Wi-Fi speed">↓<b id="tbNetDown">—</b> ↑<b id="tbNetUp">—</b></span></span></span>
-      <!-- rn tab order: Dashboard, Tools, Browser, AI,
-           Devices, Social, Files, Settings. -->
+      <!-- rn (27 Dec 2026): tab bar me sirf Dashboard,
+           Tools, Social, Settings. Browser/AI/Devices/
+           Files ke feature Tools ke andar milenge. -->
       <span class="titlebar-nav">
         <nav class="dash-tabs" aria-label="Dashboard tabs">
           <button type="button" class="dash-tab on"
@@ -48,15 +49,7 @@
           <button type="button" class="dash-tab"
             id="dashTabTools">Tools</button>
           <button type="button" class="dash-tab"
-            id="dashTabBrowser">Browser</button>
-          <button type="button" class="dash-tab"
-            id="dashTabAi">AI</button>
-          <button type="button" class="dash-tab"
-            id="dashTabDevices">Devices</button>
-          <button type="button" class="dash-tab"
             id="dashTabSocial">Social</button>
-          <button type="button" class="dash-tab"
-            id="dashTabFiles">Files</button>
           <button type="button" class="dash-tab"
             id="dashTabSettings">Settings</button>
         </nav>
@@ -219,8 +212,6 @@
       <div class="dash-sheet">
         <div class="dash-sheet-head"><h2>📋 Clipboard History</h2>
           <span class="dash-spacer"></span>
-          <button type="button" class="dash-btn dash-head-btn"
-            id="dashClipClear">Clear</button>
           <button type="button" class="dash-gear"
             data-dash-close="dashClipOverlay"
             aria-label="Close">✕</button></div>
@@ -247,32 +238,6 @@
         </div>
       </div>
     </div>
-    <!-- Phone Camera (rn, 1.0.9): phone camera stream app
-         ke andar preview. System virtual camera NAHI banta,
-         Zoom/Meet camera list me nahi aayega — saaf likha. -->
-    <div class="dash-overlay hidden" id="dashPhoneCamOverlay">
-      <div class="dash-sheet">
-        <div class="dash-sheet-head"><h2>📷 Phone Camera</h2>
-          <span class="dash-spacer"></span>
-          <button type="button" class="dash-gear"
-            id="dashPhoneCamClose" aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub">Your phone camera, live
-          inside MyDesk Plus. This preview is only inside
-          this app — it will <b>not</b> appear in the Zoom /
-          Meet camera list, because no system virtual camera
-          is created. The stream stays on your local Wi-Fi.</div>
-        <img id="dashPhoneCamImg" class="dash-cam-video hidden"
-          alt="Phone camera preview">
-        <div class="dash-feature-status" id="dashPhoneCamStatus"
-          role="status">Starting phone camera…</div>
-        <div class="dash-sheet-btns">
-          <button type="button" class="dash-btn"
-            id="dashPhoneCamRetry">Retry</button>
-          <button type="button" class="dash-btn"
-            id="dashPhoneCamStop">Stop Camera</button>
-        </div>
-      </div>
-    </div>
     <!-- Universal Search (rn, 1.0.9): Mac/PC/phone teeno me
          file, device + folder ke saath. Result tap par
          Save to Mac/PC/Phone (sirf connected). -->
@@ -283,12 +248,6 @@
           <button type="button" class="dash-gear"
             data-dash-close="dashSearchOverlay"
             aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub">Search this computer,
-          your phone and the other computer together. Only
-          connected devices are searched. Searches
-          Downloads, Documents and Desktop only (folders up
-          to 4 levels deep, first 50 matches per device) —
-          not the whole disk.</div>
         <!-- Search bar sirf upar E2EE ke bagal hai (rn);
              yahan duplicate bar nahi, sirf results. -->
         <div class="dash-feature-status" id="dashSearchStatus"
@@ -317,7 +276,7 @@
         <input id="dashNoteTitle" type="text"
           placeholder="Note title" autocomplete="off"
           aria-label="Note title">
-        <textarea id="dashNoteText" rows="6"
+        <textarea id="dashNoteText" rows="11"
           placeholder="Write your note…"
           aria-label="Note text"></textarea>
         <div class="dash-sheet-btns">
@@ -342,7 +301,7 @@
         <div class="dash-sheet-sub">Choose a photo and read
           the text in it on this computer. Copying the text
           also saves it as a note automatically.</div>
-        <img id="dashOcrImg" class="dash-cam-video hidden"
+        <img id="dashOcrImg" class="dash-ocr-preview hidden"
           alt="OCR photo preview">
         <input id="dashOcrFile" class="hidden" type="file"
           accept="image/*">
@@ -359,27 +318,6 @@
         <div class="dash-sheet-btns">
           <button type="button" class="dash-btn hidden"
             id="dashOcrCopyBtn">Copy Text (saves as note)</button>
-        </div>
-      </div>
-    </div>
-    <!-- Screenshot aapas me (rn, 1.0.9): sirf connected
-         device option dikhega. -->
-    <div class="dash-overlay hidden" id="dashShotOverlay">
-      <div class="dash-sheet">
-        <div class="dash-sheet-head"><h2>📸 Screenshot</h2>
-          <span class="dash-spacer"></span>
-          <button type="button" class="dash-gear"
-            data-dash-close="dashShotOverlay"
-            aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub">Take a screenshot of
-          this computer and send it to a connected device.</div>
-        <div class="dash-feature-status" id="dashShotStatus"
-          role="status"></div>
-        <div class="dash-sheet-btns">
-          <button type="button" class="dash-btn hidden"
-            id="dashShotPhoneBtn">Send to Phone</button>
-          <button type="button" class="dash-btn hidden"
-            id="dashShotPeerBtn">Send to PC</button>
         </div>
       </div>
     </div>
@@ -405,8 +343,13 @@
             id="dashQrDownloadBtn">Download QR</button>
         </div>
         <div id="dashQrBox" class="dash-qr-box hidden"></div>
-        <video id="dashQrVideo" autoplay playsinline
-          class="dash-cam-video hidden"></video>
+        <div class="dash-qr-camwrap">
+          <video id="dashQrVideo" autoplay playsinline
+            class="dash-cam-video hidden"></video>
+          <button type="button" class="dash-qr-camclose hidden"
+            id="dashQrCamCloseBtn" title="Close camera"
+            aria-label="Close camera">✕</button>
+        </div>
         <input id="dashQrFile" class="hidden" type="file"
           accept="image/*">
         <div class="dash-sheet-btns">
@@ -425,6 +368,29 @@
             <button type="button" class="dash-btn"
               id="dashQrCopyBtn">Copy</button>
           </div>
+        </div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashAiOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2>🤖 AI Chat</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashAiOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub">Choose an AI. It opens
+          here in MyDesk Plus — sign in once and you stay
+          signed in. Choose the model inside that AI.
+          Internet is required.</div>
+        <div class="dash-ai-grid">
+          <button type="button" class="dash-ai-tile"
+            data-ai-provider="claude">Claude</button>
+          <button type="button" class="dash-ai-tile"
+            data-ai-provider="chatgpt">ChatGPT</button>
+          <button type="button" class="dash-ai-tile"
+            data-ai-provider="flow">Google Flow</button>
+          <button type="button" class="dash-ai-tile"
+            data-ai-provider="deepseek">DeepSeek</button>
         </div>
       </div>
     </div>
@@ -1318,16 +1284,6 @@
         <div class="dash-srow">Wake Phrase<span class="right">
           <input type="text" id="setVoiceWakePhrase" maxlength="40" value="Hey Desk"
             aria-label="Wake phrase" style="width:130px"></span></div>
-        <!-- Voice wake (rn): default phrase "Hey Desk".
-             Toggle OFF = mic bilkul nahi sunta. ON =
-             wake phrase sunne ke liye listening, mic
-             button par indicator dikhta hai. -->
-        <div class="dash-srow" id="setVoiceWakeRow">🎙️ Voice Wake<span class="right"><span class="set-clip-sub" id="setVoiceWakeSub">Say "Hey Desk"</span>
-          <button type="button" class="dash-toggle off" id="setVoiceWakeToggle" role="switch" aria-checked="false"
-            aria-label="Voice wake listening"></button></span></div>
-        <div class="dash-srow">Wake Phrase<span class="right">
-          <input type="text" id="setVoiceWakePhrase" maxlength="40" value="Hey Desk"
-            aria-label="Wake phrase" style="width:130px"></span></div>
         <!-- rn (27 Dec 2026, 1.0.9): Desktop Widget Mac + PC
              dono par, default OFF. On = chhoti window
              wallpaper ke upar (CPU/GPU/RAM/Disk, speed,
@@ -1428,7 +1384,6 @@
       <button type="button" class="shelf-close" id="shelfCloseBtn"
         title="Close Shelf" aria-label="Close Shelf">✕</button>
     </div>
-    <div class="shelf-sub">Drag files here · tap to select · double-click opens image, PDF or folder</div>
     <div class="shelf-list" id="shelfList"></div>
     <div class="shelf-empty hidden" id="shelfEmpty">Shelf is empty.<br>Drag a file into the app or tap the green + to add one.</div>
     <div class="shelf-status hidden" id="shelfStatus" role="status"></div>
@@ -1444,6 +1399,8 @@
     <div class="shelf-resize" id="shelfResize" role="separator"
       aria-orientation="horizontal" aria-label="Resize Shelf"
       title="Drag to resize Shelf"></div>
+    <div class="shelf-corner-resize" id="shelfCornerResize"
+      title="Drag to resize Shelf" aria-hidden="true"></div>
     <input type="file" id="shelfFilePick" class="hidden" multiple>
   </div>
 </main>

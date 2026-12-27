@@ -585,15 +585,31 @@ fn cpu_percent() -> Option<f64> {
 fn gpu_percent() -> Option<f64> {
     #[cfg(target_os = "macos")]
     {
-        let text = run_capture(
-            "ioreg",
-            &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-            8000,
-        )?;
-        for line in text.lines() {
-            if line.contains("\"Device Utilization %\"") {
-                let v = line.rsplit('=').next()?.trim();
-                return v.parse::<f64>().ok();
+        // rn (27 Dec 2026): GPU "-" dikh raha tha. Apple
+        // Silicon par class AGXAccelerator hai aur key
+        // PerformanceStatistics ke andar hoti hai; purana
+        // sirf-IOAccelerator rasta wahan khaali laut-ta tha.
+        // Teeno class + dono key naam try karo.
+        for class in ["IOAccelerator", "AGXAccelerator",
+                      "IOGPUDevice"] {
+            let Some(text) = run_capture(
+                "ioreg",
+                &["-r", "-d", "1", "-w", "0", "-c", class],
+                8000,
+            ) else { continue };
+            for line in text.lines() {
+                if line.contains("Device Utilization %")
+                    || line.contains("GPU Activity(%)")
+                    || line.contains("\"Utilization %\"")
+                {
+                    if let Some(v) = line.rsplit('=').next() {
+                        let v = v.trim().trim_end_matches(',')
+                            .trim();
+                        if let Ok(n) = v.parse::<f64>() {
+                            return Some(n.clamp(0.0, 100.0));
+                        }
+                    }
+                }
             }
         }
         None
@@ -1087,13 +1103,19 @@ pub fn menu_bar_title() -> String {
     } else {
         None
     };
+    // rn (27 Dec 2026): full label CPU/GPU/RAM/SSD +
+    // network up red dot, down blue dot (reference photo
+    // jaisa). Tauri tray title ek hi line ka plain text
+    // hai — label-ke-neeche-% wali do-line design is
+    // raste se nahi banti, isliye full label + % ek line
+    // me, rang wale dot emoji se.
     format!(
-        "C{} G{} R{} D{} \u{2193}{} \u{2191}{}",
+        "CPU {}  GPU {}  RAM {}  SSD {}  \u{1F534}\u{2191}{}  \u{1F535}\u{2193}{}",
         pct(cpu_percent()),
         pct(gpu_percent()),
         pct(ram_percent()),
         pct(disk),
-        speed(down),
-        speed(up)
+        speed(up),
+        speed(down)
     )
 }

@@ -4801,3 +4801,93 @@ body.browser-open #tempSaveBtn{top:50%;
 body.browser-open #titlebarBrowser{right:112px}
 @media (max-width:860px){
   #appTitleBar .titlebar-search{min-width:140px}}
+
+/* rn 27 Dec 2026 evening (WhatsApp list, Mac scope) */
+/* Live Activity remove on Mac (Windows par rehta hai) */
+body:not(.is-windows) .dash-livebar{display:none!important}
+/* Notification History: Clear All + close ek line, Clear All patla */
+#dashNotifOverlay .dash-sheet-head{align-items:center}
+#dashNotifClear{height:28px;padding:0 14px;display:inline-flex;
+  align-items:center;align-self:center;margin-right:36px}
+/* Recent Call alignment: do column barabar, dial pad beech me,
+   typed number kata nahi, grey sheet poori chaudaai */
+#dashCallOverlay .dash-dial-sheet{width:min(760px,100%)!important;
+  max-width:100%!important;height:auto!important;
+  max-height:100%;overflow-y:auto;border-radius:18px}
+#dashCallOverlay .call-top{display:grid;
+  grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+#dashCallOverlay .call-col{min-width:0}
+#dashCallOverlay .typed-panel{min-height:52px;display:flex;
+  align-items:center;justify-content:center}
+#dashCallOverlay .typed-number{line-height:1.15;overflow:visible}
+#dashCallOverlay .dial-sheet{width:100%;box-sizing:border-box;
+  margin-top:14px;padding:14px 18px 18px}
+#dashCallOverlay .dialpad{display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:6px 18px;max-width:340px;margin:0 auto}
+#dashCallOverlay .dial-key{min-height:52px}
+#dashCallOverlay .dial-actions{display:flex;align-items:center;
+  justify-content:center;gap:26px;max-width:340px;margin:8px auto 0}
+#dashCallOverlay .dialrow{max-width:340px;margin:0 auto 8px}
+/* Search Find/Send symbol buttons */
+.dash-icon-btn{font-size:17px;min-width:40px;padding:6px 10px}
+/* Notes: saved note = Note title jaisi bar, list scroll, scrollbar hidden */
+#dashNotesList{max-height:180px;overflow-y:auto;scrollbar-width:none}
+#dashNotesList::-webkit-scrollbar{display:none}
+#dashNotesList .dash-note-row{border:1px solid rgba(255,255,255,.16);
+  border-radius:10px;padding:10px 12px;margin:0 0 8px;cursor:pointer;
+  background:rgba(255,255,255,.05)}
+body.light #dashNotesList .dash-note-row{
+  border-color:rgba(23,32,58,.18);background:rgba(23,32,58,.04)}
+#dashNoteText{min-height:170px}
+/* OCR: fixed preview, neeche options accessible (sheet scroll) */
+#dashOcrOverlay .dash-sheet{max-height:100%;overflow-y:auto}
+.dash-ocr-preview{width:100%;height:240px;object-fit:contain;
+  background:rgba(0,0,0,.25);border-radius:12px;display:block}
+.dash-ocr-preview.hidden{display:none}
+/* QR camera close icon preview ke upar corner me */
+.dash-qr-camwrap{position:relative}
+.dash-qr-camclose{position:absolute;top:10px;right:10px;z-index:3;
+  width:30px;height:30px;border-radius:50%;border:0;cursor:pointer;
+  background:rgba(0,0,0,.55);color:#fff;font-size:14px;
+  display:flex;align-items:center;justify-content:center}
+.dash-qr-camclose.hidden{display:none}
+/* Shelf: plus icon bottom-right corner, corner resize handle,
+   head drag se move (cursor grab) */
+#shelfPanel .shelf-plus{position:absolute;right:14px;bottom:14px;
+  z-index:4;width:38px;height:38px;font-size:22px;
+  box-shadow:0 4px 14px rgba(0,0,0,.4)}
+#shelfPanel{padding-bottom:56px}
+.shelf-corner-resize{position:absolute;right:2px;bottom:2px;
+  width:18px;height:18px;cursor:nwse-resize;z-index:3;
+  border-right:3px solid rgba(255,255,255,.35);
+  border-bottom:3px solid rgba(255,255,255,.35);
+  border-bottom-right-radius:14px}
+#shelfPanel .shelf-head{cursor:grab;user-select:none;
+  -webkit-user-select:none}
+#shelfPanel .shelf-head:active{cursor:grabbing}
+/* Social original icons */
+.dash-ctl.social-whatsapp .i,.dash-ctl.social-instagram .i,
+.dash-ctl.social-facebook .i{display:flex;align-items:center;
+  justify-content:center;width:30px;height:30px;border-radius:8px;
+  color:#fff}
+.dash-ctl.social-whatsapp .i{background:#25D366}
+.dash-ctl.social-instagram .i{background:linear-gradient(45deg,#FEDA75,#FA7E1E,#D62976,#962FBF,#4F5BD5)}
+.dash-ctl.social-facebook .i{background:#1877F2}
+.dash-ctl .i svg{width:19px;height:19px;display:block}
+/* AI Chat provider tiles */
+.dash-ai-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;
+  margin-top:14px}
+.dash-ai-tile{padding:22px 10px;border-radius:14px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.16);
+  background:rgba(255,255,255,.06);color:inherit;
+  font-size:16px;font-weight:700}
+.dash-ai-tile:hover{background:rgba(255,255,255,.12)}
+
+/* rn 27 Dec 2026: tab bar height thodi badi, active tab saaf dikhe */
+.titlebar-nav .dash-tabs{padding:5px;border-radius:14px}
+.titlebar-nav .dash-tab{padding:10px 20px;font-size:14px;
+  border-radius:10px}
+.titlebar-nav .dash-tab.on{background:#2563EB;color:#fff;
+  box-shadow:0 2px 10px rgba(37,99,235,.55);font-weight:800}
+body.light .titlebar-nav .dash-tab.on{background:#2563EB;color:#fff}

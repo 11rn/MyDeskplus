@@ -40,6 +40,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONObject
 import kotlin.concurrent.thread
@@ -1555,44 +1556,161 @@ class RemoteToolsActivity : Activity() {
         setContentView(scrollOf(col))
     }
 
+    /**
+     * OCR (v1.0.10 fix, rn: phone par OCR kaam nahi
+     * karta tha). Jad teen thi:
+     * 1) Sirf Latin recognizer tha — Hindi/Devanagari
+     *    photo par hamesha khaali result. Ab Latin +
+     *    Devanagari dono chalte hain, zyada akshar
+     *    wala result jeet-ta hai; ek fail ho to
+     *    dusra phir bhi jawab deta hai.
+     * 2) InputImage.fromFilePath poori badi photo
+     *    (50MP) main thread par RAM mein kholta tha
+     *    — OOM/fail. Ab sampled decode (max ~2400px)
+     *    background thread par, EXIF rotation ke
+     *    saath (ulti photo ka text bhi padhe).
+     * 3) Picker ke dauraan activity recreate ho jaye
+     *    to ocrStatus/ocrTextBox null hote the aur
+     *    result chup-chaap gayab. Ab screen dobara
+     *    bankar result wahi dikhta hai.
+     */
     private fun runOcr(uri: Uri) {
+        if (ocrTextBox == null || ocrStatus == null)
+            showOcr()
         ocrStatus?.text = "Reading text from the photo…"
-        val image = try {
-            InputImage.fromFilePath(this, uri)
-        } catch (e: Exception) {
-            ocrStatus?.text =
-                "That photo could not be opened: " +
-                    (e.message ?: "unknown error")
-            return
-        }
-        val recognizer = TextRecognition.getClient(
-            TextRecognizerOptions.DEFAULT_OPTIONS)
-        recognizer.process(image)
-            .addOnSuccessListener { result ->
-                val text = result.text.trim()
-                try { recognizer.close() } catch (_: Exception) {}
-                if (text.isBlank()) {
-                    ocrTextBox?.setText("")
+        thread(name = "mydesk-ocr") {
+            val bitmap = try {
+                decodeOcrBitmap(uri)
+            } catch (e: Exception) {
+                runOnUiThread {
                     ocrStatus?.text =
-                        "No text was found in that photo. " +
-                            "Try a clearer, straight photo " +
-                            "of printed text."
-                } else {
-                    ocrTextBox?.setText(text)
-                    ocrLastNoteId = null
-                    ocrLastSavedText = ""
+                        "That photo could not be opened: " +
+                            (e.message ?: "unknown error")
+                }
+                return@thread
+            }
+            if (bitmap == null) {
+                runOnUiThread {
                     ocrStatus?.text =
-                        "Text found. Check it, then tap " +
-                            "Copy text + save as note."
+                        "That photo could not be opened. " +
+                            "Pick a JPG/PNG photo and " +
+                            "try again."
+                }
+                return@thread
+            }
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val latin = TextRecognition.getClient(
+                TextRecognizerOptions.DEFAULT_OPTIONS)
+            val devanagari = TextRecognition.getClient(
+                DevanagariTextRecognizerOptions.Builder()
+                    .build())
+            val results = arrayOfNulls<String>(2)
+            val errors = arrayOfNulls<String>(2)
+            var remaining = 2
+            fun done() {
+                if (--remaining > 0) return
+                try { latin.close() } catch (_: Exception) {}
+                try { devanagari.close() }
+                catch (_: Exception) {}
+                // Zyada asal akshar (letter/digit) wala
+                // result: Hindi photo par Devanagari,
+                // English par Latin apne aap jeetega.
+                fun score(t: String?) =
+                    t?.count { it.isLetterOrDigit() } ?: -1
+                val best = listOfNotNull(
+                    results[0], results[1])
+                    .maxByOrNull { score(it) }
+                    ?.trim().orEmpty()
+                runOnUiThread {
+                    if (best.isNotBlank()) {
+                        ocrTextBox?.setText(best)
+                        ocrLastNoteId = null
+                        ocrLastSavedText = ""
+                        ocrStatus?.text =
+                            "Text found. Check it, then " +
+                                "tap Copy text + save " +
+                                "as note."
+                    } else if (results.all { it == null }) {
+                        ocrStatus?.text =
+                            "Text could not be read " +
+                                "from that photo: " +
+                                (errors.firstOrNull {
+                                    !it.isNullOrBlank() }
+                                    ?: "unknown error")
+                    } else {
+                        ocrTextBox?.setText("")
+                        ocrStatus?.text =
+                            "No text was found in that " +
+                                "photo. Try a clearer, " +
+                                "straight photo of " +
+                                "printed text."
+                    }
                 }
             }
-            .addOnFailureListener { e ->
-                try { recognizer.close() } catch (_: Exception) {}
-                ocrStatus?.text =
-                    "Text could not be read from that " +
-                        "photo: " +
-                        (e.message ?: "unknown error")
+            latin.process(image)
+                .addOnSuccessListener {
+                    results[0] = it.text; done() }
+                .addOnFailureListener {
+                    errors[0] = it.message; done() }
+            devanagari.process(image)
+                .addOnSuccessListener {
+                    results[1] = it.text; done() }
+                .addOnFailureListener {
+                    errors[1] = it.message; done() }
+        }
+    }
+
+    /** Photo ko OCR ke liye chhota karke seedha karo. */
+    private fun decodeOcrBitmap(uri: Uri): Bitmap? {
+        val bounds = android.graphics.BitmapFactory
+            .Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory
+                .decodeStream(it, null, bounds)
+        } ?: return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) /
+                (sample * 2) >= 1600) sample *= 2
+        val opts = android.graphics.BitmapFactory
+            .Options().apply { inSampleSize = sample }
+        var bitmap = contentResolver.openInputStream(uri)
+            ?.use {
+                android.graphics.BitmapFactory
+                    .decodeStream(it, null, opts)
+            } ?: return null
+        // EXIF rotation: camera photo aksar side par
+        // save hoti hai; bina ghumaye OCR khaali deta.
+        try {
+            val orientation = contentResolver
+                .openInputStream(uri)?.use {
+                    android.media.ExifInterface(it)
+                        .getAttributeInt(
+                            android.media.ExifInterface
+                                .TAG_ORIENTATION,
+                            android.media.ExifInterface
+                                .ORIENTATION_NORMAL)
+                } ?: android.media.ExifInterface
+                    .ORIENTATION_NORMAL
+            val degrees = when (orientation) {
+                android.media.ExifInterface
+                    .ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface
+                    .ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface
+                    .ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
             }
+            if (degrees != 0f) {
+                val matrix = android.graphics.Matrix()
+                    .apply { postRotate(degrees) }
+                val rotated = Bitmap.createBitmap(
+                    bitmap, 0, 0, bitmap.width,
+                    bitmap.height, matrix, true)
+                if (rotated !== bitmap) bitmap.recycle()
+                bitmap = rotated
+            }
+        } catch (_: Exception) {}
+        return bitmap
     }
 
     private fun copyOcrText() {

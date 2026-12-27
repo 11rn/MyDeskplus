@@ -23,6 +23,23 @@ use tauri_plugin_dialog::DialogExt;
 
 const PROTOCOL_VERSION: u32 = 1;
 
+/// Browser UA (rn, 1.0.10): default WKWebView/WebView2
+/// UA par WhatsApp Web "Safari 15+ chahiye" bol kar
+/// ruk jata tha. Modern Chrome UA se woh aur aisi
+/// site asal browser samajh kar khulti hain.
+#[cfg(target_os = "macos")]
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; \
+    Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(target_os = "windows")]
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT \
+    10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like \
+    Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux \
+    x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+    Chrome/131.0.0.0 Safari/537.36";
+
 static STATE: OnceLock<Arc<server::ServerState>> = OnceLock::new();
 
 pub fn state() -> Arc<server::ServerState> {
@@ -721,6 +738,7 @@ fn deepseek_panel(app: AppHandle, open: bool) -> Result<bool, String> {
     .data_directory(profile_dir)
     .profile_identifier(*b"mydesk-browser01")
     .incognito(temp)
+    .user_agent(BROWSER_USER_AGENT)
     .theme(Some(browser_theme()))
     .title("DeepSeek — MyDesk Plus")
     .inner_size(430.0, 820.0)
@@ -1193,6 +1211,7 @@ fn open_browser_window(app: AppHandle, url: String) -> Result<(), String> {
     .data_directory(profile_dir)
     .profile_identifier(*b"mydesk-browser01")
     .incognito(temp)
+    .user_agent(BROWSER_USER_AGENT)
     // Ad-block plugin (rn, 1.0.9): Tauri WebView me
     // network-level ad/tracker blocking ka API nahi
     // hai, isliye ye sirf aam ad jagah (AdSense/

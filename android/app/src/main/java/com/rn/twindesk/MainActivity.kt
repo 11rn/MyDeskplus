@@ -598,11 +598,14 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        // Voice Wake sirf app foreground mein sunta
-        // hai (Android background mic band kar sakta
-        // hai; battery bhi bachegi). Off par bhi yahi
-        // stop pakka karta hai ki mic na sune.
+        // Foreground wake band; background mein
+        // SyncService wala listener sambhalega
+        // (v1.0.10) taaki app band hone par bhi
+        // "Hey Desk" sune. uiVisible pehle false
+        // karo taaki service rukne ki jagah chale.
         wakeListener?.stop()
+        AppState.uiVisible = false
+        notifyServiceWake()
         browserSection?.onPause()
         AppState.uiVisible = false
         AppState.uiHiddenAt = System.currentTimeMillis()
@@ -929,10 +932,21 @@ open class MainActivity : Activity() {
         return wakeListener!!
     }
 
+    private fun notifyServiceWake() {
+        try {
+            val i = Intent(this, SyncService::class.java)
+                .setAction("wake_refresh")
+            if (Build.VERSION.SDK_INT >= 26)
+                startForegroundService(i)
+            else startService(i)
+        } catch (_: Exception) {}
+    }
+
     private fun startWakeIfEnabled() {
         if (!wakeEnabled()) {
             wakeListener?.stop()
             AppState.setWakeListening(false)
+            notifyServiceWake()
             return
         }
         if (checkSelfPermission(
@@ -940,11 +954,19 @@ open class MainActivity : Activity() {
                     .RECORD_AUDIO) !=
             android.content.pm.PackageManager
                 .PERMISSION_GRANTED) {
-            // Permission bina wake chalu nahi hoga;
-            // Settings toggle se Allow karwana hoga.
+            // Permission bina wake chalu nahi hoga —
+            // chup-chaap band mat rakho, saaf bolo
+            // (v1.0.10: toggle on dikhta tha, sunta
+            // kuch nahi tha).
             AppState.setWakeListening(false)
+            live("Voice Wake on hai par microphone " +
+                "permission nahi hai — Settings mein " +
+                "Voice Wake off/on karke Allow karo.")
             return
         }
+        // Service wala listener ruke, foreground
+        // wala chale (dono ek saath mic nahi lete).
+        notifyServiceWake()
         ensureWakeListener().start()
     }
 
@@ -954,6 +976,7 @@ open class MainActivity : Activity() {
         if (!on) {
             wakeListener?.stop()
             AppState.setWakeListening(false)
+            notifyServiceWake()
             toast("Voice Wake off — mic nahi " +
                 "sun raha.")
             return
@@ -973,8 +996,7 @@ open class MainActivity : Activity() {
         }
         ensureWakeListener().start()
         toast("Voice Wake on — \"" + wakePhrase() +
-            "\" bolo, phir command. App khula " +
-            "rehne par hi sunega.")
+            "\" bolo, phir command.")
     }
 
     override fun onRequestPermissionsResult(
@@ -3618,19 +3640,42 @@ open class MainActivity : Activity() {
     // wahi se full control (tap=click, long-press=right-click,
     // drag, two-finger scroll, typing). Band karne ka button upar.
     private var secondMonitorViewOpen = false
+    // Kis desktop ne second monitor khola (mac|pc):
+    // frame/input/status usi ko (v1.0.10).
+    private var secondMonitorSource = "mac"
     private var secondMonitorDlg: Dialog? = null
 
     private fun macControlFullscreen(secondMonitor: Boolean = false) {
         if (secondMonitor && secondMonitorViewOpen &&
             secondMonitorDlg?.isShowing == true) return
-        if (!AppState.connected && Hub.ip(this).isBlank()) {
+        val smPc = secondMonitor &&
+            secondMonitorSource == "pc"
+        if (smPc) {
+            if (!AppState.pcConnected &&
+                Hub.pcIp(this).isBlank()) {
+                secondMonitorViewOpen = false
+                toast("Connect to your Windows PC first")
+                return
+            }
+        } else if (!AppState.connected &&
+            Hub.ip(this).isBlank()) {
             // Flag yahan set mat karo: pehle flag set karke return
             // ho jaata tha, phir view kabhi khulta hi nahi tha.
             if (secondMonitor) secondMonitorViewOpen = false
             toast("Connect to your MacBook first"); return
         }
+        // Command usi desktop ko jisne khola (v1.0.10).
+        fun sendSmCmd(action: String,
+                      data: JSONObject): Hub.Result =
+            if (smPc) Hub.sendCommandTo(Hub.pcIp(this),
+                Hub.pcPort(this), Hub.pcPin(this),
+                action, data)
+            else Hub.sendCommandDetailed(this, "desktop",
+                action, data)
         if (secondMonitor) secondMonitorViewOpen = true
-        val status = label("Loading MacBook screen…", 13f, MUTED)
+        val status = label(
+            if (smPc) "Loading Windows PC screen…"
+            else "Loading MacBook screen…", 13f, MUTED)
         var statusOverlay: TextView? = null
         val iv = ImageView(this).apply {
             // Second monitor zoom fix (rn 25 Dec 03:45):
@@ -3669,9 +3714,13 @@ open class MainActivity : Activity() {
         var scrollFlushScheduled = false
         fun sendInputNow(data: JSONObject) {
             inputExec.execute {
-                val r = Hub.sendCommandDetailed(
-                    this, "desktop", "mac_input", data,
-                    connectTimeoutMs = 3000, readTimeoutMs = 6000)
+                val r = if (smPc) Hub.sendCommandTo(
+                        Hub.pcIp(this), Hub.pcPort(this),
+                        Hub.pcPin(this), "mac_input", data)
+                    else Hub.sendCommandDetailed(
+                        this, "desktop", "mac_input", data,
+                        connectTimeoutMs = 3000,
+                        readTimeoutMs = 6000)
                 if (r is Hub.Result.Err) runOnUiThread {
                     if (alive) {
                         // Error frame-hint se turant mit jaata tha:
@@ -4371,11 +4420,9 @@ open class MainActivity : Activity() {
             requestedOrientation = android.content.pm.ActivityInfo
                 .SCREEN_ORIENTATION_UNSPECIFIED
             thread {
-                Hub.sendCommandDetailed(this, "desktop",
-                    "mac_screen_stop", JSONObject())
+                sendSmCmd("mac_screen_stop", JSONObject())
                 if (secondMonitor)
-                    Hub.sendCommandDetailed(this, "desktop",
-                        "second_monitor_phone_status",
+                    sendSmCmd("second_monitor_phone_status",
                         JSONObject().put("state", "closed"))
             }
         }
@@ -4388,14 +4435,12 @@ open class MainActivity : Activity() {
             AppState.secondMonitorViewOpenedAt =
                 System.currentTimeMillis()
             thread {
-                Hub.sendCommandDetailed(this, "desktop",
-                    "second_monitor_phone_status",
+                sendSmCmd("second_monitor_phone_status",
                     JSONObject().put("state", "opened"))
             }
         }
         thread {
-            Hub.sendCommandDetailed(this, "desktop",
-                "mac_screen_start", JSONObject())
+            sendSmCmd("mac_screen_start", JSONObject())
             var since = 0L
             var cursorSince = 0L
             var focusSince = 0L
@@ -4406,7 +4451,12 @@ open class MainActivity : Activity() {
                     runOnUiThread { if (alive) dlg.dismiss() }
                     break
                 }
-                val frame = Hub.getMacFrame(this, since, cursorSince, focusSince)
+                val frame = if (smPc) Hub.getFrameFrom(
+                    Hub.pcIp(this), Hub.pcPort(this),
+                    Hub.pcPin(this), since, cursorSince,
+                    focusSince)
+                else Hub.getMacFrame(this, since,
+                    cursorSince, focusSince)
                 if (frame != null) {
                     val seq = frame.optLong("seq", 0)
                     if (seq > 0) since = seq
@@ -4902,7 +4952,61 @@ open class MainActivity : Activity() {
             val options = GmsBarcodeScannerOptions.Builder()
                 .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
                 .enableAutoZoom().build()
-            GmsBarcodeScanning.getClient(this, options).startScan()
+            val scanner =
+                GmsBarcodeScanning.getClient(this, options)
+            // Pehli baar scanner module phone par
+            // download hona hota hai (v1.0.10): pehle
+            // seedha startScan fail ho jaata tha aur
+            // wajah samajh nahi aati thi. Module na ho
+            // to pehle install maango, phir scan.
+            try {
+                val install = com.google.android.gms
+                    .common.moduleinstall.ModuleInstall
+                    .getClient(this)
+                install.areModulesAvailable(scanner)
+                    .addOnSuccessListener { resp ->
+                        if (resp.areModulesAvailable())
+                            startQrScan(scanner)
+                        else {
+                            toast("Downloading the QR " +
+                                "scanner once…")
+                            install.installModules(
+                                com.google.android.gms
+                                    .common.moduleinstall
+                                    .ModuleInstallRequest
+                                    .newBuilder()
+                                    .addApi(scanner)
+                                    .build())
+                                .addOnSuccessListener {
+                                    startQrScan(scanner) }
+                                .addOnFailureListener {
+                                    toast("QR scanner " +
+                                        "could not " +
+                                        "download. Enter " +
+                                        "the 6-digit " +
+                                        "pairing code " +
+                                        "instead.") }
+                        }
+                    }
+                    .addOnFailureListener {
+                        startQrScan(scanner) }
+            } catch (_: Exception) {
+                startQrScan(scanner)
+            }
+        } catch (e: Exception) {
+            toast("QR scanner unavailable: ${e.message}. " +
+                "Tap Connect and tap Allow on the " +
+                "computer, or enter its 6-digit " +
+                "pairing code instead.")
+        }
+    }
+
+    private fun startQrScan(
+        scanner: com.google.mlkit.vision.codescanner
+            .GmsBarcodeScanner
+    ) {
+        try {
+            scanner.startScan()
                 .addOnSuccessListener { barcode ->
                     val raw = barcode.rawValue.orEmpty()
                     if (raw.isBlank()) toast("QR code was empty")
@@ -5175,8 +5279,11 @@ open class MainActivity : Activity() {
                     "monitor on the Mac again")
             }
             intent.getBooleanExtra("second_monitor", false) -> {
-                // Mac se ek button (rn): view apne aap khule,
-                // phone par tap/Allow na lage.
+                // Desktop se ek button (rn): view apne aap
+                // khule, phone par tap/Allow na lage.
+                secondMonitorSource = intent
+                    .getStringExtra("second_monitor_source")
+                    ?.takeIf { it == "pc" } ?: "mac"
                 handler.postDelayed(
                     { macControlFullscreen(secondMonitor = true) }, 250)
             }
@@ -6160,8 +6267,11 @@ open class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, 0, 0)
         }
-        // Plus ab upar nahi (rn Change 17): WhatsApp ki
-        // tarah neeche input area ke paas, bottom-left.
+        // Plus bottom-right corner mein (rn v1.0.10,
+        // teeno device ek jaise): sabse neeche wali
+        // row mein dahine kone par, resize handle ke
+        // bagal. Neeche jodte hain (resizeStrip ke
+        // saath FrameLayout mein).
         // v4.07 (rn): top close/pencil/three dots nahi.
         // Shelf kahin bhi move + resize (rn 25 Dec): header
         // ya khaali jagah pakad kar screen par kahin bhi
@@ -6265,15 +6375,6 @@ open class MainActivity : Activity() {
         sendRow.addView(dropSendMacBtn)
         sendRow.addView(dropSendPcBtn)
         root.addView(sendRow)
-        // Neeche input-area wali patti: plus bottom-left,
-        // hamesha dikhe (WhatsApp jaisa, rn Change 17).
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(6) }
-            addView(dropPlus)
-        })
         // Symbol neeche bottom se sate hue (rn).
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -6407,7 +6508,13 @@ open class MainActivity : Activity() {
                         .coerceAtLeast(rsStartTotalH)
                     val otherH = (rsStartTotalH - rsStartH)
                         .coerceAtLeast(dp(90))
-                    var scale = (rsStartTotalH + 2f * dy) /
+                    // Bottom-right corner se resize
+                    // (rn v1.0.10): dahine ghaseetna
+                    // (dx) bhi size badhata hai, sirf
+                    // neeche (dy) nahi.
+                    val dx = e.rawX - rsDownX
+                    var scale = (rsStartTotalH + 2f * dy +
+                        dx) /
                         rsStartTotalH.coerceAtLeast(1)
                     val minScale = maxOf(dp(200).toFloat() /
                         rsStartW.coerceAtLeast(1),
@@ -6470,15 +6577,19 @@ open class MainActivity : Activity() {
                 else -> false
             }
         }
-        val resizeStrip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-1, dp(30))
+        val resizeStrip = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(44))
             contentDescription = "Resize Shelf; swipe up to close"
         }
         resizeHandle.setOnTouchListener(resizeTouch)
         resizeStrip.setOnTouchListener(resizeTouch)
-        resizeStrip.addView(resizeHandle)
+        resizeStrip.addView(resizeHandle,
+            FrameLayout.LayoutParams(dp(72), dp(5),
+                Gravity.CENTER))
+        // Plus: bottom-right corner (rn v1.0.10).
+        resizeStrip.addView(dropPlus,
+            FrameLayout.LayoutParams(dp(40), dp(40),
+                Gravity.BOTTOM or Gravity.END))
         root.addView(resizeStrip)
         if (overlayOk) {
             // Asli overlay: WindowManager.addView, Dialog

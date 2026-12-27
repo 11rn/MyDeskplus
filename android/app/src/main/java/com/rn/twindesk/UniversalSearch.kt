@@ -250,7 +250,14 @@ object UniversalSearch {
         val rid = data.optString("requestId")
         val limit = data.optInt("limit", 100).coerceIn(1, 200)
         thread(name = "mydesk-search-reply") {
-            val (list, note) = searchPhone(ctx, q, limit)
+            val (list, note) = try {
+                searchPhone(ctx, q, limit)
+            } catch (e: Exception) {
+                Log.e(TAG, "Phone search failed", e)
+                emptyList<Hit>() to
+                    ("Phone search failed: " +
+                        (e.message ?: "unknown error"))
+            }
             val results = JSONArray()
             list.forEach { h ->
                 results.put(
@@ -313,20 +320,74 @@ object UniversalSearch {
         }
         val root = Environment.getExternalStorageDirectory()
         val full = hasAllFilesAccess()
-        val starts: List<File> = if (full) listOf(root)
-        else listOf(
-            "Download", "Downloads", "DCIM", "Pictures",
-            "Documents", "Movies", "Music", "WhatsApp"
-        ).map { File(root, it) }.filter { it.isDirectory }
         val found = mutableListOf<Hit>()
-        val deadline = System.currentTimeMillis() + 10_000L
+        val seenPaths = HashSet<String>()
+        fun addHit(h: Hit) {
+            if (seenPaths.add(h.path.lowercase()))
+                found.add(h)
+        }
+        // 1) MediaStore pehle (v1.0.10): indexed hai,
+        //    poori storage ghumne se pehle hi aam
+        //    photo/video/document mil jaate hain —
+        //    All Files Access ho tab bhi. Pehle ye
+        //    sirf bina-access par chalta tha aur BFS
+        //    DCIM ke hazaaron file mein atka rehta tha,
+        //    Mac par phone result aata hi nahi tha.
+        try {
+            val uri = MediaStore.Files
+                .getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.RELATIVE_PATH,
+                MediaStore.Files.FileColumns.SIZE
+            )
+            ctx.contentResolver.query(
+                uri, projection,
+                "${MediaStore.Files.FileColumns.DISPLAY_NAME}" +
+                    " LIKE ?",
+                arrayOf("%${tokens.first()}%"),
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext() &&
+                    found.size < limit * 2
+                ) {
+                    val name = cursor.getString(0) ?: continue
+                    if (!matches(name)) continue
+                    val folder = (cursor.getString(1) ?: "")
+                        .trim('/')
+                    val path = if (folder.isBlank()) name
+                    else "$folder/$name"
+                    addHit(Hit(
+                        "phone", Hub.phoneName(ctx),
+                        name, path, folder, false,
+                        cursor.getLong(2)))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore search failed", e)
+        }
+        // 2) Filesystem BFS: aam folder pehle
+        //    (Download/DCIM/Documents...), phir baaki
+        //    storage. Rel path queue ke saath chalta
+        //    hai — har file par canonicalPath (disk
+        //    stat) nahi.
+        val common = listOf(
+            "Download", "Downloads", "DCIM", "Pictures",
+            "Documents", "Movies", "Music", "WhatsApp")
+        val starts: List<Pair<File, String>> =
+            common.map { File(root, it) to it }
+                .filter { it.first.isDirectory } +
+            if (full) listOf(root to "") else emptyList()
+        val deadline = System.currentTimeMillis() + 8_000L
         var visited = 0
-        val queue = ArrayDeque<Pair<File, Int>>()
-        starts.forEach { queue.add(it to 0) }
+        val queue = ArrayDeque<Triple<File, String, Int>>()
+        starts.forEach { queue.add(Triple(it.first, it.second, 0)) }
+        val queuedDirs = HashSet<String>()
         while (queue.isNotEmpty() && found.size < limit * 2) {
             if (System.currentTimeMillis() > deadline) break
             if (visited > 30_000) break
-            val (dir, depth) = queue.removeFirst()
+            val (dir, dirRel, depth) = queue.removeFirst()
+            if (!queuedDirs.add(dirRel.lowercase())) continue
             val children = try {
                 dir.listFiles()
             } catch (_: Exception) {
@@ -335,79 +396,32 @@ object UniversalSearch {
             for (f in children) {
                 visited++
                 if (f.name.startsWith(".")) continue
-                val rel = try {
-                    f.canonicalPath
-                        .removePrefix(root.canonicalPath)
-                        .trim('/')
-                } catch (_: Exception) {
-                    f.name
-                }
+                val rel = if (dirRel.isEmpty()) f.name
+                    else "$dirRel/${f.name}"
                 if (rel == "Android/data" ||
                     rel == "Android/obb" ||
                     rel.startsWith("Android/data/") ||
                     rel.startsWith("Android/obb/")
                 ) continue
+                val isDir = f.isDirectory
                 if (matches(f.name)) {
-                    found.add(
-                        Hit(
-                            device = "phone",
-                            deviceName = Hub.phoneName(ctx),
-                            name = f.name,
-                            path = rel,
-                            folder = rel.substringBeforeLast(
-                                '/', ""),
-                            isDir = f.isDirectory,
-                            size = if (f.isDirectory) -1L
-                            else try {
-                                f.length()
-                            } catch (_: Exception) {
-                                -1L
-                            }
-                        ))
+                    addHit(Hit(
+                        device = "phone",
+                        deviceName = Hub.phoneName(ctx),
+                        name = f.name,
+                        path = rel,
+                        folder = dirRel,
+                        isDir = isDir,
+                        size = if (isDir) -1L
+                        else try {
+                            f.length()
+                        } catch (_: Exception) {
+                            -1L
+                        }))
                     if (found.size >= limit * 2) break
                 }
-                if (f.isDirectory && depth < 7)
-                    queue.add(f to depth + 1)
-            }
-        }
-        if (!full) {
-            // MediaStore se bhi: bina All Files Access
-            // ke photo/video/audio/document ke naam mil
-            // jaate hain, folder RELATIVE_PATH se.
-            try {
-                val uri = MediaStore.Files
-                    .getContentUri("external")
-                val projection = arrayOf(
-                    MediaStore.Files.FileColumns.DISPLAY_NAME,
-                    MediaStore.Files.FileColumns.RELATIVE_PATH,
-                    MediaStore.Files.FileColumns.SIZE
-                )
-                ctx.contentResolver.query(
-                    uri, projection,
-                    "${MediaStore.Files.FileColumns.DISPLAY_NAME}" +
-                        " LIKE ?",
-                    arrayOf("%${q.trim()}%"),
-                    null
-                )?.use { cursor ->
-                    while (cursor.moveToNext() &&
-                        found.size < limit * 2
-                    ) {
-                        val name = cursor.getString(0) ?: continue
-                        if (!matches(name)) continue
-                        val folder = (cursor.getString(1) ?: "")
-                            .trim('/')
-                        val path = if (folder.isBlank()) name
-                        else "$folder/$name"
-                        if (found.any { it.path == path }) continue
-                        found.add(
-                            Hit(
-                                "phone", Hub.phoneName(ctx),
-                                name, path, folder, false,
-                                cursor.getLong(2)))
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "MediaStore search failed", e)
+                if (isDir && depth < 7)
+                    queue.add(Triple(f, rel, depth + 1))
             }
         }
         val sorted = found

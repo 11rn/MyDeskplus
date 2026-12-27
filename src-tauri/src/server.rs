@@ -148,6 +148,13 @@ struct Inner {
     phone_wallpaper: Option<(Vec<u8>, u64)>,
     mirror_frame: Option<(Vec<u8>, u32, u32, u64, u64)>, // data,w,h,at,seq
     mirror_status: Value,
+    // Second Monitor (1.0.10): {active,state,error,
+    // phoneOpen,phoneMessage,at} — state poll me yahi
+    // jata hai, pehle hardcoded stopped tha.
+    second_monitor: Value,
+    // Mac screen frame cache (phone second-monitor /
+    // mac-screen view): (jpeg bytes, seq, at).
+    mac_frame: Option<(Vec<u8>, u64, u64)>,
     // Find Phone (1.0.9): ringing kab tak, aur generation —
     // purana auto-stop timer nayi ring ko band na kare.
     find_phone_until: u64,
@@ -554,6 +561,11 @@ impl Inner {
             phone_wallpaper: None,
             mirror_frame: None,
             mirror_status: json!({"state": "stopped", "message": "", "at": 0}),
+            second_monitor: json!({"active": false,
+                "state": "stopped", "error": "",
+                "phoneOpen": false, "phoneMessage": "",
+                "at": 0}),
+            mac_frame: None,
             find_phone_until: 0,
             find_phone_gen: 0,
             find_phone_result: Value::Null,
@@ -793,6 +805,23 @@ impl Inner {
             // Dusre computer ka code/token adopt karna
             // asal pairing hai (Allow ya sahi code entry).
             self.pc_paired = true;
+            if normalize_code(&self.pc_pairing_code)
+                == normalize_code(&self.pairing_code)
+            {
+                // Dono code ek ho jayein to authenticate
+                // peer ko phone samajh leta tha — phone
+                // token ghuma do (phone dobara Allow
+                // karega, peer connect bacha rahega).
+                let mut next = crate::crypto::new_token();
+                while normalize_code(&next)
+                    == normalize_code(&self.pc_pairing_code)
+                {
+                    next = crate::crypto::new_token();
+                }
+                self.pairing_code = next;
+                self.crypto =
+                    CryptoBox::new(&self.pairing_code);
+            }
         } else if code != self.pairing_code {
             self.pairing_code = code;
             self.crypto = CryptoBox::new(&self.pairing_code);
@@ -2335,6 +2364,68 @@ fn peer_http_json_auth(
     Ok((status, value))
 }
 
+/// Subnet unicast probe (1.0.10): UDP discovery
+/// broadcast hotspot/firewall par ruk jaye to peer
+/// kabhi detected hi nahi hota tha aur candidates me
+/// sirf gateway .1 (phone) bachta tha — Mac<->PC
+/// connect dono taraf fail. Ab Connect par apne /24
+/// ke host parallel TCP probe hote hain (300ms);
+/// jo port 8765 par jawab de wahi candidate banta
+/// hai, aur aage identity guard (peer_slot_ok /
+/// platform + authSlot) galat device ko rokta hai.
+fn subnet_probe_hosts(port: u16) -> Vec<String> {
+    let own = sysinfo::lan_ips();
+    let mut targets: Vec<String> = Vec::new();
+    for ip in own.iter().take(2) {
+        let Ok(addr) = ip.parse::<std::net::Ipv4Addr>()
+        else {
+            continue;
+        };
+        let base = u32::from(addr) & 0xffff_ff00;
+        for host in 1..=254u32 {
+            let cand =
+                std::net::Ipv4Addr::from(base | host).to_string();
+            if !own.contains(&cand) && !targets.contains(&cand) {
+                targets.push(cand);
+            }
+        }
+    }
+    let found = std::sync::Arc::new(
+        std::sync::Mutex::new(Vec::<String>::new()),
+    );
+    let mut handles = Vec::new();
+    for chunk in targets.chunks(64) {
+        let chunk: Vec<String> = chunk.to_vec();
+        let found = found.clone();
+        handles.push(std::thread::spawn(move || {
+            for ip in chunk {
+                let Ok(addr) =
+                    format!("{ip}:{port}").parse::<SocketAddr>()
+                else {
+                    continue;
+                };
+                if TcpStream::connect_timeout(
+                    &addr,
+                    Duration::from_millis(300),
+                )
+                .is_ok()
+                {
+                    if let Ok(mut list) = found.lock() {
+                        list.push(ip);
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let mut out = found.lock().map(|l| l.clone())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
 fn connect_candidates(state: &ServerState, device: &str, ip: &str) -> Vec<String> {
     // Detected IP first, then the last known phone IP, then every
     // subnet gateway .1 (phone-hotspot case, v4.37).
@@ -2634,6 +2725,69 @@ fn voice_start(state: &Arc<ServerState>, wake: bool,
         }
     };
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    // Helper turant mar jaye (mic/speech permission,
+    // recognizer na ho) to jhootha "listening" mat
+    // dikhao — pehle stderr pipe padha hi nahi jata
+    // tha, error gum ho jata tha aur UI sunta hua
+    // dikhta rehta tha.
+    std::thread::sleep(Duration::from_millis(500));
+    match child.try_wait() {
+        Ok(Some(_status)) => {
+            let mut detail = String::new();
+            if let Some(mut err) = stderr {
+                use std::io::Read;
+                let _ = err.read_to_string(&mut detail);
+            }
+            let detail: String = detail
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .last()
+                .unwrap_or("")
+                .chars().take(200).collect();
+            let msg = if detail.is_empty() {
+                "Voice helper stopped right away — allow \
+                 Microphone and Speech Recognition for \
+                 MyDesk Plus in system privacy settings, \
+                 then try again.".to_string()
+            } else {
+                format!(
+                    "Voice helper stopped: {detail} — \
+                     allow Microphone and Speech \
+                     Recognition for MyDesk Plus in \
+                     system privacy settings, then try \
+                     again."
+                )
+            };
+            let mut inner = state.lock();
+            inner.voice_listening = false;
+            inner.voice_wake = false;
+            inner.voice_error = msg.clone();
+            return err_json(500, &msg);
+        }
+        _ => {}
+    }
+    if let Some(err) = stderr {
+        let state3 = state.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(err);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let text = line.trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                let mut inner = state3.lock();
+                inner.voice_error = format!(
+                    "Voice helper: {}",
+                    text.chars().take(200)
+                        .collect::<String>()
+                );
+            }
+        });
+    }
     {
         let mut inner = state.lock();
         inner.voice_child = Some(child);
@@ -2744,7 +2898,39 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
     let mut used_ip = ip.clone();
     let mut last_err = String::new();
     let mut saw_wrong_device = false;
-    for candidate in connect_candidates(state, device, &ip) {
+    let first = connect_candidates(state, device, &ip);
+    // Phase 2 (sirf peer computer): discovery na mila
+    // ho to subnet probe — phone wala address kabhi
+    // candidate nahi banega.
+    let phone_ip = {
+        let inner = state.lock();
+        inner
+            .detected_phone
+            .as_ref()
+            .filter(|d| now_ms() - d.at < 9000)
+            .map(|d| d.ip.clone())
+            .unwrap_or_default()
+    };
+    let phases: Vec<Vec<String>> = if device == "pc" {
+        vec![first.clone(), Vec::new()]
+    } else {
+        vec![first.clone()]
+    };
+    'phases: for (phase, mut candidates) in
+        phases.into_iter().enumerate()
+    {
+        if phase == 1 {
+            if reply.is_some() {
+                break;
+            }
+            candidates = subnet_probe_hosts(port)
+                .into_iter()
+                .filter(|c| {
+                    !first.contains(c) && *c != phone_ip
+                })
+                .collect();
+        }
+        for candidate in candidates {
         match peer_http_json(
             "POST",
             &candidate,
@@ -2769,6 +2955,10 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
                 break;
             }
             Err(e) => last_err = e,
+        }
+            if reply.is_some() {
+                break 'phases;
+            }
         }
     }
     let Some(body) = reply else {
@@ -2796,8 +2986,10 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
                 } else {
                     format!("{peer_name} was not found on this \
                      Wi-Fi. Keep MyDesk Plus open on it on the \
-                     same Wi-Fi, then tap Connect again — or enter \
-                     its 6-digit computer code.")
+                     same Wi-Fi, allow MyDesk Plus in the \
+                     firewall on it (Windows: Private \
+                     network), then tap Connect again — or \
+                     enter its 6-digit computer code.")
                 }});
         }
         // Older phone app without the HTTP endpoint: UDP Allow
@@ -2976,7 +3168,22 @@ fn connect_pc_with_code(
     let mut saw_peer_refused = false;
     let mut saw_wrong_device = false;
     let mut last_err = String::new();
-    for candidate in connect_candidates(state, "pc", &ip) {
+    let first = connect_candidates(state, "pc", &ip);
+    let mut candidates = first.clone();
+    for phase in 0..2 {
+        if phase == 1 {
+            candidates = subnet_probe_hosts(port)
+                .into_iter()
+                .filter(|c| {
+                    !first.contains(c) && *c != phone_ip
+                })
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+        }
+        for candidate in &candidates {
+        let candidate = candidate.clone();
         if !phone_ip.is_empty() && candidate == phone_ip {
             continue;
         }
@@ -3068,6 +3275,7 @@ fn connect_pc_with_code(
                 last_err = format!("answered {status}");
             }
             Err(e) => last_err = e,
+        }
         }
     }
     let mut inner = state.lock();
@@ -4100,8 +4308,19 @@ fn hub_route(
                 return ok_json(json!({"enc": inner.media_enc}));
             }
             "/api/mac-screen" => {
-                // Live Mac screen capture is not ported yet.
-                return not_implemented();
+                // Live screen frame phone ke liye (second
+                // monitor / Mac screen view): encrypted
+                // {seq,state,image(base64 jpeg),message}.
+                // Frame 350ms cache — har poll par naya
+                // screencapture nahi chalega.
+                if auth != Auth::Phone {
+                    return err_json(403, "Connection not allowed");
+                }
+                let since: u64 = req
+                    .query_get("since")
+                    .parse()
+                    .unwrap_or(0);
+                return mac_screen_frame(state, since);
             }
             "/update/version" => {
                 // No phone payload is bundled with the Tauri build yet;
@@ -5403,6 +5622,8 @@ const PHONE_COMMANDS: &[&str] = &[
     "notification_reply",
     "notification_dismiss",
     "open_second_monitor_permissions",
+    "second_monitor_open",
+    "second_monitor_close",
     "set_call_control",
     "volume_set",
     "mac_wallpaper",
@@ -6015,6 +6236,31 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             drop(inner);
             state.notify();
         }
+        // Second Monitor phone ack: {state, diag} —
+        // phone khula ya permission ruki, asal haalat
+        // state poll me dikhegi.
+        "second_monitor_phone_status" => {
+            let st = data.get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars().take(40).collect::<String>();
+            let mut inner = state.lock();
+            let open = st == "open" || st == "opened"
+                || st == "showing";
+            inner.second_monitor["phoneOpen"] = json!(open);
+            inner.second_monitor["phoneMessage"] = json!(
+                if open {
+                    "Phone is showing this computer's screen"
+                        .to_string()
+                } else if st.is_empty() {
+                    String::new()
+                } else {
+                    format!("Phone reported: {st}")
+                });
+            inner.second_monitor["at"] = json!(now_ms());
+            drop(inner);
+            state.notify();
+        }
         // Universal Search phone jawab: {id, results, error}.
         "file_search_result" => {
             let id = data.get("id").and_then(|v| v.as_str())
@@ -6530,13 +6776,44 @@ fn send_presentation_key(key: &str) -> (bool, String) {
     }
 }
 
+/// Phone storage listing cap: bahut bade folder me
+/// hazaaron entry UI ko slow kar deti thi. Folder
+/// pehle, phir naam — pehle 1000, baaki truncated
+/// flag ke saath saaf bataya jata hai.
+fn cap_phone_files(files: Value) -> (Value, bool) {
+    let Some(list) = files.as_array() else {
+        return (json!([]), false);
+    };
+    if list.len() <= 1000 {
+        return (files, false);
+    }
+    let mut sorted = list.clone();
+    sorted.sort_by(|a, b| {
+        let ad = a.get("dir").and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let bd = b.get("dir").and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        bd.cmp(&ad).then(
+            a.get("name").and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_lowercase()),
+        )
+    });
+    sorted.truncate(1000);
+    (Value::Array(sorted), true)
+}
+
 // ------------------------------------------------- Universal Search
 
 /// Search seema saaf hai: poori disk scan nahi — sirf aam
 /// folder (Downloads, Documents, Desktop), depth 4 tak,
 /// zyada se zyada 20000 entry aur 50 result har device par.
 const SEARCH_LIMIT_NOTE: &str = "Searches Downloads, Documents \
-    and Desktop only (folders up to 4 levels deep, first 50 \
+    and Desktop only (folders up to 4 levels deep, best 50 \
     matches per device) — not the whole disk.";
 
 fn search_roots() -> Vec<PathBuf> {
@@ -6549,69 +6826,136 @@ fn search_roots() -> Vec<PathBuf> {
 }
 
 fn search_local_files(query: &str) -> (Vec<Value>, u64, bool) {
-    let needle = query.trim().to_ascii_lowercase();
-    let mut results: Vec<Value> = Vec::new();
+    // Relevance (rn, 1.0.10): pehle DFS stack tha — ek
+    // bhaari folder (Downloads ke andar node_modules
+    // jaisi tree) 20000-entry seema kha jata tha aur
+    // Documents/Desktop tak search pahunchti hi nahi
+    // thi, isliye "dark" naam ki file nahi milti thi.
+    // Ab: teeno roots bari-bari (round-robin BFS,
+    // pehle upar ke level), seema 60000 entry, match
+    // 500 tak ikatthe karke relevance se sort —
+    // exact naam > naam ki shuruaat > beech me match,
+    // phir chhota naam. Sirf pehle 50 dikhte hain.
+    let needle = query.trim().to_lowercase();
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    let mut scored: Vec<(u32, usize, Value)> = Vec::new();
     let mut scanned: u64 = 0;
     let mut truncated = false;
     if needle.is_empty() {
-        return (results, scanned, truncated);
+        return (Vec::new(), scanned, truncated);
     }
-    // (folder, depth) stack; hidden/system bhaari folder chhodo.
-    let mut stack: Vec<(PathBuf, u32)> =
-        search_roots().into_iter().map(|r| (r, 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        if results.len() >= 50 || scanned >= 20_000 {
-            truncated = true;
+    // Har root ki apni queue; bari-bari ek folder each,
+    // taaki ek root dusre ko bhukha na rakhe.
+    let mut queues: Vec<std::collections::VecDeque<(PathBuf, u32)>> =
+        search_roots()
+            .into_iter()
+            .map(|r| {
+                let mut q = std::collections::VecDeque::new();
+                q.push_back((r, 0u32));
+                q
+            })
+            .collect();
+    'outer: loop {
+        let mut progressed = false;
+        for queue in queues.iter_mut() {
+            let Some((dir, depth)) = queue.pop_front() else {
+                continue;
+            };
+            progressed = true;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                scanned += 1;
+                if scanned > 60_000 {
+                    truncated = true;
+                    break 'outer;
+                }
+                let name =
+                    entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.')
+                    || ["node_modules", "Library", "AppData"]
+                        .contains(&name.as_str())
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let is_dir = entry
+                    .file_type()
+                    .map(|t| t.is_dir())
+                    .unwrap_or(false);
+                let lower = name.to_lowercase();
+                // Poora phrase mile, ya har shabd naam me
+                // ho (multi-word query) — dono chalega.
+                let phrase_at = lower.find(&needle);
+                let all_words = words.len() > 1
+                    && words.iter().all(|w| lower.contains(w));
+                if phrase_at.is_some() || all_words {
+                    let stem = lower
+                        .rsplit_once('.')
+                        .map(|(a, _)| a)
+                        .unwrap_or(&lower);
+                    let rank = if stem == needle {
+                        0
+                    } else if lower.starts_with(&needle) {
+                        1
+                    } else if phrase_at.is_some() {
+                        2
+                    } else {
+                        3
+                    };
+                    if scored.len() < 500 {
+                        let size = if is_dir {
+                            0
+                        } else {
+                            entry
+                                .metadata()
+                                .map(|m| m.len())
+                                .unwrap_or(0)
+                        };
+                        scored.push((
+                            rank,
+                            name.chars().count(),
+                            json!({
+                                "name": name,
+                                "folder": dir.display().to_string(),
+                                "path": path.display().to_string(),
+                                "size": size,
+                                "dir": is_dir,
+                            }),
+                        ));
+                    } else {
+                        truncated = true;
+                    }
+                }
+                if is_dir && depth < 4 {
+                    queue.push_back((path, depth + 1));
+                }
+            }
+        }
+        if !progressed {
             break;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            scanned += 1;
-            if scanned > 20_000 {
-                truncated = true;
-                break;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.')
-                || ["node_modules", "Library", "AppData"]
-                    .contains(&name.as_str())
-            {
-                continue;
-            }
-            let path = entry.path();
-            let is_dir = entry
-                .file_type()
-                .map(|t| t.is_dir())
-                .unwrap_or(false);
-            if name.to_ascii_lowercase().contains(&needle)
-                && results.len() < 50
-            {
-                let size = if is_dir {
-                    0
-                } else {
-                    entry.metadata().map(|m| m.len()).unwrap_or(0)
-                };
-                results.push(json!({
-                    "name": name,
-                    "folder": dir.display().to_string(),
-                    "path": path.display().to_string(),
-                    "size": size,
-                    "dir": is_dir,
-                }));
-            }
-            if is_dir && depth < 4 {
-                stack.push((path, depth + 1));
-            }
-        }
     }
-    results.sort_by(|a, b| {
-        a.get("name").and_then(|n| n.as_str()).unwrap_or("")
-            .to_ascii_lowercase()
-            .cmp(&b.get("name").and_then(|n| n.as_str())
-                .unwrap_or("").to_ascii_lowercase())
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(
+            a.2.get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(
+                    &b.2.get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_lowercase(),
+                ),
+        )
     });
+    if scored.len() > 50 {
+        truncated = true;
+    }
+    let results: Vec<Value> =
+        scored.into_iter().take(50).map(|(_, _, v)| v).collect();
     (results, scanned, truncated)
 }
 
@@ -6748,7 +7092,8 @@ fn universal_search(state: &Arc<ServerState>, query: &str) -> Value {
                     "results": [], "error": e,
                 });
             }
-            let deadline = now_ms() + 9_000;
+            let needle = query.trim().to_lowercase();
+            let deadline = now_ms() + 12_000;
             loop {
                 {
                     let inner = state.lock();
@@ -6765,12 +7110,27 @@ fn universal_search(state: &Arc<ServerState>, query: &str) -> Value {
                             .and_then(|r| r.as_array())
                             .map(|list| {
                                 list.iter()
-                                    .take(50)
+                                    .take(200)
                                     .filter_map(|r| {
                                         let name = r
                                             .get("name")
                                             .and_then(|n| n.as_str())?;
                                         if name.is_empty() {
+                                            return None;
+                                        }
+                                        // Relevance: phone se
+                                        // aaya unrelated result
+                                        // (naam me query hi
+                                        // nahi) yahan ruk jaye.
+                                        let lower =
+                                            name.to_lowercase();
+                                        if !lower.contains(&needle)
+                                            && !needle
+                                                .split_whitespace()
+                                                .all(|w| {
+                                                    lower.contains(w)
+                                                })
+                                        {
                                             return None;
                                         }
                                         Some(json!({
@@ -6795,6 +7155,7 @@ fn universal_search(state: &Arc<ServerState>, query: &str) -> Value {
                                                 .unwrap_or(false),
                                         }))
                                     })
+                                    .take(50)
                                     .collect()
                             })
                             .unwrap_or_default();
@@ -7364,6 +7725,243 @@ fn capture_screenshot() -> Result<PathBuf, String> {
 }
 
 
+
+// ------------------------------------------------------- Second Monitor
+// Sach ye hai (rn ko saaf batana hai): phone par is
+// computer ki live screen full-screen dikhti hai aur
+// phone se control hota hai — yehi rasta Android app
+// pehle se samajhta hai (second_monitor_open command +
+// /api/mac-screen frame). Asal alag virtual display
+// (Mac window kheench kar dusri screen par) ke liye
+// macOS ka private CGVirtualDisplay / display driver
+// chahiye jo is build me nahi hai; Windows par bhi
+// virtual display driver (IddCx) lagega. Isliye yahan
+// jhootha "virtual display ban gaya" nahi kaha jata.
+
+fn second_monitor_set(state: &Arc<ServerState>, on: bool)
+    -> Response
+{
+    if !on {
+        let _ = queue_command(
+            state, "second_monitor_close", json!({}), "phone",
+        );
+        let mut inner = state.lock();
+        inner.second_monitor = json!({
+            "active": false, "state": "stopped",
+            "error": "", "phoneOpen": false,
+            "phoneMessage": "", "at": now_ms(),
+        });
+        let sm = inner.second_monitor.clone();
+        drop(inner);
+        state.notify();
+        return ok_json(json!({"ok": true,
+            "secondMonitor": sm,
+            "message": "Second monitor is off"}));
+    }
+    if !state.lock().phone_connected() {
+        let msg = "Phone is not connected — connect it \
+                   on the same Wi-Fi first, then tap \
+                   Second Monitor again.";
+        let mut inner = state.lock();
+        inner.second_monitor = json!({
+            "active": false, "state": "stopped",
+            "error": msg, "phoneOpen": false,
+            "phoneMessage": "", "at": now_ms(),
+        });
+        let sm = inner.second_monitor.clone();
+        return ok_json(json!({"ok": false, "error": msg,
+            "secondMonitor": sm}));
+    }
+    // Pehle ek frame pakka lo — Screen Recording
+    // permission na ho to phone kholne se pehle yahin
+    // saaf error mile, khaali kaali screen nahi.
+    if let Err(e) = capture_screen_jpeg() {
+        let mut inner = state.lock();
+        inner.second_monitor = json!({
+            "active": false, "state": "stopped",
+            "error": e, "phoneOpen": false,
+            "phoneMessage": "", "at": now_ms(),
+        });
+        let sm = inner.second_monitor.clone();
+        return ok_json(json!({"ok": false, "error": e,
+            "secondMonitor": sm}));
+    }
+    match queue_command(
+        state, "second_monitor_open", json!({}), "phone",
+    ) {
+        Ok(_) => {
+            let mut inner = state.lock();
+            inner.second_monitor = json!({
+                "active": true, "state": "active",
+                "error": "", "phoneOpen": false,
+                "phoneMessage":
+                    "Opening full screen on the phone…",
+                "at": now_ms(),
+            });
+            let sm = inner.second_monitor.clone();
+            drop(inner);
+            state.notify();
+            ok_json(json!({"ok": true,
+                "secondMonitor": sm,
+                "message": "Second monitor is on — the \
+                    phone shows this computer's screen \
+                    full screen. It is a live view of \
+                    this screen, not a separate virtual \
+                    display."}))
+        }
+        Err(e) => ok_json(json!({"ok": false,
+            "error": e,
+            "secondMonitor": state.lock()
+                .second_monitor.clone()})),
+    }
+}
+
+/// Is computer ki screen ka chhota JPEG frame.
+/// Mac: screencapture + sips resize. Windows:
+/// PowerShell se scaled JPEG. Permission na ho to
+/// saaf error.
+fn capture_screen_jpeg() -> Result<Vec<u8>, String> {
+    let dir = sysinfo::cache_dir().join("mac-screen");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!(
+        "frame-{}-{}.jpg",
+        std::process::id(),
+        crate::crypto::random_hex(3)
+    ));
+    let path_str = path.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        let ok = matches!(
+            sysinfo::run_capture_input(
+                "screencapture",
+                &["-x", "-t", "jpg", &path_str],
+                None, 10_000,
+            ),
+            Some((_, true))
+        );
+        if !ok {
+            let _ = std::fs::remove_file(&path);
+            return Err(
+                "Screen could not be captured — allow \
+                 MyDesk Plus in System Settings > \
+                 Privacy & Security > Screen Recording \
+                 on this Mac, then tap Second Monitor \
+                 again.".to_string(),
+            );
+        }
+        // Badi Retina frame phone par bhaari padegi:
+        // 1440px tak chhoti karo (sips macOS me hai).
+        let _ = sysinfo::run_capture_input(
+            "sips",
+            &["-Z", "1440", "-s", "formatOptions", "70",
+              &path_str],
+            None, 10_000,
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let esc = path_str.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             Add-Type -AssemblyName System.Drawing; \
+             $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+             $scale=[Math]::Min(1.0,1440.0/$b.Width); \
+             $w=[int]($b.Width*$scale); $h=[int]($b.Height*$scale); \
+             $src=New-Object System.Drawing.Bitmap($b.Width,$b.Height); \
+             $g=[System.Drawing.Graphics]::FromImage($src); \
+             $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); \
+             $dst=New-Object System.Drawing.Bitmap($src,$w,$h); \
+             $dst.Save('{esc}',[System.Drawing.Imaging.ImageFormat]::Jpeg); \
+             $g.Dispose(); $src.Dispose(); $dst.Dispose()"
+        );
+        let ok = matches!(
+            sysinfo::run_capture_input(
+                "powershell",
+                &["-NoProfile", "-Command", &script],
+                None, 15_000,
+            ),
+            Some((_, true))
+        );
+        if !ok {
+            let _ = std::fs::remove_file(&path);
+            return Err(
+                "Screen could not be captured on this \
+                 PC — try again with the desktop in \
+                 front.".to_string(),
+            );
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        return Err(
+            "Second monitor screen capture is not \
+             available on this platform.".to_string(),
+        );
+    }
+    let bytes = std::fs::read(&path).unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+    if bytes.len() < 1024 {
+        return Err(
+            "Screen capture came out empty — on Mac, \
+             allow MyDesk Plus in System Settings > \
+             Privacy & Security > Screen Recording, \
+             then try again.".to_string(),
+        );
+    }
+    Ok(bytes)
+}
+
+/// GET /api/mac-screen?since=<seq> — phone ko encrypted
+/// frame. since wahi ho aur cache taaza ho to bina
+/// image ke jawab (phone purani frame rakhega).
+fn mac_screen_frame(state: &Arc<ServerState>, since: u64)
+    -> Response
+{
+    let cached = {
+        let inner = state.lock();
+        inner.mac_frame.clone()
+    };
+    if let Some((bytes, seq, at)) = &cached {
+        if now_ms().saturating_sub(*at) < 350 {
+            let crypto = state.lock().crypto.clone();
+            let payload = if *seq == since {
+                json!({"seq": seq, "state": "active",
+                       "image": "", "message": ""})
+            } else {
+                json!({"seq": seq, "state": "active",
+                    "image": crate::tools::encode_base64(bytes),
+                    "message": ""})
+            };
+            return ok_json(json!({
+                "enc": crypto.enc_obj(&payload)
+            }));
+        }
+    }
+    match capture_screen_jpeg() {
+        Ok(bytes) => {
+            let seq = now_ms();
+            let crypto = {
+                let mut inner = state.lock();
+                inner.mac_frame =
+                    Some((bytes.clone(), seq, seq));
+                inner.crypto.clone()
+            };
+            let payload = json!({"seq": seq,
+                "state": "active",
+                "image": crate::tools::encode_base64(&bytes),
+                "message": ""});
+            ok_json(json!({"enc": crypto.enc_obj(&payload)}))
+        }
+        Err(e) => {
+            let crypto = state.lock().crypto.clone();
+            let payload = json!({"seq": since,
+                "state": "error", "image": "",
+                "message": e});
+            ok_json(json!({"enc": crypto.enc_obj(&payload)}))
+        }
+    }
+}
+
 // ------------------------------------------------------------- OCR
 // Photo se text: jo asal OCR rasta is machine par ho wahi —
 // macOS Vision (swift ho to) ya tesseract, Windows par
@@ -7374,6 +7972,64 @@ fn run_ocr(image: &Path) -> Result<(String, &'static str), String> {
     let path_str = image.to_string_lossy().to_string();
     #[cfg(target_os = "macos")]
     {
+        // 0) Apple Vision JXA (osascript) se — macOS me
+        //    pehle se hai, Xcode Command Line Tools nahi
+        //    chahiye. Pehle sirf `swift` rasta tha, jo
+        //    CLT na ho to har baar fail hota tha.
+        {
+            let esc = path_str
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let jxa = format!(
+                "ObjC.import('Foundation'); \
+                 ObjC.import('AppKit'); \
+                 ObjC.import('Vision'); \
+                 ObjC.import('ImageIO'); \
+                 function out(s) {{ var d = $.NSString.alloc.\
+                 initWithUTF8String(s + '\\n').\
+                 dataUsingEncoding($.NSUTF8StringEncoding); \
+                 $.NSFileHandle.fileHandleWithStandardOutput.\
+                 writeData(d); }} \
+                 var url = $.NSURL.fileURLWithPath(\"{esc}\"); \
+                 var src = $.CGImageSourceCreateWithURL(url, null); \
+                 if (!src) throw new Error('bad image'); \
+                 var cg = $.CGImageSourceCreateImageAtIndex(src, 0, null); \
+                 if (!cg) throw new Error('bad image'); \
+                 var req = $.VNRecognizeTextRequest.alloc.init; \
+                 req.recognitionLevel = 0; \
+                 req.usesLanguageCorrection = true; \
+                 var handler = $.VNImageRequestHandler.alloc.\
+                 initWithCGImageOptions(cg, $.NSDictionary.dictionary); \
+                 var err = Ref(); \
+                 var ok = handler.performRequestsError([req], err); \
+                 if (!ok) throw new Error(ObjC.unwrap(err[0].localizedDescription)); \
+                 var lines = []; \
+                 var results = req.results; \
+                 for (var i = 0; i < results.count; i++) {{ \
+                   var cand = results.objectAtIndex(i).topCandidates(1); \
+                   if (cand.count > 0) lines.push(\
+                     ObjC.unwrap(cand.objectAtIndex(0).string)); }} \
+                 out(lines.join('\\n'));"
+            );
+            if let Some((out, true)) =
+                sysinfo::run_capture_input(
+                    "osascript",
+                    &["-l", "JavaScript", "-e", &jxa],
+                    None, 60_000,
+                )
+            {
+                let text = out.trim().to_string();
+                if !text.is_empty() {
+                    return Ok((text, "Apple Vision"));
+                }
+                return Err(
+                    "No text was found in this photo \
+                     (Apple Vision read it, but found no \
+                     words). Try a clearer, straight \
+                     photo.".to_string(),
+                );
+            }
+        }
         // 1) Apple Vision framework (swift command-line tools
         //    hon to). Script file me likh kar chalao.
         let script = r#"
@@ -7434,11 +8090,10 @@ do {
             );
         }
         Err(
-            "OCR is not available on this Mac yet — Apple \
-             Vision needs the Xcode Command Line Tools \
-             (run: xcode-select --install in Terminal), or \
-             install Tesseract (brew install tesseract). \
-             Then try again.".to_string(),
+            "OCR could not run on this Mac — Apple \
+             Vision did not answer. Try a JPG or PNG \
+             photo; if it still fails, restart MyDesk \
+             Plus and try again.".to_string(),
         )
     }
     #[cfg(target_os = "windows")]
@@ -7459,10 +8114,18 @@ do {
              $stream=Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); \
              $decoder=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]); \
              $bitmap=Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); \
+             if($bitmap.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8){{ \
+               $bitmap=[Windows.Graphics.Imaging.SoftwareBitmap]::Convert($bitmap,[Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8) }}; \
              $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); \
+             if($null -eq $engine){{ $lang=New-Object Windows.Globalization.Language('en-US'); \
+               $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang) }}; \
              if($null -eq $engine){{ throw 'No OCR language is installed on this PC' }}; \
              $result=Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]); \
              $result.Text"
+        );
+        let script = format!(
+            "try {{ {script} }} catch {{ \
+             [Console]::Out.WriteLine(\"OCRERROR: $($_.Exception.Message)\"); exit 1 }}"
         );
         match sysinfo::run_capture_input(
             "powershell",
@@ -7481,6 +8144,17 @@ do {
                     Ok((text, "Windows OCR"))
                 }
             }
+            Some((out, false)) => Err(format!(
+                "OCR could not run on this PC ({}) — \
+                 Windows OCR needs an OCR language pack \
+                 (Settings > Time & language > Language \
+                 > add Hindi/English with OCR), then \
+                 try again.",
+                out.trim()
+                    .trim_start_matches("OCRERROR:")
+                    .trim()
+                    .chars().take(200).collect::<String>()
+            )),
             _ => Err(
                 "OCR could not run on this PC — Windows OCR \
                  needs an OCR language pack (Settings > Time \
@@ -8562,8 +9236,7 @@ fn local_state(state: &Arc<ServerState>) -> Value {
             "text": inner.voice_text,
             "error": inner.voice_error,
         },
-        "secondMonitor": {"active": false, "state": "stopped",
-                          "message": "", "error": ""},
+        "secondMonitor": inner.second_monitor,
         "detectedDevice": detected_phone,
         "apps": {
             "count": inner.phone_apps.get("apps")
@@ -10045,10 +10718,53 @@ fn local_route2(
             // Storage load ho — turant error nahi, request
             // queue karke background service ke jawab ka
             // intezaar karo (neeche retry loop).
+            // 1.0.10 cache: wahi path ki 60s se taaza
+            // listing turant, refresh peeche queue —
+            // dobara kholne par intezaar nahi.
             let _ = connected;
+            {
+                let inner = state.lock();
+                let at = inner.phone_files.get("at")
+                    .and_then(|a| a.as_u64()).unwrap_or(0);
+                let got_path = inner.phone_files.get("path")
+                    .and_then(|p| p.as_str()).unwrap_or("")
+                    .trim_matches('/').to_string();
+                let err = inner.phone_files.get("error")
+                    .and_then(|e| e.as_str()).unwrap_or("")
+                    .to_string();
+                if at > 0
+                    && now_ms().saturating_sub(at) < 60_000
+                    && got_path == req_path.trim_matches('/')
+                    && err.is_empty()
+                {
+                    let got = inner.phone_files.clone();
+                    drop(inner);
+                    let _ = queue_command(
+                        state, "phone_files_request",
+                        json!({"path": req_path}), "phone",
+                    );
+                    let files = got.get("files").cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let (files, truncated) =
+                        cap_phone_files(files);
+                    return ok_json(json!({
+                        "ok": true, "connected": true,
+                        "cached": true,
+                        "truncated": truncated,
+                        "files": files,
+                        "path": got.get("path").cloned()
+                            .unwrap_or_else(|| json!(req_path)),
+                        "needsAllFilesAccess": got
+                            .get("needsAllFilesAccess")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        "error": "",
+                    }));
+                }
+            }
             // Ask the phone, wait for its phone_files reply (retry a
             // few times like server.js; Bluetooth can be slow).
-            for attempt in 0..3 {
+            for attempt in 0..2 {
                 let since = state
                     .lock()
                     .phone_files
@@ -10061,7 +10777,7 @@ fn local_route2(
                     json!({"path": req_path}),
                     "phone",
                 );
-                let wait_ms = [6000, 10000, 12000][attempt];
+                let wait_ms = [9000, 9000][attempt];
                 let deadline = now_ms() + wait_ms;
                 loop {
                     {
@@ -10085,11 +10801,17 @@ fn local_route2(
                                 .and_then(|e| e.as_str())
                                 .unwrap_or("")
                                 .to_string();
+                            let (files, truncated) =
+                                cap_phone_files(
+                                    got.get("files").cloned()
+                                        .unwrap_or_else(|| json!([])),
+                                );
                             return ok_json(json!({
                                 "ok": error.is_empty(),
                                 "connected": true,
-                                "files": got.get("files").cloned()
-                                    .unwrap_or_else(|| json!([])),
+                                "cached": false,
+                                "truncated": truncated,
+                                "files": files,
                                 "path": got.get("path").cloned()
                                     .unwrap_or_else(|| json!(req_path)),
                                 "needsAllFilesAccess": got
@@ -10975,8 +11697,13 @@ fn local_route2(
     // Known-but-not-ported endpoints: clean honest error, never a
     // fake success. (Second monitor / Mac screen /
     // browser engine / in-app update / lock toggle / screenshot.)
+    if p == "/api/local/second-monitor" {
+        let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+        let on = d.get("on").and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        return second_monitor_set(state, on);
+    }
     let stub_paths = [
-        "/api/local/second-monitor",
         "/api/local/device-file-share",
         "/api/local/lock-toggle",
         "/api/browser/open",
