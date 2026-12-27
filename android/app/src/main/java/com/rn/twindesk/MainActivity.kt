@@ -30,7 +30,7 @@ import kotlin.concurrent.thread
 
 open class MainActivity : Activity() {
     companion object {
-        // Drop overlay WindowManager se juda hai, activity se
+        // Shelf overlay WindowManager se juda hai, activity se
         // nahi (rn repeat: sirf app open par work karta tha).
         // Activity band/home ho jaye, shelf doosri app/home
         // par bhi rehti hai; shake service yahin se band kare.
@@ -93,7 +93,6 @@ open class MainActivity : Activity() {
     private lateinit var connectHint: TextView
     private lateinit var connectBtn: Button
     private var headerLogo: ImageView? = null
-    private var settingsGearBtn: Button? = null
     private var connectPanelOpen = false
     private var macLocked = false
     private var pcLocked = false
@@ -166,6 +165,10 @@ open class MainActivity : Activity() {
     private var clipSwitch: Switch? = null
     private var connDevicesSub: TextView? = null
     private var bottomNavView: View? = null
+    private var headerView: View? = null
+    private var bottomNavHost: LinearLayout? = null
+    private var browserSection: BrowserSection? = null
+    private var browserHost: FrameLayout? = null
     private var aboutDlg: AlertDialog? = null
     private var aboutStatusTv: TextView? = null
     private var devicesDlg: AlertDialog? = null
@@ -249,7 +252,7 @@ open class MainActivity : Activity() {
         AppState.setLiveStatus(msg, hold = true); refreshUi()
     }
 
-    // Direct share shortcuts (rn): Send to Drop / Send to
+    // Direct share shortcuts (rn): Send to Shelf / Send to
     // Mac share sheet mein alag-alag, submenu nahi.
     private fun publishShareShortcuts() {
         if (android.os.Build.VERSION.SDK_INT < 25) return
@@ -272,7 +275,7 @@ open class MainActivity : Activity() {
                         .putExtra("share_target", target))
                     .build()
             sm.dynamicShortcuts = listOf(
-                shortcut("send_to_drop", "Send to Drop",
+                shortcut("send_to_drop", "Send to Shelf",
                     "com.rn.twindesk.category.DROP", "drop"),
                 shortcut("send_to_mac", "Send to Mac",
                     "com.rn.twindesk.category.MAC", "mac"))
@@ -280,18 +283,18 @@ open class MainActivity : Activity() {
     }
 
     private var dropOnly = false
-    // DropActivity (alag task) hamesha sirf Drop kholti hai;
+    // DropActivity (alag task) hamesha sirf Shelf kholti hai;
     // MainActivity ka task saamne kabhi nahi aata (rn repeat:
-    // app khulta tha, phir uske upar Drop).
+    // app khulta tha, phir uske upar Shelf).
     open fun dropOnlyLaunch(): Boolean =
         intent?.getBooleanExtra("open_drop", false) == true
 
     override fun onCreate(savedInstanceState: Bundle?) {
 
         super.onCreate(savedInstanceState)
-        // Shake Drop (rn): sirf Drop shelf, poora app
+        // Shake Shelf (rn): sirf Shelf, poora app
         // peeche nahi khulega. Translucent khaali screen
-        // par mini Drop, band karte hi activity finish.
+        // par mini Shelf, band karte hi activity finish.
         if (dropOnlyLaunch()) {
             dropOnly = true
             window.setBackgroundDrawable(
@@ -344,7 +347,10 @@ open class MainActivity : Activity() {
         // dab kar "1 Mac + 1..." cut ho raha tha. Ab naam
         // apni line, tagline dusri, pill teesri line mein
         // pura wrap-content — koi text cut/ellipsize nahi.
-        titleRow.addView(label("MyDesk Plus", 20f, INK, true).apply {
+        // Title bar ka naam exact (rn sudhaar):
+        // "MyDesk Plus by RN" — Browser screen par
+        // header hi hide rehta hai, naam wahan nahi.
+        titleRow.addView(label("MyDesk Plus by RN", 20f, INK, true).apply {
             maxLines = 1
         })
         titles.addView(titleRow)
@@ -361,42 +367,29 @@ open class MainActivity : Activity() {
         }
         titles.addView(connPill)
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-        // Settings phone status ke right side (rn); top bar
-        // Home/Browser/Settings gaya, home window saamne.
-        // Settings symbol Mac jaisa hi ⚙️ (mydesk-rebuild
-        // dash-gear, rang #E2E8F0) — rn: peeche grey box /
-        // koi alag background nahi, sirf symbol.
-        settingsGearBtn = Button(this).apply {
-            text = "⚙️"; isAllCaps = false; textSize = 22f
-            setTextColor(AppTheme.gear(this@MainActivity))
-            background = android.graphics.drawable.ColorDrawable(
-                Color.TRANSPARENT)
-            stateListAnimator = null
-            minWidth = 0; minHeight = 0
-            minimumWidth = 0; minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            contentDescription = "Settings"
-            setOnClickListener {
-                showPage(if (pageIdx == 1) 0 else 1)
-            }
-        }
-        header.addView(settingsGearBtn,
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                leftMargin = dp(4)
-            })
+        headerView = header
         root.addView(header)
-        // Android browser option hata diya (rn); Mac browser rahega.
+        // Browser Android par wapas (rn naya rule):
+        // teesra tab, usi window ka section (page 2),
+        // asal WebView. Dashboard/Tools mein duplicate
+        // Browser shortcut nahi hai.
         val home = buildHome(); val settings = buildSettings()
-        pages = listOf(home, settings)
+        val browserPage = FrameLayout(this).apply {
+            setBackgroundColor(BG)
+        }
+        browserHost = browserPage
+        pages = listOf(home, settings, browserPage)
         val pageHost = FrameLayout(this)
         pages.forEach { pageHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
-        // Bottom nav (v6.05 rn): sirf Dashboard + Tools,
-        // hamesha neeche. Tools ke andar PDF/Image Tool.
-        bottomNavView = BottomNav.build(this, "dashboard",
-            onDashboard = { showPage(0) },
-            onTools = { openTools() })
-        root.addView(bottomNavView)
+        // Bottom nav (rn): Dashboard, Tools, Browser,
+        // Settings — isi order mein, hamesha neeche.
+        // Upar alag Settings gear nahi hai.
+        bottomNavHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        root.addView(bottomNavHost)
+        paintBottomNav()
         setContentView(root)
         // Theme badalne par recreate ke baad Settings
         // wahin khuli mile jahan switch dabaya tha.
@@ -406,6 +399,7 @@ open class MainActivity : Activity() {
             showPage(1)
         } else showPage(0)
         AppState.addListener(stateListener)
+        MyDeskWidgetProvider.ensureHook(this)
         handleIntent(intent)
         requestBasicPermissions()
         // Auto sync dono (rn): paired ho to sync khud start; paired
@@ -416,11 +410,14 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        browserSection?.onPause()
         AppState.uiVisible = false
         AppState.uiHiddenAt = System.currentTimeMillis()
         super.onPause()
     }
     override fun onDestroy() {
+        browserSection?.destroy()
+        browserSection = null
         AppState.uiVisible = false
         AppState.uiHiddenAt = System.currentTimeMillis()
         AppState.removeListener(stateListener)
@@ -434,6 +431,7 @@ open class MainActivity : Activity() {
         // Wi-Fi auto-connect (rn): app khulte hi service
         // discovery/reconnect try karegi.
         if (!dropOnly) startSync()
+        browserSection?.onResume()
         captureClipboardToHistory()
         // App khulte hi listener juda hai ya nahi pakdo — access
         // on ho par listener mara ho to dobara bind karwao.
@@ -445,7 +443,7 @@ open class MainActivity : Activity() {
     // rn v4.07 clipboard change cancel — naya sync nahi).
     private fun captureClipboardToHistory() {
         try {
-            if (!AppState.getBool(this, "clipboard_sync", true)) return
+            if (!AppState.autoClipboardSyncEnabled(this)) return
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)?.coerceToText(this)?.toString()
@@ -466,6 +464,37 @@ open class MainActivity : Activity() {
     // Tools kholna ek hi rasta: bottom nav tap ho ya
     // dashboard par right-se-left swipe (v1.0.9 rn).
     // ToolsHub ka content right se slide hokar aata hai.
+    /** Bottom tab dobara banao taaki active tab sahi dikhe. */
+    private fun paintBottomNav() {
+        val host = bottomNavHost ?: return
+        host.removeAllViews()
+        val active = when (pageIdx) {
+            1 -> "settings"
+            2 -> "browser"
+            else -> "dashboard"
+        }
+        bottomNavView = BottomNav.build(this, active,
+            onDashboard = { showPage(0) },
+            onTools = { openTools() },
+            onBrowser = { openBrowser() },
+            onSettings = { showPage(1) })
+        host.addView(bottomNavView)
+    }
+
+    /** Browser tab: usi window/section mein WebView khule. */
+    private fun openBrowser() {
+        if (browserSection == null) {
+            // Browser ke Home button se Dashboard wapas.
+            val section = BrowserSection(this) { showPage(0) }
+            browserSection = section
+            browserHost?.addView(section.build(),
+                FrameLayout.LayoutParams(-1, -1))
+        } else {
+            browserSection?.onBrowserOpened()
+        }
+        showPage(2)
+    }
+
     private fun openTools() {
         startActivity(Intent(this,
             ToolsHubActivity::class.java))
@@ -519,8 +548,25 @@ open class MainActivity : Activity() {
         if (target != pageIdx && pageIdx != 1)
             prevPageIdx = pageIdx
         val prevIdx = pageIdx
+        // Browser band hua (Dashboard/Settings gaye):
+        // Temp mode ho to browser data yahin delete.
+        if (prevIdx == 2 && target != 2)
+            browserSection?.onBrowserClosed()
+        // Browser par wapas (Settings back samet):
+        // Temp clear ke baad fresh tab khul jaye,
+        // khaali screen na aaye.
+        if (target == 2 && prevIdx != 2)
+            browserSection?.onBrowserOpened()
         pageIdx = target
         pages.forEachIndexed { j, p -> p.visibility = if (j == pageIdx) View.VISIBLE else View.GONE }
+        // Browser khulne par naam wala header aur
+        // Dashboard/Tools/Browser/Settings tab bar dono
+        // hide — sirf browser dikhe. Dashboard (ya
+        // Settings) par wapas aate hi dono phir dikhein.
+        val chromeVis = if (target == 2) View.GONE
+            else View.VISIBLE
+        headerView?.visibility = chromeVis
+        bottomNavHost?.visibility = chromeVis
         if (target != prevIdx) {
             val page = pages[pageIdx]
             val dir = if (target > prevIdx) 1f else -1f
@@ -528,26 +574,21 @@ open class MainActivity : Activity() {
             page.animate().translationX(0f).setDuration(220)
                 .start()
         }
-        // Settings khuli ho to Dashboard/Tools bottom nav
-        // hide (rn) — sirf Settings dikhe, upar Settings
-        // symbol toggle ke liye dikhta rahe, back/close
-        // Settings ke andar bhi hai.
-        bottomNavView?.visibility =
-            if (pageIdx == 1) View.GONE else View.VISIBLE
-        // Settings khuli ho to MyDesk Plus logo aur
-        // Settings symbol dono hide (rn v6.07); wapas
-        // jaane ke liye Settings ke andar ✕ hai.
-        headerLogo?.visibility =
-            if (pageIdx == 1) View.GONE else View.VISIBLE
-        settingsGearBtn?.visibility =
-            if (pageIdx == 1) View.GONE else View.VISIBLE
+        // Bottom nav Dashboard/Settings par dikhe;
+        // Browser par upar hide kar diya gaya hai.
+        if (target != 2) paintBottomNav()
     }
 
     // System back from Settings returns to the previous
     // screen (v6.09) instead of leaving the app.
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::pages.isInitialized && pageIdx == 1) {
+        if (::pages.isInitialized && pageIdx == 2 &&
+                browserSection?.handleBack() == true) {
+            // Browser page history mein peeche gaya.
+        } else if (::pages.isInitialized && pageIdx == 2) {
+            showPage(0)
+        } else if (::pages.isInitialized && pageIdx == 1) {
             showPage(prevPageIdx)
         } else {
             @Suppress("DEPRECATION")
@@ -1594,8 +1635,8 @@ open class MainActivity : Activity() {
         // selected ho ya na ho.
         paintCardStats(macStatsHost, mac = true)
         paintCardStats(pcStatsHost, mac = false)
-        val clipOn = AppState.getBool(this,
-            "clipboard_sync", true)
+        val clipOn =
+            AppState.autoClipboardSyncEnabled(this)
         clipSwitch?.let {
             if (it.isChecked != clipOn) {
                 suppressSwitch = true
@@ -2020,8 +2061,54 @@ open class MainActivity : Activity() {
         head.addView(settingRow("📋", "Clipboard · Auto Sync",
             "Tap for history · switch for auto sync",
             trailing = clipSwitch) { clipboardHistoryDialog() })
+        // Asal bartav saaf likho (rn): Android background
+        // mein clipboard padhne nahi deta, isliye phone se
+        // copy dusri app mein ho to wo MyDesk khulte hi
+        // sync hota hai — jhootha "turant background sync"
+        // nahi dikhana. Mac se aaya clipboard poll se
+        // apne aap phone par lag jaata hai. Off = auto
+        // band, manual "Send clipboard to Mac" phir bhi
+        // chalta hai.
+        head.addView(label(
+            "On: clipboard copied on the Mac arrives on " +
+                "this phone automatically. Text copied on " +
+                "this phone syncs to the Mac when MyDesk " +
+                "can read it — Android blocks background " +
+                "clipboard reading, so a copy made in " +
+                "another app syncs when you next open " +
+                "MyDesk (or tap Send clipboard to Mac). " +
+                "Off: no automatic sync either way; " +
+                "manual send still works.",
+            11f, MUTED).apply {
+            setPadding(dp(12), dp(6), dp(12), 0)
+        })
+        // Shelf on/off (rn): default ON, prefs mein saved.
+        // Off karte hi khuli Shelf band, edge strip hat
+        // jaati hai (startSync se service ko pata chalta
+        // hai); shake/share par bhi nahi khulti. On karne
+        // par shake/edge/share wapas kaam karte hain.
+        val shelfSwitch = Switch(this).apply {
+            isChecked = AppState.shelfEnabled(this@MainActivity)
+            contentDescription = "Shelf"
+            setOnCheckedChangeListener { _, on ->
+                if (suppressSwitch) return@setOnCheckedChangeListener
+                AppState.setBool(
+                    this@MainActivity, "shelf_enabled", on)
+                toast(if (on) "Shelf on" else "Shelf off")
+                if (!on) closeDropShelf()
+                startSync()
+                refreshUi()
+            }
+        }
+        head.addView(settingRow("🗂️", "Shelf",
+            "Triple-shake to open · switch off to disable",
+            trailing = shelfSwitch))
         head.addView(settingRow("🔔", "Notifications",
-            "Phone notifications on Mac & PC") {
+            "Phone notifications on Mac & PC · " +
+                "tap for access, switch on/off",
+            trailing = settingSwitch(
+                "notifications_enabled", true,
+                "Notifications")) {
             startActivity(Intent(
                 Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
@@ -3704,7 +3791,17 @@ open class MainActivity : Activity() {
     }
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        // Shake toggle (rn): Drop khula ho to dobara shake
+        if (intent.getBooleanExtra("open_browser", false)) {
+            intent.removeExtra("open_browser")
+            handler.post { openBrowser() }
+            return
+        }
+        if (intent.getBooleanExtra("open_settings", false)) {
+            intent.removeExtra("open_settings")
+            handler.post { showPage(1) }
+            return
+        }
+        // Shake toggle (rn): Shelf khula ho to dobara shake
         // par band ho jaye.
         if (intent.getBooleanExtra("close_drop", false)) {
             Hub.prefs(this).edit().putBoolean("drop_open", false)
@@ -3739,7 +3836,7 @@ open class MainActivity : Activity() {
                         Intent.EXTRA_STREAM)?.let { shared.addAll(it) }
                 } catch (_: Exception) {}
                 if (shared.isNotEmpty()) {
-                    // Share sheet: pehla Send to Drop, dusra
+                    // Share sheet: pehla Send to Shelf, dusra
                     // Send to Mac (rn). Order Android tay
                     // karta hai, naam dono pakke hain.
                     val toMac = intent.component?.className
@@ -3747,7 +3844,10 @@ open class MainActivity : Activity() {
                         intent.getStringExtra("share_target") ==
                             "mac"
                     if (toMac) sendUrisToMac(shared)
-                    else {
+                    else if (!AppState.shelfEnabled(this)) {
+                        toast("Shelf is off. " +
+                            "Turn it on in Settings.")
+                    } else {
                         addToDrop(shared)
                         handler.postDelayed({ showDrop() }, 250)
                     }
@@ -3755,7 +3855,8 @@ open class MainActivity : Activity() {
                 val text = if (shared.isEmpty())
                     intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
                     else ""
-                if (text.isNotBlank()) {
+                if (text.isNotBlank() &&
+                        AppState.shelfEnabled(this)) {
                     addTextToDrop(text)
                     handler.postDelayed({ showDrop() }, 250)
                 }
@@ -3776,7 +3877,7 @@ open class MainActivity : Activity() {
             intent.getBooleanExtra(
                     "drop_overlay_permissions", false) -> {
                 showPage(1)
-                toast("Allow Display over other apps so Drop " +
+                toast("Allow Display over other apps so Shelf " +
                     "opens on home and other apps")
                 handler.postDelayed({ openOverlaySettings() }, 400)
             }
@@ -4013,9 +4114,9 @@ open class MainActivity : Activity() {
     }
 
 
-    // ------------------------------------------------------ Drop (phone)
-    // Drop phone ke liye bhi (rn 25 Dec, naam Mac+phone dono
-    // "Drop"): file/text shelf — Gallery/Files/Paste se jodo,
+    // ------------------------------------------------------ Shelf (phone)
+    // Shelf phone ke liye bhi (rn 25 Dec, naam Mac+phone dono
+    // "Shelf"): file/text shelf — Gallery/Files/Paste se jodo,
     // chuno, neeche bottom se sate symbol: recycle bin
     // (clear), share, Mac par bhejo, Drive upload, WhatsApp,
     // Telegram. Har file ke right side copy option. File
@@ -4033,13 +4134,18 @@ open class MainActivity : Activity() {
     private var dropStatus: TextView? = null
     private var dropBar: LinearLayout? = null
     private var dropTitle: TextView? = null
+    private var dropSendRow: LinearLayout? = null
+    private var dropSendMacBtn: Button? = null
+    private var dropSendPcBtn: Button? = null
+    private var dropSending = false
+    private var dropStatusText = ""
     private var dropLoaded = false
     private var dropDragListener: View.OnDragListener? = null
     private var dropAutoRecentDone = false
     private var dropLiveRefresh: Runnable? = null
 
     // Call recording pehchan (rn v4.11 repeat: v4.10 ke
-    // baad bhi Drop recent mein show ho rahi thi). Naam/
+    // baad bhi Shelf recent mein show ho rahi thi). Naam/
     // path ko normalize karke (separator _ - . / sab ek
     // jaise) strong pattern; audio file record/call wale
     // folder ya naam mein ho to call recording hi maano.
@@ -4078,7 +4184,7 @@ open class MainActivity : Activity() {
         return false
     }
 
-    // MP3/WAV Android Drop mein support hi nahi (rn
+    // MP3/WAV Android Shelf mein support hi nahi (rn
     // v4.11): naam extension ya mime, dono se roko —
     // call recording aksar inhi format mein aati hai.
     private fun isMp3Wav(name: String, mime: String): Boolean {
@@ -4090,7 +4196,7 @@ open class MainActivity : Activity() {
             "audio/wave", "audio/vnd.wave")
     }
 
-    // Persisted Drop uri se naam/path/mime nikaal kar
+    // Persisted Shelf uri se naam/path/mime nikaal kar
     // blocked-file check (call recording + MP3/WAV;
     // purani saved list bhi saaf ho).
     private fun uriIsBlockedDropFile(uri: Uri): Boolean {
@@ -4127,7 +4233,7 @@ open class MainActivity : Activity() {
             isCallRecording(name, "$path $raw", mime)
     }
 
-    // Drop top 4 recent auto (rn v4.05 confirm):
+    // Shelf top 4 recent auto (rn v4.05 confirm):
     // phone ki sabse nayi 4 file by default top par,
     // har open par refresh; plus wali files rehti hain.
     private fun autoRecentTop4(): Boolean {
@@ -4196,7 +4302,7 @@ open class MainActivity : Activity() {
                 val parsed = if (uriText.isNotBlank())
                     Uri.parse(uriText) else null
                 // v4.11: pehle se saved call recording /
-                // MP3 / WAV bhi Drop se hate (sirf nayi
+                // MP3 / WAV bhi Shelf se hate (sirf nayi
                 // recent rokna kaafi nahi tha).
                 if (parsed != null &&
                     uriIsBlockedDropFile(parsed)) continue
@@ -4222,7 +4328,7 @@ open class MainActivity : Activity() {
         var added = 0
         var blocked = 0
         for (u in uris.reversed()) {
-            // MP3/WAV (aur call recording) Drop mein
+            // MP3/WAV (aur call recording) Shelf mein
             // support hi nahi — plus/share/drag, har
             // raaste se roko (rn v4.11).
             if (uriIsBlockedDropFile(u)) {
@@ -4245,11 +4351,11 @@ open class MainActivity : Activity() {
         }
         saveDrop(); paintDrop()
         if (added > 0 && blocked > 0)
-            toast("$added file(s) in Drop · " +
+            toast("$added file(s) in Shelf · " +
                 "MP3/WAV not supported")
-        else if (added > 0) toast("$added file(s) in Drop")
+        else if (added > 0) toast("$added file(s) in Shelf")
         else if (blocked > 0)
-            toast("MP3/WAV files are not supported in Drop")
+            toast("MP3/WAV files are not supported in Shelf")
     }
     private fun addTextToDrop(text: String) {
         if (text.isBlank()) return
@@ -4272,10 +4378,10 @@ open class MainActivity : Activity() {
                 as ClipboardManager
             if (item.text != null) {
                 cm.setPrimaryClip(ClipData.newPlainText(
-                    "MyDesk Drop", item.text))
+                    "MyDesk Shelf", item.text))
             } else if (item.uri != null) {
                 cm.setPrimaryClip(ClipData.newUri(
-                    contentResolver, "MyDesk Drop", item.uri))
+                    contentResolver, "MyDesk Shelf", item.uri))
             }
             toast("Copied — paste anywhere")
         } catch (e: Exception) {
@@ -4286,7 +4392,7 @@ open class MainActivity : Activity() {
     private var lastDropTapAt = 0L
     private var lastDropTapItem: DropItem? = null
 
-    // Drop file double tap preview (rn): photo badi dikhe,
+    // Shelf file double tap preview (rn): photo badi dikhe,
     // text poora dikhe, baaki file apni app mein khule.
     private var dropPreviewDlg: AlertDialog? = null
     private var dropPreviewItem: DropItem? = null
@@ -4304,7 +4410,7 @@ open class MainActivity : Activity() {
             mime == "vnd.android.document/directory"
         if (!openable) return
         // Double tap preview (rn repeat: work nahi kar raha).
-        // Jad: shake se khuli Drop ki activity finish ho
+        // Jad: shake se khuli Shelf ki activity finish ho
         // jaati hai (sirf shelf rehti hai), aur preview
         // AlertDialog usi finished activity par banta tha —
         // Android use kholne hi nahi deta tha. Ab preview
@@ -4319,7 +4425,7 @@ open class MainActivity : Activity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (item.uri != null) clipData =
                     ClipData.newUri(contentResolver,
-                        "MyDesk Drop", item.uri)
+                        "MyDesk Shelf", item.uri)
             })
         } catch (e: Exception) {
             toast("Preview could not open: ${e.message}")
@@ -4393,9 +4499,9 @@ open class MainActivity : Activity() {
         // rn: neeche toolbar sirf selected file ke liye.
         dropBar?.visibility = if (dropSelected.isNotEmpty())
             View.VISIBLE else View.GONE
-        // rn: ek select par upar Drop ki jagah Select All.
+        // rn: ek select par upar Shelf ki jagah Select All.
         dropTitle?.text = if (dropSelected.isNotEmpty())
-            "Select All" else "Drop"
+            "Select All" else "Shelf"
         val savedScroll = if (preserveScroll)
             (list.parent as? ScrollView)?.scrollY ?: 0 else 0
         list.removeAllViews()
@@ -4441,9 +4547,9 @@ open class MainActivity : Activity() {
                     try {
                         val clip = if (item.text != null)
                             ClipData.newPlainText(
-                                "MyDesk Drop", item.text)
+                                "MyDesk Shelf", item.text)
                         else ClipData.newUri(contentResolver,
-                            "MyDesk Drop", item.uri)
+                            "MyDesk Shelf", item.uri)
                         v.startDragAndDrop(clip,
                             View.DragShadowBuilder(v), null,
                             View.DRAG_FLAG_GLOBAL or
@@ -4561,9 +4667,14 @@ open class MainActivity : Activity() {
             dropDragListener?.let { row.setOnDragListener(it) }
             list.addView(row)
         }
-        // Phone Drop prewritten text saara band (rn):
-        // shelf par koi helper/status text nahi.
-        dropStatus?.text = ""
+        // Shelf par helper text nahi (rn); sirf bhejne ka
+        // progress/success/failure dikhta hai, aur woh
+        // live-refresh paint se mite nahi.
+        dropStatus?.text = dropStatusText
+        dropStatus?.visibility =
+            if (dropStatusText.isBlank()) View.GONE
+            else View.VISIBLE
+        paintShelfSendButtons()
         // Nayi file add par show na hona (rn repeat): list
         // rebuild ke baad layout pakka karo aur upar le
         // jao, warna rows fold ke neeche atki rehti thi.
@@ -4574,8 +4685,40 @@ open class MainActivity : Activity() {
         }
     }
 
-    // rn: Android Drop live refresh every 3 seconds —
-    // latest files top par, sirf Drop khula ho tab.
+    /** Bhejne ka status Shelf ke andar hi (rn). */
+    private fun shelfStatus(msg: String) {
+        dropStatusText = msg
+        dropStatus?.text = msg
+        dropStatus?.visibility =
+            if (msg.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * Send button sirf connected device ka dikhe (rn):
+     * jo connected nahi uska button poori tarah hide,
+     * grey/red nahi. Dono disconnected hon to koi send
+     * button nahi; Shelf baaki waise hi chalta hai.
+     * Selection na ho tab bhi row hide (toolbar jaisa).
+     */
+    private fun paintShelfSendButtons() {
+        val mac = AppState.connected
+        val pc = AppState.pcConnected
+        dropSendMacBtn?.visibility =
+            if (mac) View.VISIBLE else View.GONE
+        dropSendPcBtn?.visibility =
+            if (pc) View.VISIBLE else View.GONE
+        dropSendRow?.visibility =
+            if (dropSelected.isNotEmpty() && (mac || pc))
+                View.VISIBLE else View.GONE
+        val enabled = !dropSending
+        dropSendMacBtn?.isEnabled = enabled
+        dropSendPcBtn?.isEnabled = enabled
+        dropSendMacBtn?.alpha = if (enabled) 1f else 0.5f
+        dropSendPcBtn?.alpha = if (enabled) 1f else 0.5f
+    }
+
+    // rn: Android Shelf live refresh every 3 seconds —
+    // latest files top par, sirf Shelf khula ho tab.
     private fun startDropLiveRefresh() {
         stopDropLiveRefresh()
         val r = object : Runnable {
@@ -4606,11 +4749,23 @@ open class MainActivity : Activity() {
         dropLiveRefresh = null
     }
     private fun showDrop() {
-        // Clipboard copy Drop sync (rn v4.06): Android
+        // Shelf off (Settings): shake/share/edge kahin se
+        // bhi nahi khulegi. Shake wali alag task ho to
+        // khaali translucent screen par atke bina band.
+        if (!AppState.shelfEnabled(this)) {
+            toast("Shelf is off. Turn it on in Settings.")
+            if (dropOnly) {
+                finishAndRemoveTask()
+                overridePendingTransition(0, 0)
+            }
+            return
+        }
+        // Clipboard copy Shelf sync (rn v4.06): Android
         // background mein clipboard padhne nahi deta, isliye
-        // Drop khulte hi current clipboard pakdo — copy
-        // karke Drop khola to text top par dikhega.
+        // Shelf khulte hi current clipboard pakdo — copy
+        // karke Shelf khola to text top par dikhega.
         captureClipboardToHistory()
+        if (!dropSending) dropStatusText = ""
         loadDrop()
         autoRecentTop4()
         startDropLiveRefresh()
@@ -4680,9 +4835,9 @@ open class MainActivity : Activity() {
                     if (uris.isNotEmpty()) addToDrop(uris)
                     else if (text.isNotBlank()) {
                         addTextToDrop(text)
-                        toast("Text saved in Drop")
+                        toast("Text saved in Shelf")
                     }
-                    // Kaam complete: Drop apne aap gayab (rn).
+                    // Kaam complete: Shelf apne aap gayab (rn).
                     if (uris.isNotEmpty() || text.isNotBlank())
                         handler.postDelayed(
                             { closeDropShelf() }, 900)
@@ -4697,7 +4852,7 @@ open class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        dropTitle = label("Drop", 17f, INK, true).apply {
+        dropTitle = label("Shelf", 17f, INK, true).apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setOnClickListener {
                 if (dropSelected.isNotEmpty()) {
@@ -4709,7 +4864,7 @@ open class MainActivity : Activity() {
             }
         }
         head.addView(dropTitle)
-        // v4.07 (rn): pencil icon removed; clipboard text still saves to Drop.
+        // v4.07 (rn): pencil icon removed; clipboard text still saves to Shelf.
         val dropPlus = btn("+") {
             // Plus = seedha file picker (rn): Gallery/Files/
             // Paste teen option nahi, koi option nahi.
@@ -4745,7 +4900,7 @@ open class MainActivity : Activity() {
         // Plus ab upar nahi (rn Change 17): WhatsApp ki
         // tarah neeche input area ke paas, bottom-left.
         // v4.07 (rn): top close/pencil/three dots nahi.
-        // Drop kahin bhi move + resize (rn 25 Dec): header
+        // Shelf kahin bhi move + resize (rn 25 Dec): header
         // ya khaali jagah pakad kar screen par kahin bhi
         // ghaseeto; neeche-dahine kone ke handle se chhota-
         // bada karo. Jagah aur size yaad rehte hain.
@@ -4820,6 +4975,33 @@ open class MainActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(dropStatus)
+        // Send to Mac / Send to PC (rn): selected file ek
+        // tap mein usi device ko, extra menu nahi. Sirf
+        // connected device ka button dikhta hai (paint
+        // ShelfSendButtons); disconnected ka hide.
+        val sendRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(6) }
+        }
+        dropSendRow = sendRow
+        dropSendMacBtn = btn("Send to Mac", primary = true) {
+            sendShelfToMac()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { rightMargin = dp(4) }
+        }
+        dropSendPcBtn = btn("Send to PC", primary = true) {
+            sendShelfToPc()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { leftMargin = dp(4) }
+        }
+        sendRow.addView(dropSendMacBtn)
+        sendRow.addView(dropSendPcBtn)
+        root.addView(sendRow)
         // Neeche input-area wali patti: plus bottom-left,
         // hamesha dikhe (WhatsApp jaisa, rn Change 17).
         root.addView(LinearLayout(this).apply {
@@ -4862,7 +5044,6 @@ open class MainActivity : Activity() {
                 leftMargin = dp(4); rightMargin = dp(4) }
             setOnClickListener { dropItems.clear(); dropSelected.clear(); dropSelectMode = false; saveDrop(); paintDrop() }
         })
-        bar.addView(sym("💻", null) { sendDropToMac() })
         // One click Drive upload (rn): download kiya
         // hua Drive 3D icon, ▲ wala nishan band.
         bar.addView(ImageButton(this).apply {
@@ -4880,15 +5061,16 @@ open class MainActivity : Activity() {
                     "Google Drive")
             }
         })
-        // Drop chhota karne par neeche ke saare symbol
+        // Shelf chhota karne par neeche ke saare symbol
         // auto chhote hokar poore show hon (rn): har
         // symbol ko barabar hissa (weight) milta hai aur
         // size window width ke hisaab se ghata-badhta hai,
         // koi symbol kinare se katkar hide nahi hoga.
         fun fitDropBar(winW: Int) {
             val inner = (winW - dp(20)).coerceAtLeast(dp(168))
-            val size = (inner / 3).coerceIn(dp(28), dp(50))
-            val padFrac = listOf(0.12f, 0f, 0.21f)
+            val size = (inner / maxOf(1, bar.childCount))
+                .coerceIn(dp(28), dp(50))
+            val padFrac = listOf(0.12f, 0.21f)
             for (i in 0 until bar.childCount) {
                 val child = bar.getChildAt(i)
                 child.layoutParams = LinearLayout.LayoutParams(
@@ -4907,11 +5089,11 @@ open class MainActivity : Activity() {
         fitDropBar(dp(200))
         root.addView(bar)
         // Bottom-centre handle (rn photo jaisa): drag se
-        // size kam/zyada, tez upar swipe se Drop close.
+        // size kam/zyada, tez upar swipe se Shelf close.
         // Top three dots / close / pencil nahi.
         val resizeHandle = View(this).apply {
             background = rounded(Color.parseColor("#8A8A8A"), 3)
-            contentDescription = "Resize Drop; swipe up to close"
+            contentDescription = "Resize Shelf; swipe up to close"
             layoutParams = LinearLayout.LayoutParams(dp(72), dp(5))
         }
         var rsDownX = 0f; var rsDownY = 0f; var rsDownAt = 0L
@@ -5029,7 +5211,7 @@ open class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, dp(30))
-            contentDescription = "Resize Drop; swipe up to close"
+            contentDescription = "Resize Shelf; swipe up to close"
         }
         resizeHandle.setOnTouchListener(resizeTouch)
         resizeStrip.setOnTouchListener(resizeTouch)
@@ -5080,20 +5262,20 @@ open class MainActivity : Activity() {
                     overridePendingTransition(0, 0) }
                 return
             } catch (e: Exception) {
-                toast("Drop overlay could not open: " +
+                toast("Shelf overlay could not open: " +
                     (e.message ?: "allow Display over other apps"))
             }
         }
         dlg.setContentView(root)
-        // Drop har app/home par (rn): overlay permission ho to
+        // Shelf har app/home par (rn): overlay permission ho to
         // dialog window TYPE_APPLICATION_OVERLAY bane, taaki
         // doosri app ya home screen par bhi shelf dikhe aur
         // kaam kare. Financial app mein bhi sirf shelf hai —
         // app ko read/write nahi karta. Permission na ho to
-        // seedha usi Settings par bhejo, warna Drop sirf
+        // seedha usi Settings par bhejo, warna Shelf sirf
         // MyDesk ke andar hi dikhega.
         if (!overlayOk) {
-            toast("Allow Display over other apps so Drop " +
+            toast("Allow Display over other apps so Shelf " +
                 "shows on every app and the home screen")
             openOverlaySettings()
         }
@@ -5144,7 +5326,7 @@ open class MainActivity : Activity() {
         paintDrop()
     }
 
-    // Action ke baad Drop auto close (rn): Share/
+    // Action ke baad Shelf auto close (rn): Share/
     // WhatsApp/Telegram/Drive/Mac click par shelf band.
     private fun closeDropShelf() {
         if (!closeDropOverlay(this)) dropDlg?.dismiss()
@@ -5195,7 +5377,7 @@ open class MainActivity : Activity() {
                     ArrayList(uris))
             if (uris.isNotEmpty()) {
                 clipData = ClipData.newUri(contentResolver,
-                    "MyDesk Drop", uris[0]).apply {
+                    "MyDesk Shelf", uris[0]).apply {
                     uris.drop(1).forEach { addItem(ClipData.Item(it)) }
                 }
             }
@@ -5231,7 +5413,7 @@ open class MainActivity : Activity() {
             val dir = java.io.File(cacheDir, "drop-share")
                 .apply { mkdirs() }
             val zipFile = java.io.File(dir,
-                "MyDesk-Drop-${System.currentTimeMillis()}.zip")
+                "MyDesk-Shelf-${System.currentTimeMillis()}.zip")
             java.util.zip.ZipOutputStream(
                 java.io.FileOutputStream(zipFile)).use { z ->
                 var textN = 0
@@ -5289,20 +5471,121 @@ open class MainActivity : Activity() {
         } catch (_: Exception) { uri }
     }
 
-    private fun sendDropToMac() {
-        // rn: Send to Mac selected only.
+    private fun sendShelfToMac() {
+        // rn: Send to Mac selected only, ek tap, Shelf
+        // khula rahe taaki progress/success/failure yahin
+        // dikhe. Button sirf connected par dikhta hai;
+        // phir bhi tap ke pal dobara jaancho — disconnected
+        // ho to file kahin nahi jayegi.
+        if (dropSending) return
+        if (!AppState.connected) {
+            shelfStatus("Mac is not connected. " +
+                "Connect to your Mac first, then send again.")
+            paintShelfSendButtons(); return
+        }
+        val macIp = Hub.ip(this).trim()
+        val pcIp = Hub.pcIp(this).trim()
+        if (macIp.isBlank() || (pcIp.isNotBlank() &&
+                macIp.equals(pcIp, ignoreCase = true))) {
+            // Slot contamination guard: Mac aur PC ka
+            // address ek ho gaya ho to galat device ko
+            // file jaane ke badle saaf mana karo.
+            shelfStatus("Mac connection looks mixed up " +
+                "with the PC. Reconnect to your Mac, " +
+                "then send again.")
+            return
+        }
         val uris = dropPickedUris()
         if (uris.isEmpty()) {
-            toast("Tap files to select them first"); return
+            shelfStatus("Tap files to select them first")
+            return
         }
-        sendUrisToMac(uris)
-        closeDropShelf()
+        dropSending = true; paintShelfSendButtons()
+        sendUrisToMac(uris) {
+            dropSending = false; paintShelfSendButtons()
+        }
     }
-    private fun sendUrisToMac(uris: List<Uri>) {
+
+    private fun sendShelfToPc() {
+        // rn: Send to PC selected only, ek tap. Sirf PC
+        // slot (Hub.saveToPcFile pc_ip/pc_pin/pc_port hi
+        // use karta hai) — Mac ko kabhi nahi jayegi.
+        if (dropSending) return
+        if (!AppState.pcConnected) {
+            shelfStatus("PC is not connected. " +
+                "Connect to your PC first, then send again.")
+            paintShelfSendButtons(); return
+        }
+        val pcIp = Hub.pcIp(this).trim()
+        val macIp = Hub.ip(this).trim()
+        if (pcIp.isBlank() || (macIp.isNotBlank() &&
+                pcIp.equals(macIp, ignoreCase = true))) {
+            shelfStatus("PC connection looks mixed up " +
+                "with the Mac. Reconnect to your PC, " +
+                "then send again.")
+            return
+        }
+        val uris = dropPickedUris()
+        if (uris.isEmpty()) {
+            shelfStatus("Tap files to select them first")
+            return
+        }
+        dropSending = true; paintShelfSendButtons()
+        shelfStatus("Sending ${uris.size} file(s) to PC 0%")
+        liveHold("Sending ${uris.size} file(s) to PC 0%")
+        thread {
+            var sent = 0
+            val failed = mutableListOf<String>()
+            for ((index, uri) in uris.withIndex()) {
+                val name = queryName(uri)
+                val size = querySize(uri)
+                val r = try {
+                    Hub.saveToPcFile(this, name, size,
+                        { contentResolver.openInputStream(uri) },
+                        { done, total ->
+                            val pct = if (total > 0)
+                                (done * 100 / total).toInt()
+                                    .coerceIn(0, 100) else 0
+                            runOnUiThread {
+                                shelfStatus("Sending " +
+                                    "${index + 1}/${uris.size} " +
+                                    "to PC $pct% · $name")
+                                liveHold("Sending " +
+                                    "${index + 1}/${uris.size} " +
+                                    "to PC $pct% · $name")
+                            }
+                        })
+                } catch (e: Exception) {
+                    Hub.Result.Err(
+                        "File send failed: ${e.message}")
+                }
+                if (r is Hub.Result.Ok) sent++
+                else failed.add(name)
+            }
+            runOnUiThread {
+                val summary = if (failed.isEmpty())
+                    "Sent $sent of ${uris.size} file(s) " +
+                        "100% → PC Downloads ✓"
+                else "Sent $sent of ${uris.size} file(s) " +
+                    "to PC. Failed: " +
+                    failed.joinToString(", ")
+                dropSending = false
+                shelfStatus(summary)
+                live(summary); toast(summary)
+                paintShelfSendButtons()
+            }
+        }
+    }
+    private fun sendUrisToMac(uris: List<Uri>,
+                               onDone: () -> Unit = {}) {
         if (!AppState.connected && Hub.ip(this).isBlank()) {
-            toast("Connect to your MacBook first"); return
+            toast("Connect to your MacBook first")
+            shelfStatus("Mac is not connected. " +
+                "Connect to your Mac first, then send again.")
+            onDone(); return
         }
         liveHold("Sending ${uris.size} file(s) to MacBook 0%")
+        shelfStatus("Sending ${uris.size} file(s) to Mac 0%")
         thread {
             var sent = 0
             val failed = mutableListOf<String>()
@@ -5320,8 +5603,9 @@ open class MainActivity : Activity() {
                                 liveHold("Sending " +
                                     "${index + 1}/${uris.size} " +
                                     "to MacBook $pct% · $name")
-                                dropStatus?.text =
-                                    "Sending $pct% · $name"
+                                shelfStatus("Sending " +
+                                    "${index + 1}/${uris.size} " +
+                                    "to Mac $pct% · $name")
                             }
                         })
                 } catch (e: Exception) {
@@ -5346,7 +5630,8 @@ open class MainActivity : Activity() {
                     failed.joinToString(", ")
                 live(summary)
                 toast(summary)
-                dropStatus?.text = summary
+                shelfStatus(summary)
+                onDone()
             }
         }
     }
@@ -5510,6 +5795,9 @@ open class MainActivity : Activity() {
     }
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        // Browser Send se chuni file/photo wahi bhejegi.
+        if (browserSection?.handleActivityResult(
+                req, res, data) == true) return
         if (req == 65) {
             // Faisla asal file se hoga, result code / MediaStore
             // SIZE se nahi (rn: photo kheenchne ke baad bhi
@@ -6314,6 +6602,10 @@ open class MainActivity : Activity() {
         return "${s / 60}:${"%02d".format(s % 60)}"
     }
     private fun refreshUi() {
+        // Browser ka Send option sirf connected device
+        // ho tab dikhe; disconnect par turant hide.
+        browserSection?.refreshConnected()
+        paintShelfSendButtons()
         if (!::connPill.isInitialized) return
         val connected = AppState.connected
         // Connected wali jagah Wi-Fi + Bluetooth dono status (rn).
@@ -6527,7 +6819,7 @@ open class MainActivity : Activity() {
 }
 
 /**
- * Sirf Drop (rn repeat): shake/kinare se ye alag-task
+ * Sirf Shelf (rn repeat): shake/kinare se ye alag-task
  * translucent activity khulti hai, shelf overlay bankar
  * turant finishAndRemoveTask ho jaati hai — peeche wali
  * app/home waisi rehti hai, poora MyDesk kabhi saamne

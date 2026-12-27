@@ -225,9 +225,10 @@ object AppState {
         Hub.prefs(ctx).edit()
             .putString(CLIP_HISTORY_KEY, JSONArray(history).toString())
             .apply()
-        // Clipboard -> Drop sync (existing behavior; rn
+        // Clipboard -> Shelf sync (existing behavior; rn
         // v4.07: naya clipboard change cancel).
-        if (getBool(ctx, "clipboard_sync", true)) {
+        if (shelfEnabled(ctx) &&
+                autoClipboardSyncEnabled(ctx)) {
             try {
                 val cutoff = System.currentTimeMillis() -
                     7L * 24 * 60 * 60 * 1000
@@ -263,4 +264,36 @@ object AppState {
     fun setBool(ctx: Context, key: String, value: Boolean) {
         Hub.prefs(ctx).edit().putBoolean(key, value).apply()
     }
+
+    /**
+     * Shelf on/off (rn, Settings toggle): default ON,
+     * SharedPreferences mein saved, restart par yaad
+     * rahe. Off ho to Shelf shake/share/edge se nahi
+     * khulta aur clipboard bhi Shelf mein nahi jaata.
+     */
+    fun shelfEnabled(ctx: Context): Boolean =
+        getBool(ctx, "shelf_enabled", true)
+
+    /**
+     * Auto Clipboard Sync (rn, Settings toggle): default ON
+     * (Mac jaisa), SharedPreferences ("clipboard_sync") mein
+     * saved, restart par yaad rahe. Har auto path — Mac
+     * clipboard poll, phone clipboard listener, foreground
+     * capture, Clipboard->Shelf — isi ek gate se guzre; off
+     * ho to auto sync band, manual send phir bhi chale.
+     */
+    fun autoClipboardSyncEnabled(ctx: Context): Boolean =
+        getBool(ctx, "clipboard_sync", true)
+
+    /**
+     * Notifications (rn, Settings toggle): default ON,
+     * SharedPreferences ("notifications_enabled") mein
+     * saved, restart par yaad rahe. Off ho to phone
+     * notification dusre device (Mac/PC) par na jayein/
+     * na dikhen — NotifListener forward aur pending
+     * queue flush dono isi gate se rukte hain. On ho to
+     * pehle jaisa.
+     */
+    fun notificationsEnabled(ctx: Context): Boolean =
+        getBool(ctx, "notifications_enabled", true)
 }

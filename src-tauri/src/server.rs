@@ -203,6 +203,10 @@ impl ServerState {
         self.lock().any_connected()
     }
 
+    pub fn log(&self, msg: String) {
+        self.lock().log_line(msg);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -263,11 +267,23 @@ fn default_settings() -> Map<String, Value> {
         "favouriteContacts": [],
         "fileSync": true,
         "notificationsOnHome": true,
+        // Notifications on/off (rn, 1.0.9): default ON;
+        // off = dusre device ke notification is device
+        // par na aayein, na dikhein.
+        "notificationsOn": true,
         "notificationCount": 50,
         "mediaControlOnHome": true,
         "callControl": true,
         "bluetoothFallback": true,
         "dropboxShelf": true,
+        // Shelf on/off (rn): default ON, Settings se band ho
+        // to drag par bhi nahi khulta. Desktop Widget
+        // default OFF (safe); jagah physical pixels me,
+        // -1 = abhi koi saved jagah nahi.
+        "shelfOn": true,
+        "widgetOn": false,
+        "widgetX": -1,
+        "widgetY": -1,
         "ringAutoStopSec": 60,
         "musicHistoryRecord": true,
         "browserSearchEngine": "duckduckgo",
@@ -1245,7 +1261,7 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream, peer: SocketAdd
 /// Ek request; true = connection reuse ke liye khula rakho.
 fn handle_one_request(
     state: &Arc<ServerState>,
-    reader: &mut BufReader<TcpStream>,
+    mut reader: &mut BufReader<TcpStream>,
     writer: &mut TcpStream,
     peer: SocketAddr,
 ) -> bool {
@@ -3137,12 +3153,21 @@ fn hub_route(
                 }
                 (inner.clip_enc.clone(), inner.clip_seq)
             };
-            if !text.trim().is_empty() {
+            // Auto Clipboard Sync off ho to phone ka text
+            // is computer (Mac/PC dono) ke clipboard par
+            // apne aap nahi aayega; history phir bhi rahe.
+            let clip_sync_on = state
+                .lock()
+                .settings
+                .get("clipboardSync")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if clip_sync_on && !text.trim().is_empty() {
                 if sysinfo::clip_set(&text) {
                     let mut inner = state.lock();
                     inner.set_live_status(
                         "Clipboard received from phone ✓",
-                        "Ready to paste on this Mac",
+                        "Ready to paste on this computer",
                         true,
                         false,
                         3000,
@@ -3274,6 +3299,16 @@ fn hub_route(
 }
 
 fn add_notification(inner: &mut Inner, token: &str) {
+    // Notifications off (Settings): notification yahan
+    // ruk jaye — history, popup, Live Activity kuch nahi.
+    if !inner
+        .settings
+        .get("notificationsOn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+    {
+        return;
+    }
     inner.expire_notifications();
     let Some(n_raw) = inner.dec_primary(token) else {
         inner.notifications_enc.insert(0, token.to_string());
@@ -4649,6 +4684,8 @@ fn sanitize_settings_patch(inner: &mut Inner, patch: &Value) {
                             "cameraQuality" => (10.0, 100.0),
                             "cameraTargetKb" => (0.0, 20000.0),
                             "leftPanelWidth" => (240.0, 380.0),
+                            "widgetX" | "widgetY" =>
+                                (-10000.0, 10000.0),
                             _ => (0.0, 45.0), // camera crop %
                         };
                         if n >= lo && n <= hi {
@@ -4762,6 +4799,55 @@ fn net_counters() -> Option<(u64, u64, String)> {
     }
     #[cfg(target_os = "windows")]
     {
+        // Windows par pehle speed hamesha dash thi. Adapter
+        // ke kul Received/Sent bytes PowerShell se; local
+        // state 300ms poll hota hai isliye 2s cache —
+        // har poll par PowerShell nahi chalega.
+        static CACHE: Mutex<Option<(u64, Option<(u64, u64)>)>> =
+            Mutex::new(None);
+        let now = now_ms();
+        if let Ok(guard) = CACHE.lock() {
+            if let Some((at, value)) = *guard {
+                if now - at < 2000 {
+                    return value.map(|(rx, tx)| {
+                        (rx, tx, "windows".to_string())
+                    });
+                }
+            }
+        }
+        let value = sysinfo::run_capture(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "$s=Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Measure-Object -Property ReceivedBytes,SentBytes -Sum; \"$($s[0].Sum) $($s[1].Sum)\"",
+            ],
+            9000,
+        )
+        .and_then(|text| {
+            let f: Vec<&str> = text.split_whitespace().collect();
+            if f.len() >= 2 {
+                match (
+                    f[0].parse::<f64>(),
+                    f[1].parse::<f64>(),
+                ) {
+                    (Ok(rx), Ok(tx)) if rx >= 0.0 && tx >= 0.0 => {
+                        Some((rx as u64, tx as u64))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+        if let Ok(mut guard) = CACHE.lock() {
+            *guard = Some((now, value));
+        }
+        return value.map(|(rx, tx)| (rx, tx, "windows".to_string()));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux",
+                  target_os = "windows")))]
+    {
         None
     }
 }
@@ -4815,6 +4901,94 @@ fn devices_plain(inner: &Inner) -> Vec<Value> {
         .values()
         .filter_map(|tok| inner.dec_primary(tok))
         .collect()
+}
+
+/// Desktop Widget ke CPU/GPU/RAM/Disk %: bhaari hisaab
+/// (Mac par top 1s sample leta hai) har state poll par
+/// NAHI hoga. Cache 5s ka hai, refresh background thread
+/// me hota hai taaki poll kabhi ruke nahi, aur widget
+/// band ho to refresh hota hi nahi.
+fn local_stats_cached(widget_on: bool) -> Value {
+    static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
+    static REFRESHING: Mutex<bool> = Mutex::new(false);
+    let now = now_ms();
+    let cached = CACHE.lock().ok().and_then(|g| g.clone());
+    let fresh = cached
+        .as_ref()
+        .map(|(at, _)| now - *at < 5000)
+        .unwrap_or(false);
+    if widget_on && !fresh {
+        let start = REFRESHING
+            .lock()
+            .map(|mut g| {
+                if *g {
+                    false
+                } else {
+                    *g = true;
+                    true
+                }
+            })
+            .unwrap_or(false);
+        if start {
+            std::thread::spawn(move || {
+                let value = sysinfo::local_stats(now_ms());
+                if let Ok(mut g) = CACHE.lock() {
+                    *g = Some((now_ms(), value));
+                }
+                if let Ok(mut g) = REFRESHING.lock() {
+                    *g = false;
+                }
+            });
+        }
+    }
+    cached
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| json!({
+            "cpu": -1, "gpu": -1, "ram": -1, "disk": -1, "at": 0,
+        }))
+}
+
+/// Tauri shell ke liye: Desktop Widget on hai ya nahi +
+/// saved jagah (physical pixels), app khulte hi widget
+/// wapas khulne ke liye.
+pub fn widget_settings(state: &ServerState) -> (bool, Option<(i32, i32)>) {
+    let inner = state.lock();
+    let on = inner
+        .settings
+        .get("widgetOn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let x = inner
+        .settings
+        .get("widgetX")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(-1.0);
+    let y = inner
+        .settings
+        .get("widgetY")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(-1.0);
+    let pos = if x > -10000.0 && y > -10000.0
+        && !(x == -1.0 && y == -1.0)
+    {
+        Some((x as i32, y as i32))
+    } else {
+        None
+    };
+    (on, pos)
+}
+
+/// Widget drag ke baad jagah Settings me yaad rakho.
+pub fn save_widget_position(state: &ServerState, x: i32, y: i32) {
+    if !(-10000..=10000).contains(&x)
+        || !(-10000..=10000).contains(&y)
+    {
+        return;
+    }
+    let mut inner = state.lock();
+    inner.settings.insert("widgetX".to_string(), json!(x));
+    inner.settings.insert("widgetY".to_string(), json!(y));
+    inner.save_settings();
 }
 
 fn local_state(state: &Arc<ServerState>) -> Value {
@@ -4975,13 +5149,25 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "storage_total": disk_total,
         "storage_free": disk_free,
     });
-    let notifications: Vec<Value> =
-        inner.notifications_plain().into_iter().take(50).collect();
-    let notification_history: Vec<Value> = inner
-        .notification_history_plain()
-        .into_iter()
-        .take(100)
-        .collect();
+    let notifications_on = inner
+        .settings
+        .get("notificationsOn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let notifications: Vec<Value> = if notifications_on {
+        inner.notifications_plain().into_iter().take(50).collect()
+    } else {
+        Vec::new()
+    };
+    let notification_history: Vec<Value> = if notifications_on {
+        inner
+            .notification_history_plain()
+            .into_iter()
+            .take(100)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let media_fresh = connected
         && inner.media_at > 0
         && now_ms() - inner.media_at < 4000;
@@ -5139,6 +5325,12 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         .filter(|d| now_ms() - d.at < 9000)
         .map(|d| d.to_json());
     let internet_speed = update_net_speed(&mut inner);
+    let widget_on = inner
+        .settings
+        .get("widgetOn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let local_stats = local_stats_cached(widget_on);
     let settings = Value::Object(inner.settings.clone());
     let sync_enabled = inner.sync_enabled;
     json!({
@@ -5169,12 +5361,17 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "notifications": notifications,
         "notificationHistory": notification_history,
         "notifReplyResult": inner.notif_reply_result,
-        "notificationPopup": inner.notification_popup,
+        "notificationPopup": if notifications_on {
+            inner.notification_popup.clone().unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        },
         "files": file_list_plain(&inner),
         "myFiles": [],
         "saveFolder": sysinfo::downloads_dir().display().to_string(),
         "wallpaperAt": inner.phone_wallpaper.as_ref().map(|w| w.1).unwrap_or(0),
         "internetSpeed": internet_speed,
+        "localStats": local_stats,
         "liveStatus": inner.live_status,
         "secondMonitor": {"active": false, "state": "stopped",
                           "message": "", "error": ""},
@@ -5697,7 +5894,7 @@ fn local_route(
             }
             if !sysinfo::clip_set(&text) {
                 return ok_json(json!({"ok": false,
-                    "error": "Could not copy to this Mac clipboard"}));
+                    "error": "Could not copy to this computer clipboard"}));
             }
             let mut inner = state.lock();
             let token = inner
@@ -6244,6 +6441,40 @@ fn local_route2(
                 Err(r) => return r,
             };
             return device_file_to_pc(state, &d);
+        }
+        // Shelf (purana Drop, rn 1.0.9): add/check/open/send.
+        // dropbox-* purane naam bhi yahi asal kaam karte hain.
+        ("POST", "/api/local/shelf-add") => {
+            return shelf_add(req, body);
+        }
+        ("POST", "/api/local/shelf-check") => {
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            return shelf_check(&d);
+        }
+        ("POST", "/api/local/shelf-open") => {
+            let d = read_json_body(body).unwrap_or_else(|_| json!({}));
+            return shelf_open(&d);
+        }
+        ("POST", "/api/local/shelf-send")
+        | ("POST", "/api/local/dropbox-send") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            return shelf_send(state, &d);
+        }
+        ("POST", "/api/local/device-file-to-shelf")
+        | ("POST", "/api/local/device-file-to-dropbox") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            return device_file_to_shelf(state, &d);
+        }
+        ("POST", "/api/local/dropbox-open") => {
+            drain_body(body);
+            return ok_json(json!({"ok": true,
+                "message": "Shelf is open in the MyDesk Plus window."}));
         }
         ("POST", "/api/local/device-file-preview") => {
             let d = match read_json_body(body) {
@@ -6995,13 +7226,10 @@ fn local_route2(
     }
 
     // Known-but-not-ported endpoints: clean honest error, never a
-    // fake success. (Second monitor / Mac screen / Drop shelf /
+    // fake success. (Second monitor / Mac screen /
     // browser engine / in-app update / lock toggle / screenshot.)
     let stub_paths = [
         "/api/local/second-monitor",
-        "/api/local/dropbox-open",
-        "/api/local/dropbox-send",
-        "/api/local/device-file-to-dropbox",
         "/api/local/device-file-share",
         "/api/local/lock-toggle",
         "/api/local/screenshot-to-phone",
@@ -7739,6 +7967,274 @@ fn run_local_tool(state: &Arc<ServerState>, tool: &str, d: &Value) -> Response {
     }
 }
 
+// ------------------------------------------------------------ Shelf
+// rn (27 Dec 2026, 1.0.9): purana Drop wapas, naam Shelf.
+// Shelf ki file list/history UI ke localStorage me hai
+// (naam/path/time, 7 din); yahan sirf asal kaam hai:
+// drag ki hui file ki copy rakhna, file hai ya gayab
+// batana, image/PDF/folder kholna, aur selected file
+// ek tap me sahi device ko bhejna. Copied text apne
+// aap Shelf me kabhi nahi aata — yahan aisa koi rasta
+// hai hi nahi.
+
+fn shelf_dir() -> PathBuf {
+    sysinfo::app_data_dir().join("shelf")
+}
+
+/// POST /api/local/shelf-add (raw body, x-file-name):
+/// drag/plus se aayi file ki copy Shelf folder me rakho
+/// taaki history (7 din) aur baad me bhejna chal sake.
+fn shelf_add(req: &Request, body: &mut BodyReader) -> Response {
+    let raw_name = req
+        .header("x-file-name")
+        .map(|v| url_decode(v))
+        .unwrap_or_else(|| req.query_get("name"));
+    let name = safe_file_name(&raw_name);
+    if name.is_empty() {
+        return err_json(400, "A file name is required");
+    }
+    let dir = shelf_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return ok_json(json!({"ok": false,
+            "error": "Shelf folder could not be created on this computer."}));
+    }
+    // Naam takraye to purani file na ude: alag copy bane.
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+        _ => (name.clone(), String::new()),
+    };
+    let mut dest = dir.join(&name);
+    let mut final_name = name.clone();
+    for n in 1..10000 {
+        if !dest.exists() {
+            break;
+        }
+        final_name = format!("{stem} ({n}){ext}");
+        dest = dir.join(&final_name);
+    }
+    match body.copy_to_file(&dest, false) {
+        Ok(size) => ok_json(json!({
+            "ok": true, "name": final_name, "size": size,
+            "path": dest.display().to_string(),
+            "message": format!("Added to Shelf: {final_name}"),
+        })),
+        Err(e) => {
+            let _ = std::fs::remove_file(&dest);
+            ok_json(json!({"ok": false,
+                "error": format!("File could not be added to Shelf: {e}")}))
+        }
+    }
+}
+
+/// POST /api/local/shelf-check {paths:[...]} — history ki
+/// kaunsi file ab bhi hai, kaunsi gayab (UI saaf dikhaye).
+fn shelf_check(d: &Value) -> Response {
+    let paths = d
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let items: Vec<Value> = paths
+        .iter()
+        .take(200)
+        .filter_map(|v| v.as_str())
+        .map(|path| {
+            let p = PathBuf::from(path);
+            let meta = std::fs::metadata(&p).ok();
+            json!({
+                "path": path,
+                "exists": meta.is_some(),
+                "dir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            })
+        })
+        .collect();
+    ok_json(json!({"ok": true, "items": items}))
+}
+
+/// POST /api/local/shelf-open {path} — double-click par
+/// sirf image, PDF ya folder khule, baaki kuch nahi.
+fn shelf_open(d: &Value) -> Response {
+    let raw = d.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let path = PathBuf::from(raw);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(_) => {
+            return ok_json(json!({"ok": false,
+                "error": "This file is missing — it is no longer at its Shelf location."}))
+        }
+    };
+    if !meta.is_dir() {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let image = matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+                | "heic" | "heif" | "tif" | "tiff" | "svg"
+        );
+        if !image && ext != "pdf" {
+            return ok_json(json!({"ok": false,
+                "error": "Only an image, PDF or folder opens from Shelf."}));
+        }
+    }
+    let target = path.to_string_lossy().to_string();
+    let opened = if cfg!(target_os = "macos") {
+        sysinfo::spawn_detached("open", &[&target]).is_ok()
+    } else if cfg!(target_os = "windows") {
+        sysinfo::spawn_detached(
+            "rundll32.exe",
+            &["url.dll,FileProtocolHandler", &target],
+        )
+        .is_ok()
+    } else {
+        sysinfo::spawn_detached("xdg-open", &[&target]).is_ok()
+    };
+    if opened {
+        ok_json(json!({"ok": true, "message": "Opened from Shelf"}))
+    } else {
+        ok_json(json!({"ok": false,
+            "error": "This file could not be opened on this computer."}))
+    }
+}
+
+/// POST /api/local/shelf-send {target:"phone"|"pc", paths:[...]}
+/// Selected file(s) ek tap me usi device ko. Target pakka
+/// hai: phone = phone wala rasta (store_shared_file),
+/// pc = dusra computer (send_file_to_peer). Device
+/// connected na ho to kuch bhi nahi bheja jata aur saaf
+/// message aata hai — fake success kabhi nahi.
+fn shelf_send(state: &Arc<ServerState>, d: &Value) -> Response {
+    let target = d.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    if target != "phone" && target != "pc" {
+        return ok_json(json!({"ok": false,
+            "error": "Choose Send to Phone or the other computer first."}));
+    }
+    let paths: Vec<String> = d
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .take(50)
+                .collect()
+        })
+        .unwrap_or_default();
+    if paths.is_empty() {
+        return ok_json(json!({"ok": false,
+            "error": "Select a file in Shelf first."}));
+    }
+    let (phone_connected, pc_connected) = {
+        let inner = state.lock();
+        (inner.phone_connected(), inner.pc_connected())
+    };
+    if target == "phone" && !phone_connected {
+        return ok_json(json!({"ok": false,
+            "error": "Phone is not connected, so nothing was sent. \
+                      Connect the phone and Allow on it, then try again."}));
+    }
+    if target == "pc" && !pc_connected {
+        return ok_json(json!({"ok": false,
+            "error": format!(
+                "{} is not connected, so nothing was sent. \
+                 Connect it and Allow on it, then try again.",
+                peer_label())}));
+    }
+    let dest_label = if target == "phone" {
+        "Phone".to_string()
+    } else {
+        peer_label().to_string()
+    };
+    let mut sent: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for raw in &paths {
+        let path = PathBuf::from(raw);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.is_empty() || !path.is_file() {
+            failed.push(format!(
+                "{} (missing)",
+                if name.is_empty() { raw.clone() } else { name }
+            ));
+            continue;
+        }
+        let result = if target == "phone" {
+            store_shared_file(state, &name, &path)
+        } else {
+            send_file_to_peer(state, &path, &name)
+        };
+        match result {
+            Ok(_) => sent.push(name),
+            Err(e) => failed.push(format!("{name} ({e})")),
+        }
+    }
+    if failed.is_empty() {
+        let message = format!(
+            "Sent {} file(s) to {dest_label} ✓",
+            sent.len()
+        );
+        state.lock().log_line(format!(
+            "Shelf: {message} — {}",
+            sent.join(", ")
+        ));
+        ok_json(json!({"ok": true, "sent": sent,
+            "message": message}))
+    } else if sent.is_empty() {
+        ok_json(json!({"ok": false, "sent": sent,
+            "error": format!(
+                "Could not send to {dest_label}: {}",
+                failed.join(", "))}))
+    } else {
+        ok_json(json!({"ok": false, "sent": sent,
+            "error": format!(
+                "Sent {} file(s) to {dest_label}, but these failed: {}",
+                sent.len(), failed.join(", "))}))
+    }
+}
+
+/// Phone storage ki file/folder Shelf me (purana
+/// device-file-to-dropbox rasta, ab asal me chalta hai):
+/// phone se Downloads me copy, phir UI use Shelf me jode.
+fn device_file_to_shelf(state: &Arc<ServerState>, d: &Value) -> Response {
+    let name = safe_file_name(d.get("name").and_then(|n| n.as_str()).unwrap_or(""));
+    if name.is_empty() {
+        return err_json(400, "A file name is required");
+    }
+    if !state.lock().phone_connected() {
+        return ok_json(json!({"ok": false,
+            "error": "Phone is not connected. Keep MyDesk open on \
+                      the phone on the same Wi-Fi, then try again."}));
+    }
+    let is_dir = d.get("dir").and_then(|v| v.as_bool()).unwrap_or(false);
+    let since = now_ms();
+    let _ = queue_command(
+        state,
+        "phone_file_request",
+        json!({
+            "name": name,
+            "path": d.get("path").and_then(|p| p.as_str()).unwrap_or(""),
+            "dir": is_dir,
+        }),
+        "phone",
+    );
+    if wait_saved_file(state, &name, since, 60_000) {
+        let full = sysinfo::downloads_dir().join(&name);
+        return ok_json(json!({
+            "ok": true, "name": name, "dir": is_dir,
+            "path": full.display().to_string(),
+            "message": format!("Added to Shelf: {name}"),
+        }));
+    }
+    ok_json(json!({"ok": false, "pending": true,
+        "error": format!(
+            "{name} is still copying from the phone — add it to \
+             Shelf again when the copy finishes.")}))
+}
+
 // ------------------------------------------------------ Change 28 relay
 
 /// POST /api/local/device-file-to-pc {name, path, dir, target}
@@ -7886,6 +8382,16 @@ fn device_file_to_pc(state: &Arc<ServerState>, d: &Value) -> Response {
     }
 }
 
+/// Dusra computer is machine ke hisaab se: Mac par Windows
+/// PC, Windows par Mac. User ko dikhne wala naam yahi hai.
+fn peer_label() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Mac"
+    } else {
+        "Windows PC"
+    }
+}
+
 /// Stream the relay copy to the PC hub's /api/save-to-pc receiver.
 /// Tries the last known PC IP, then the detected PC IP.
 fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, String> {
@@ -7901,6 +8407,23 @@ fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, Str
              sent to the PC."
         ));
     }
+    let saved = send_file_to_peer(state, &source, relay_name)?;
+    // Relay copy has done its job; Downloads copy stays.
+    let relay_copy =
+        sysinfo::cache_dir().join("relay").join(safe_file_name(relay_name));
+    let _ = std::fs::remove_file(relay_copy);
+    Ok(saved)
+}
+
+/// Ek local file dusre computer (peer slot) ko bhejo —
+/// wahi token/IP/receiver rasta jo phone->PC relay use
+/// karta hai. Peer connected/token na ho to saaf error,
+/// file kahin aur nahi jaati.
+fn send_file_to_peer(
+    state: &ServerState,
+    source: &Path,
+    name: &str,
+) -> Result<String, String> {
     let (token, mut candidates, detected_port) = {
         let inner = state.lock();
         let token = inner
@@ -7924,11 +8447,11 @@ fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, Str
         (token, candidates, port)
     };
     if token.is_empty() {
-        return Err(
-            "Windows PC is not connected yet. Tap Connect for the PC \
-             and Allow on the PC first, then try again."
-                .to_string(),
-        );
+        return Err(format!(
+            "{} is not connected yet. Tap Connect for it and \
+             Allow on it first, then try again.",
+            peer_label()
+        ));
     }
     if candidates.is_empty() {
         candidates = connect_candidates(state, "pc", "");
@@ -7936,20 +8459,15 @@ fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, Str
     let size = std::fs::metadata(&source).map(|m| m.len()).unwrap_or(0);
     let mut last_err = String::new();
     for ip in &candidates {
-        match save_to_pc_upload(ip, detected_port, &token, relay_name, &source, size) {
-            Ok(saved) => {
-                // Relay copy has done its job; Downloads copy stays.
-                let relay_copy =
-                    sysinfo::cache_dir().join("relay").join(safe_file_name(relay_name));
-                let _ = std::fs::remove_file(relay_copy);
-                return Ok(saved);
-            }
+        match save_to_pc_upload(ip, detected_port, &token, name, source, size) {
+            Ok(saved) => return Ok(saved),
             Err(e) => last_err = e,
         }
     }
     Err(format!(
-        "Windows PC did not accept the file ({last_err}). Keep MyDesk \
-         Plus open on the PC on the same Wi-Fi, then try again."
+        "{} did not accept the file ({last_err}). Keep MyDesk \
+         Plus open on it on the same Wi-Fi, then try again.",
+        peer_label()
     ))
 }
 

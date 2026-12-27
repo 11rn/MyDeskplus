@@ -67,37 +67,70 @@ function applySettings() {
 // Settings MyDesk menu se hai. Browser Settings ke left
 // side hai. Neeche bottom bar nahi hai.
 let currentPage = 'home';
+// v1.0.9 final (rn): Browser khula ho to browser wala
+// bar (address bar + Bookmarks/History/Clear/Open on
+// Phone + Full Screen/Close) neeche alag jagah lene ke
+// bajaye title bar ki upar wali row me chala jaye —
+// naam ki jagah, traffic lights ke right se. Neeche
+// wali line (logo/E2E/stats/Dashboard-Tools-Browser-
+// Settings tab) waisi hi rehti hai, takraav nahi.
+// Browser band/Dashboard par teeno hisse apni asal
+// jagah wapas aur "MyDesk Plus by RN" naam wapas.
+// Asal DOM node hi move hote hain, isliye saare button/
+// handler waise hi chalte hain, duplicate id nahi.
+function moveBrowserBar(toTitlebar) {
+  const slot = document.querySelector('#titlebarBrowser');
+  const shell = document.querySelector(
+    '#page-browser .browser-shell');
+  if (!slot || !shell) return;
+  const parts = ['.browser-head', '.browser-bar',
+    '.browser-toolbar']
+    .map((s) => document.querySelector(s))
+    .filter(Boolean);
+  document.body.classList.toggle('browser-open',
+    !!toTitlebar);
+  if (toTitlebar) {
+    // Mac par left traffic lights ki jagah chhodo;
+    // Windows par native title bar upar hai, web row
+    // me traffic lights nahi, isliye left se shuru.
+    slot.style.left = /windows/i.test(
+      navigator.userAgent || '') ? '10px' : '84px';
+    parts.forEach((p) => slot.appendChild(p));
+    slot.classList.remove('hidden');
+  } else {
+    const anchor = document.querySelector('#browserTabs');
+    parts.forEach((p) => {
+      if (anchor && anchor.parentElement === shell)
+        shell.insertBefore(p, anchor);
+      else shell.appendChild(p);
+    });
+    slot.classList.add('hidden');
+  }
+}
 function showPage(page) {
   currentPage = page;
+  moveBrowserBar(page === 'browser');
   document.querySelectorAll('[data-page]').forEach((x) =>
     x.classList.toggle('active', x.dataset.page === page));
   const sb = $('#settingsBtn');
   if (sb) sb.classList.toggle('active', page === 'settings');
   document.querySelectorAll('.page').forEach((p) =>
     p.classList.add('hidden'));
-  // Purana phone visual gaya (rn): home matlab naya
-  // dashboard hi hai. Browser khule to dashboard chhup
-  // jaata hai. v4.26 (rn): Settings khule to sirf Settings
-  // page dikhe — Dashboard/Tools tabs aur dashboard/tools
-  // views hide, lekin Settings gear dikhta rahe taaki
-  // dusra click Settings band kar sake (toggle).
+  // rn (27 Dec 2026, 1.0.9): Browser aur Settings dono
+  // right section ki window me khulte hain — poori
+  // window cover nahi, left panel full dikhta rahe, top
+  // stats bar highlighted rahe, tabs + gear apni jagah.
   const inSettings = page === 'settings';
   const dash = document.querySelector('#dash');
   if (dash) {
-    // v1.0.9 (rn): Browser bhi right section ki window hai,
-    // isliye Browser khulne par dashboard (left panel +
-    // shortcuts) dikhta rahe, sirf Settings poori page hai.
     dash.classList.toggle('hidden',
       page !== 'home' && page !== 'browser' && !inSettings);
-    dash.classList.toggle('settings-open', inSettings);
+    dash.classList.remove('settings-open');
   }
-  document.body.classList.toggle('settings-open', inSettings);
-  const gear = $('#dashSettingsBtn');
-  if (gear) {
-    gear.classList.toggle('on', inSettings);
-    gear.setAttribute('aria-pressed', String(inSettings));
-    gear.title = inSettings ? 'Close Settings' : 'Settings';
-  }
+  document.body.classList.remove('settings-open');
+  const settingsTab = $('#dashTabSettings');
+  if (settingsTab)
+    settingsTab.classList.toggle('on', inSettings);
   const pg = document.querySelector('#page-' + page);
   if (pg) pg.classList.remove('hidden');
   if (typeof showPanel === 'function') showPanel(null);
@@ -1909,7 +1942,7 @@ setInterval(paintSeek, 250);
 const pick = () => { const f = $('#filePick'); f.value = ''; f.click(); };
 async function sendFilesToPhone(items) {
   // items: [{file, path}] path = "Folder/sub/file.txt" ya sirf naam
-  if (!items.length) return;
+  if (!items.length) return false;
   transferCancelled = false;
   const totalBytes = items.reduce((a, i) => a + (i.file.size || 0), 0);
   let doneBytes = 0;
@@ -1960,11 +1993,13 @@ async function sendFilesToPhone(items) {
       (isFolder ? `/${top}` : ''));
     showLiveEvent(`Sent to phone 100% ✓`,
       `${items.length} file(s) · saved in phone Downloads`);
+    return true;
   } catch (err) {
     status(err.message);
     showLiveEvent(transferCancelled
       ? 'Transfer cancelled' : 'File/folder could not be sent',
       err.message, false);
+    return false;
   } finally { activeTransferXhr = null; }
 }
 document.querySelector('#cancelTransferBtn')?.addEventListener(
@@ -2046,7 +2081,7 @@ document.querySelector('#mediaCloseBtn')?.addEventListener('click', (e) => {
 function dashAction(act) {
   if (act === 'pdf-tool') { openToolsPanel(); return; }
   if (act === 'image-tool') { openImageToolPanel(); return; }
-  if (state && !state.connected && act !== 'dropbox') {
+  if (state && !state.connected && act !== 'shelf') {
     const msg = 'Phone is not connected. Connect the phone ' +
       'first (tap the device card, tap Connect, then Allow), then ' +
       'this shortcut will work.';
@@ -2056,16 +2091,10 @@ function dashAction(act) {
   }
   if (act === 'media-control') { openMediaPanel(); return; }
   if (act === 'phone-storage') { closePhonePanels(); openStorage(''); return; }
-  if (act === 'dropbox') {
-    // Dropbox shelf Mac-only hai (rn): phone connected ho ya
-    // na ho, shelf khule. Band sirf rn khud karega.
-    post('/api/local/dropbox-open', {})
-      .then((d) => {
-        status(d.ok ? d.message : (d.error ||
-          'Drop shelf could not open'));
-        if (d.ok) showLiveEvent('Drop', d.message);
-      })
-      .catch((e) => status(e.message));
+  if (act === 'shelf') {
+    // Shelf Mac + PC dono par hai (rn): phone connected ho
+    // ya na ho, Shelf khule. Band sirf rn khud karega.
+    if (window.__mydeskOpenShelf) window.__mydeskOpenShelf();
     return;
   }
   if (act === 'second-monitor') {
@@ -2172,16 +2201,32 @@ function resolveBrowserUrl(input) {
 }
 function openPage(input) {
   // Search result nayi window mein (rn): page/tab mein nahi.
-  // Asli web page nayi Mac window mein khulta hai — responsive
-  // WKWebView, back/forward/reload wahin upar milte hain.
+  // Asli web page nayi window mein khulta hai — Mac aur
+  // Windows PC dono par (rn, 1.0.9). Tauri window pakki
+  // hai; window.open sirf plain-browser fallback hai.
   const url = resolveBrowserUrl(input);
   if (!url) return;
   currentUrl = url;
-  const win = window.open(url, '_blank',
-    'width=1180,height=820');
-  $('#browserStatus').textContent = win
-    ? 'Opened in a new window: ' + url
-    : 'New window could not open — try Go again.';
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke) {
+    $('#browserStatus').textContent =
+      'Opening in a new window: ' + url;
+    invoke('open_browser_window', { url })
+      .then(() => {
+        $('#browserStatus').textContent =
+          'Opened in a new window: ' + url;
+      })
+      .catch((e) => {
+        $('#browserStatus').textContent =
+          'Browser window could not open: ' + e;
+      });
+  } else {
+    const win = window.open(url, '_blank',
+      'width=1180,height=820');
+    $('#browserStatus').textContent = win
+      ? 'Opened in a new window: ' + url
+      : 'New window could not open — try Go again.';
+  }
   post('/api/browser/history', { url }).catch(() => {});
   refreshBookmark();
 }
@@ -2227,6 +2272,64 @@ $('#openBtn').onclick = () => openPage($('#addr').value);
 $('#searchBtn').onclick = () => openPage($('#addr').value);
 $('#addr').onkeydown = (e) => { if (e.key === 'Enter') openPage($('#addr').value); };
 $('#onPhoneBtn').onclick = () => cmd('open_link', { url: currentUrl || $('#addr').value });
+// Browser full screen (rn, 1.0.9): Mac + PC dono par.
+// Button dabane par poori screen, wapas dabane ya Esc
+// par right section size (940x800 fixed wapas). Asal
+// kaam Rust command karta hai (setFullscreen + size
+// restore); capability me allow-set-fullscreen bhi hai.
+let browserFullscreen = false;
+const paintFullscreenBtn = () => {
+  const b = $('#browserFullscreenBtn');
+  if (!b) return;
+  b.textContent = browserFullscreen
+    ? '⛶ Exit Full Screen' : '⛶ Full Screen';
+  b.setAttribute('aria-pressed', String(browserFullscreen));
+  b.title = browserFullscreen
+    ? 'Exit full screen (Esc)' : 'Full screen';
+};
+const setBrowserFullscreen = async (on) => {
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke) {
+    try {
+      browserFullscreen =
+        !!(await invoke('set_main_fullscreen', { on }));
+    } catch (e) {
+      $('#browserStatus').textContent =
+        'Full screen could not change: ' + e;
+    }
+  } else if (on && document.documentElement
+      .requestFullscreen) {
+    try { await document.documentElement.requestFullscreen(); }
+    catch { /* plain browser me na chale to chup */ }
+    browserFullscreen = !!document.fullscreenElement;
+  } else if (!on && document.fullscreenElement) {
+    try { await document.exitFullscreen(); } catch {}
+    browserFullscreen = false;
+  }
+  paintFullscreenBtn();
+};
+const browserFsBtn = $('#browserFullscreenBtn');
+if (browserFsBtn) browserFsBtn.onclick = () =>
+  setBrowserFullscreen(!browserFullscreen);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && browserFullscreen)
+    setBrowserFullscreen(false);
+});
+// OS se full screen band ho (Mac green button/Esc) to
+// button ki halat bhi asal halat se sync rahe.
+setInterval(async () => {
+  const win = window.__TAURI__?.window
+    ?.getCurrentWindow?.();
+  if (!win || !win.isFullscreen) return;
+  try {
+    const actual = await win.isFullscreen();
+    if (actual !== browserFullscreen) {
+      browserFullscreen = actual;
+      paintFullscreenBtn();
+    }
+  } catch { /* capability na ho to button hi sach hai */ }
+}, 1500);
+paintFullscreenBtn();
 // Shortcuts 6x9 grid (rn): chaar hain to baaki blank,
 // + tile se naya shortcut, grid automatically adjust.
 const DEFAULT_SHORTCUTS = [
@@ -2758,7 +2861,7 @@ async function openStorage(path, fromHistory, attempt) {
         el.focus();
         if (el.dataset.dir) openStorage(el.dataset.path);
       };
-      // Right-click: file/folder Dropbox mein daalo (rn).
+      // Right-click: file/folder Shelf mein daalo (rn).
       el.oncontextmenu = async (e) => {
         e.preventDefault();
         document.querySelectorAll('.storage-item.selected')
@@ -2766,16 +2869,19 @@ async function openStorage(path, fromHistory, attempt) {
         el.classList.add('selected');
         const st = $('#storageStatus');
         if (st) st.textContent =
-          `Copying ${el.dataset.name} to Drop…`;
+          `Copying ${el.dataset.name} to Shelf…`;
         try {
           const d = await post(
-            '/api/local/device-file-to-dropbox',
+            '/api/local/device-file-to-shelf',
             { name: el.dataset.name, path: el.dataset.path,
               dir: !!el.dataset.dir });
           if (st) st.textContent = d.message || d.error || '';
+          if (d.ok && d.path && window.__mydeskShelfAddPath)
+            window.__mydeskShelfAddPath(d.path, d.name,
+              !!d.dir);
         } catch (err) {
           if (st) st.textContent =
-            'Drop add could not start: ' + err.message;
+            'Shelf add could not start: ' + err.message;
         }
       };
       el.ondragstart = (e) => {
@@ -2786,7 +2892,7 @@ async function openStorage(path, fromHistory, attempt) {
       };
       el.ondragend = (e) => {
         // Storage window ke BAHAR drag karke chhoda tabhi
-        // Mac Downloads (rn). Andar chhoda to Dropbox
+        // Mac Downloads (rn). Andar chhoda to Shelf
         // khulega (document drop sambhalta hai), Downloads
         // nahi. Bahar = dropEffect none / window se bahar.
         const drag = window._storageDrag;
@@ -2896,16 +3002,19 @@ async function copyStorageToDownloads(drag) {
     if (modal.contains(e.target)) {
       const st = document.querySelector('#storageStatus');
       if (st) st.textContent =
-        `Adding ${drag.name} to Drop…`;
+        `Adding ${drag.name} to Shelf…`;
       try {
         const d = await post(
-          '/api/local/device-file-to-dropbox',
+          '/api/local/device-file-to-shelf',
           { name: drag.name, path: drag.path,
             dir: !!drag.dir });
         if (st) st.textContent = d.message || d.error || '';
+        if (d.ok && d.path && window.__mydeskShelfAddPath)
+          window.__mydeskShelfAddPath(d.path, d.name,
+            !!d.dir);
       } catch (err) {
         if (st) st.textContent =
-          'Drop add could not start: ' + err.message;
+          'Shelf add could not start: ' + err.message;
       }
     } else copyStorageToDownloads(drag);
   };
@@ -3755,6 +3864,16 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
 (() => {
   const dashEl = document.querySelector('#dash');
   if (!dashEl) return;
+  // Settings right section ki window me (rn, 1.0.9):
+  // page-settings ko shortcut windows wale area me rakho,
+  // saare option waise hi, close cross kone par hai hi.
+  const settingsPageEl =
+    document.querySelector('#page-settings');
+  const windowAreaEl =
+    document.querySelector('#dashWindowArea');
+  if (settingsPageEl && windowAreaEl &&
+      settingsPageEl.parentElement !== windowAreaEl)
+    windowAreaEl.appendChild(settingsPageEl);
   let dashDevice = 'phone';        // 'phone' | 'pc'
   let dashTab = 'dash';            // 'dash' | 'tools'
   // v4.33 (rn): TM hamesha selected device ka; Mac TM
@@ -3852,6 +3971,29 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (currentPage !== 'home') showPage('home');
     dashShowTab('tools');
   };
+  // Browser teesra tab (rn, 1.0.9): Dashboard, Tools,
+  // Browser — E2E line par, gear apni jagah. Browser
+  // usi window ke right section me khulta hai (Mac + PC
+  // dono), left shortcuts me duplicate nahi hai.
+  const dashTabBrowserEl = $('#dashTabBrowser');
+  if (dashTabBrowserEl) dashTabBrowserEl.onclick = () => {
+    dashShowTab('dash');
+    showPage('browser');
+  };
+  // Tab ki on-state asal page se sync rahe (Browser
+  // Home/close button se band ho tab bhi sahi dikhe).
+  setInterval(() => {
+    const inBrowser = currentPage === 'browser';
+    const bt = $('#dashTabBrowser');
+    if (bt) bt.classList.toggle('on', inBrowser);
+    const st = $('#dashTabSettings');
+    if (st) st.classList.toggle('on',
+      currentPage === 'settings');
+    if (inBrowser || currentPage === 'settings') {
+      $('#dashTabDash')?.classList.remove('on');
+      $('#dashTabTools')?.classList.remove('on');
+    }
+  }, 500);
   const dashOpenTool = (which) => {
     $('#dashToolPdfBtn').classList.toggle('on',
       which === 'pdf');
@@ -3868,8 +4010,18 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   // open, dusra click Settings band (wapas Dashboard/Tools
   // jahan the wahin). Gear Settings khuli ho tab bhi dikhta
   // hai, tabs nahi dikhte.
-  $('#dashSettingsBtn').onclick = () =>
-    showPage(currentPage === 'settings' ? 'home' : 'settings');
+  // Settings chautha tab (rn, 1.0.9): right section me
+  // khule, gear duplicate nahi. Dobara dabane par band.
+  const dashTabSettingsEl = $('#dashTabSettings');
+  if (dashTabSettingsEl) dashTabSettingsEl.onclick = () => {
+    if (currentPage === 'settings') {
+      showPage('home');
+      dashShowTab('dash');
+      return;
+    }
+    dashShowTab('dash');
+    showPage('settings');
+  };
 
   // ---- device select ----
   function dashSelect(dev) {
@@ -3906,6 +4058,58 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     saveSettings({ clipboardSync: on });
     dashToast('Auto Clipboard Sync ' + (on ? 'ON' : 'OFF'));
     dashSig = ''; dashPaint();
+  };
+
+  // ---- Notifications toggle (Settings, rn 1.0.9):
+  // default ON; off = dusre device ke notification is
+  // device par na aayein, na dikhein (server gate). ----
+  const notifToggleEl = $('#setNotifToggle');
+  if (notifToggleEl) notifToggleEl.onclick = () => {
+    const on = settings &&
+      settings.notificationsOn === false;
+    saveSettings({ notificationsOn: on });
+    dashToast(on ? 'Notifications ON'
+      : 'Notifications OFF');
+    dashSig = ''; dashPaint();
+  };
+
+  // ---- Desktop Widget toggle (Settings, rn 1.0.9):
+  // default OFF; on = widget window bane, off = band.
+  // Setting server me save, restart par yaad rahe. ----
+  const widgetToggleEl = $('#setWidgetToggle');
+  if (widgetToggleEl) widgetToggleEl.onclick = async () => {
+    const on = !(settings && settings.widgetOn);
+    await saveSettings({ widgetOn: on });
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        await invoke('set_desktop_widget', { on });
+        dashToast(on ? 'Desktop Widget ON'
+          : 'Desktop Widget OFF');
+      } catch (e) {
+        dashToast('Desktop Widget could not ' +
+          (on ? 'open' : 'close') + ': ' + e);
+      }
+    } else {
+      dashToast('Desktop Widget works in the MyDesk Plus app');
+    }
+    dashSig = ''; dashPaint();
+  };
+
+  // ---- Shelf toggle (Settings, rn 1.0.9): default ON;
+  // off = drag par bhi nahi khulta, shortcut hide. ----
+  const shelfToggleEl = $('#setShelfToggle');
+  if (shelfToggleEl) shelfToggleEl.onclick = () => {
+    const on = settings && settings.shelfOn === false;
+    saveSettings({ shelfOn: on });
+    if (!on && window.__mydeskCloseShelf)
+      window.__mydeskCloseShelf();
+    dashToast(on ? 'Shelf ON' : 'Shelf OFF');
+    dashSig = ''; dashPaint();
+  };
+  const shelfOpenEl = $('#setShelfOpenBtn');
+  if (shelfOpenEl) shelfOpenEl.onclick = () => {
+    if (window.__mydeskOpenShelf) window.__mydeskOpenShelf();
   };
 
   // ---- Show Phone / Show Windows PC toggles (Settings) ----
@@ -4434,7 +4638,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // PC connected nahi — state pata nahi, naam Lock.
       // v4.33 (rn): Sleep dashboard se gaya; Lock ka
       // context saaf — Lock PC.
-      return [
+      const pcList = [
         ['📁', 'Send Files'],
         ['🔒', 'Lock ' + dashPeerShort()],
         ['🔊', 'Volume'], ['🔇', 'Mute'],
@@ -4443,6 +4647,15 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         // Task Manager tile nahi — neeche wala Task
         // Manager section waisa hi rehta hai.
       ].map(([i, l]) => ({ i, l, dis: true, fn: pcOffline }));
+      // Shelf is machine ka apna hai (rn, 1.0.9): peer
+      // connected ho ya na ho, Mac aur PC dono par
+      // chale. Shelf Settings se off ho to shortcut
+      // hi hide. Browser upar teesra tab hai, left
+      // shortcuts me duplicate nahi.
+      if (!(settings && settings.shelfOn === false))
+        pcList.push({ i: '🗂️', l: 'Shelf',
+          fn: () => dashAction('shelf') });
+      return pcList;
     }
     const off = !(state && state.connected);
     return [
@@ -4470,7 +4683,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // nahi — adb raasta alag hai, panel saaf batata hai.
       { i: '🖥️', l: 'Desktop Mode',
         fn: dashOpenDesktopMode },
-      { i: '🌐', l: 'Browser', fn: () => showPage('browser') },
+      // Shelf (rn, 1.0.9): phone connected ho ya na ho
+      // khule; Settings se off ho to shortcut hide.
+      ...(!(settings && settings.shelfOn === false)
+        ? [{ i: '🗂️', l: 'Shelf',
+            fn: () => dashAction('shelf') }]
+        : []),
       // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
       // apne sahi context mein rehte hain.
     ];
@@ -4487,7 +4705,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     'dashClipOverlay', 'dashCamOverlay',
     'dashDesktopOverlay', 'dashCallOverlay',
     'storageModal', 'mediaSection', 'notifCard',
-    'page-browser'];
+    'page-browser', 'page-settings'];
   const dashWindowVisible = (id) => {
     const el = document.getElementById(id);
     if (!el || el.classList.contains('hidden')) return false;
@@ -4510,6 +4728,11 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
             ?.classList.add('hidden');
         }
       }
+    }
+    if (openedId && openedId !== 'page-settings' &&
+        currentPage === 'settings') {
+      currentPage = 'home';
+      $('#dashTabSettings')?.classList.remove('on');
     }
     const anyOpen = dashWindowIds.some(dashWindowVisible);
     if (!anyOpen)
@@ -4764,9 +4987,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   if (logoHome) {
     const goHome = () => {
       const t = $('#dashTabDash'); if (t) t.click();
-      const g = $('#dashSettingsBtn');
-      if (g && g.getAttribute('aria-pressed') === 'true')
-        g.click();
+      if (currentPage === 'settings') showPage('home');
       closePhonePanels();
       dashCloseAllWindows();
     };
@@ -4804,6 +5025,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       connected, phoneName, meta,
       state && state.pcConnected, state && state.pcPaired,
       batt, clipOn, dashTmView,
+      settings && settings.shelfOn,
+      settings && settings.widgetOn,
+      settings && settings.notificationsOn,
       p.cpu, p.gpu, p.ram, p.battery, p.charging,
       p.storageUsedGB, p.storageTotalGB,
       p.storage_used, p.storage_total, p.storage,
@@ -5026,6 +5250,29 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       dashClip.classList.toggle('off', !clipOn);
       dashClip.setAttribute('aria-checked', String(clipOn));
     }
+    const notifTgl = $('#setNotifToggle');
+    if (notifTgl) {
+      const notifOn = !(settings &&
+        settings.notificationsOn === false);
+      notifTgl.classList.toggle('off', !notifOn);
+      notifTgl.setAttribute('aria-checked', String(notifOn));
+    }
+    const widgetTgl = $('#setWidgetToggle');
+    if (widgetTgl) {
+      const widgetOn = !!(settings && settings.widgetOn);
+      widgetTgl.classList.toggle('off', !widgetOn);
+      widgetTgl.setAttribute('aria-checked', String(widgetOn));
+    }
+    const shelfTgl = $('#setShelfToggle');
+    if (shelfTgl) {
+      const shelfOn = !(settings &&
+        settings.shelfOn === false);
+      shelfTgl.classList.toggle('off', !shelfOn);
+      shelfTgl.setAttribute('aria-checked', String(shelfOn));
+      const shelfOpenBtn = $('#setShelfOpenBtn');
+      if (shelfOpenBtn)
+        shelfOpenBtn.classList.toggle('hidden', !shelfOn);
+    }
     const showPhoneTgl = $('#setShowPhoneToggle');
     if (showPhoneTgl) {
       showPhoneTgl.classList.toggle('off', !showPhone);
@@ -5190,12 +5437,18 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   const cleanCacheBtn = document.querySelector('#setCleanCacheBtn');
   const paintStorage = (sizes) => {
     if (!sizes) return;
+    // Server asal bytes deta hai; undefined kabhi na
+    // dikhe (rn screenshot: "App undefined").
+    const fmt = (v) => Number.isFinite(Number(v))
+      ? fmtSize(Number(v)) : '—';
+    const data = fmt(sizes.appDataBytes ?? sizes.totalBytes);
+    const cache = fmt(sizes.cacheBytes);
     if (storageSummary) storageSummary.textContent =
-      `App ${sizes.app} · Data ${sizes.data}`;
+      `Data ${data} · Cache ${cache}`;
     if (storageSizes) storageSizes.textContent =
-      `MyDesk app: ${sizes.app} · App data: ${sizes.data} · ` +
-      `Update backups/cache: ${sizes.cache} · ` +
-      `Transfer staging: ${sizes.encStore || '0 B'}`;
+      `App data: ${data} · ` +
+      `Update backups/cache: ${cache} · ` +
+      `Transfer staging: ${fmt(sizes.encStoreBytes)}`;
   };
   const loadStorage = async () => {
     try {
@@ -5403,4 +5656,900 @@ if (browserHomeBtn) browserHomeBtn.onclick = () =>
       status(msg);
     }
   }, true);
+})();
+
+// ============================================================
+// Shelf (rn, 27 Dec 2026, 1.0.9): purana Drop wapas, naam
+// Shelf. Mac + Windows PC dono par.
+// - File drag karne par khule (app khulne par auto-open
+//   NAHI), Settings se off ho to drag par bhi nahi khule.
+// - Chhoti kaali rounded floating shelf, bottom handle se
+//   resize, green + se file add (nayi file upar), tap
+//   select, ek select par upar Select All, double-click
+//   sirf image/PDF/folder khole, copy per file, pencil
+//   icon nahi, copied text apne aap Shelf me nahi aata.
+// - 7 din history localStorage me (naam/path/time); file
+//   gayab ho to saaf "Missing" dikhe.
+// - Selected par bottom toolbar: Clear + Send button
+//   SIRF connected device ke (disconnected ka button
+//   poori tarah hide, rn). Mac: Send to Phone + Send to
+//   PC; PC: Send to Mac + Send to Phone. Ek tap me file
+//   usi device ko, progress/success/failure Shelf me hi.
+// ============================================================
+(() => {
+  const panel = document.querySelector('#shelfPanel');
+  if (!panel) return;
+  const listEl = document.querySelector('#shelfList');
+  const emptyEl = document.querySelector('#shelfEmpty');
+  const statusEl = document.querySelector('#shelfStatus');
+  const toolbarEl = document.querySelector('#shelfToolbar');
+  const sendBtnsEl = document.querySelector('#shelfSendBtns');
+  const selectAllBtn =
+    document.querySelector('#shelfSelectAllBtn');
+  const progressWrap =
+    document.querySelector('#shelfProgressWrap');
+  const progressBar =
+    document.querySelector('#shelfProgressBar');
+  const filePick = document.querySelector('#shelfFilePick');
+  const KEY = 'mydeskShelfV1';
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  let items = [];
+  const selected = new Set();
+  let sending = false;
+  let connSig = '';
+
+  const shelfOn = () =>
+    !(settings && settings.shelfOn === false);
+  const isWindows = () =>
+    /windows/i.test(navigator.userAgent || '') ||
+    !!(state && state.computer &&
+       state.computer.platform === 'windows');
+  const peerShort = () => (isWindows() ? 'Mac' : 'PC');
+  const peerName = () =>
+    (isWindows() ? 'Mac' : 'Windows PC');
+
+  function load() {
+    try {
+      const raw = JSON.parse(
+        localStorage.getItem(KEY) || '[]');
+      items = Array.isArray(raw) ? raw.filter((i) =>
+        i && i.path && i.name &&
+        Date.now() - Number(i.at || 0) < WEEK) : [];
+    } catch { items = []; }
+  }
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(items));
+    } catch { /* storage full: history is session tak */ }
+  }
+  function shelfStatus(msg, kind) {
+    if (!statusEl) return;
+    statusEl.textContent = msg || '';
+    statusEl.className = 'shelf-status' +
+      (msg ? '' : ' hidden') +
+      (kind === 'bad' ? ' bad' : kind === 'good' ? ' good' : '');
+  }
+  function setProgress(pct) {
+    if (!progressWrap || !progressBar) return;
+    if (pct == null) {
+      progressWrap.classList.add('hidden');
+      progressBar.style.width = '0%';
+    } else {
+      progressWrap.classList.remove('hidden');
+      progressBar.style.width =
+        Math.min(100, Math.max(0, pct)) + '%';
+    }
+  }
+  const iconFor = (item) => {
+    if (item.dir) return '📁';
+    const ext = String(item.name).split('.').pop()
+      .toLowerCase();
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp',
+      'heic', 'heif', 'svg'].includes(ext)) return '🖼️';
+    if (ext === 'pdf') return '📄';
+    if (['mp4', 'mov', 'mkv', 'webm'].includes(ext))
+      return '🎬';
+    if (['mp3', 'wav', 'm4a', 'ogg'].includes(ext))
+      return '🎵';
+    if (['zip', 'rar', '7z'].includes(ext)) return '🗜️';
+    return '📄';
+  };
+
+  function paint() {
+    if (!listEl) return;
+    listEl.innerHTML = items.map((item) => {
+      const sel = selected.has(item.path);
+      const meta = item.missing
+        ? '<span class="shelf-missing-txt">Missing — ' +
+          'file not found</span>'
+        : escHtml(fmtSize(item.size || 0)) +
+          (item.dir ? ' · Folder' : '');
+      return `<div class="shelf-item${sel ? ' selected' : ''}` +
+        `${item.missing ? ' missing' : ''}" ` +
+        `data-shelf-path="${escHtml(item.path)}" ` +
+        `title="${escHtml(item.path)}">` +
+        `<span class="shelf-ic">${iconFor(item)}</span>` +
+        `<span class="shelf-main">` +
+        `<span class="shelf-name">${escHtml(item.name)}</span>` +
+        `<div class="shelf-meta">${meta}</div></span>` +
+        `<button type="button" class="shelf-act" ` +
+        `data-shelf-copy="${escHtml(item.path)}" ` +
+        `title="Copy file path" aria-label="Copy file path">⧉</button>` +
+        `<button type="button" class="shelf-act" ` +
+        `data-shelf-remove="${escHtml(item.path)}" ` +
+        `title="Remove from Shelf" ` +
+        `aria-label="Remove from Shelf">✕</button></div>`;
+    }).join('');
+    if (emptyEl)
+      emptyEl.classList.toggle('hidden', items.length > 0);
+    if (selectAllBtn)
+      selectAllBtn.classList.toggle('hidden',
+        selected.size === 0);
+    paintToolbar();
+    listEl.querySelectorAll('.shelf-item').forEach((el) => {
+      const path = el.dataset.shelfPath;
+      el.onclick = (e) => {
+        if (e.target.closest('[data-shelf-copy]') ||
+            e.target.closest('[data-shelf-remove]')) return;
+        if (selected.has(path)) selected.delete(path);
+        else selected.add(path);
+        paint();
+      };
+      el.ondblclick = (e) => {
+        if (e.target.closest('button')) return;
+        openItem(path);
+      };
+      // Swipe se remove (side kheenchne par).
+      let startX = null;
+      el.addEventListener('pointerdown', (e) => {
+        startX = e.clientX;
+      });
+      el.addEventListener('pointerup', (e) => {
+        if (startX == null) return;
+        const dx = e.clientX - startX;
+        startX = null;
+        if (Math.abs(dx) > 80) removeItem(path);
+      });
+    });
+    listEl.querySelectorAll('[data-shelf-copy]')
+      .forEach((b) => {
+        b.onclick = async (e) => {
+          e.stopPropagation();
+          const path = b.dataset.shelfCopy;
+          try {
+            await navigator.clipboard.writeText(path);
+            shelfStatus('Copied: ' + path, 'good');
+          } catch {
+            const ta = document.createElement('textarea');
+            ta.value = path;
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch {}
+            ta.remove();
+            shelfStatus('Copied: ' + path, 'good');
+          }
+        };
+      });
+    listEl.querySelectorAll('[data-shelf-remove]')
+      .forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          removeItem(b.dataset.shelfRemove);
+        };
+      });
+  }
+
+  // Bottom toolbar: Clear + SIRF connected device ke Send
+  // button. Disconnected device ka button hide rehta hai
+  // (grey/red nahi, rn). Dono disconnected = koi send
+  // button nahi, Shelf baaki kaam karta rahe.
+  function paintToolbar() {
+    if (!toolbarEl || !sendBtnsEl) return;
+    toolbarEl.classList.toggle('hidden',
+      selected.size === 0);
+    const phoneOn = !!(state && state.connected);
+    const peerOn = !!(state && state.pcConnected);
+    connSig = [phoneOn, peerOn, isWindows()].join('|');
+    let html = '';
+    if (phoneOn)
+      html += '<button type="button" ' +
+        'class="shelf-tool shelf-send" ' +
+        'data-shelf-send="phone">Send to Phone</button>';
+    if (peerOn)
+      html += '<button type="button" ' +
+        'class="shelf-tool shelf-send" ' +
+        'data-shelf-send="pc">Send to ' +
+        peerShort() + '</button>';
+    sendBtnsEl.innerHTML = html;
+    sendBtnsEl.querySelectorAll('[data-shelf-send]')
+      .forEach((b) => {
+        b.disabled = sending;
+        b.onclick = () => sendSelected(b.dataset.shelfSend);
+      });
+  }
+  // Connection badle to send button turant hide/show hon.
+  setInterval(() => {
+    if (panel.classList.contains('hidden')) return;
+    const sig = [!!(state && state.connected),
+      !!(state && state.pcConnected),
+      isWindows()].join('|');
+    if (sig !== connSig) paintToolbar();
+  }, 700);
+
+  function removeItem(path) {
+    items = items.filter((i) => i.path !== path);
+    selected.delete(path);
+    save();
+    paint();
+  }
+
+  async function checkMissing() {
+    if (!items.length) return;
+    try {
+      const d = await post('/api/local/shelf-check',
+        { paths: items.map((i) => i.path) });
+      const byPath = {};
+      (d.items || []).forEach((x) => { byPath[x.path] = x; });
+      let changed = false;
+      items.forEach((item) => {
+        const found = byPath[item.path];
+        if (!found) return;
+        const missing = !found.exists;
+        if (item.missing !== missing) changed = true;
+        item.missing = missing;
+        if (found.exists) {
+          item.dir = !!found.dir;
+          if (found.size) item.size = found.size;
+        }
+      });
+      if (changed) { save(); paint(); }
+    } catch { /* check na ho to purani halat dikhe */ }
+  }
+
+  function addItem(path, name, dir, size) {
+    if (!path || !name) return;
+    items = items.filter((i) => i.path !== path);
+    items.unshift({ path, name, dir: !!dir,
+      size: Number(size) || 0, at: Date.now(),
+      missing: false });
+    items = items.slice(0, 100);
+    save();
+    paint();
+  }
+  window.__mydeskShelfAddPath = (path, name, dir) => {
+    if (!shelfOn()) return;
+    openShelf();
+    addItem(path, name, dir, 0);
+    checkMissing();
+  };
+
+  function openShelf() {
+    if (!shelfOn()) {
+      status('Shelf is OFF — turn it on in Settings.');
+      return;
+    }
+    load();
+    panel.classList.remove('hidden');
+    paint();
+    checkMissing();
+  }
+  function closeShelf() {
+    panel.classList.add('hidden');
+    panel.classList.remove('shelf-drag-over');
+  }
+  window.__mydeskOpenShelf = openShelf;
+  window.__mydeskCloseShelf = closeShelf;
+  document.querySelector('#shelfCloseBtn')
+    ?.addEventListener('click', closeShelf);
+  if (selectAllBtn) selectAllBtn.onclick = () => {
+    const usable = items.filter((i) => !i.missing);
+    if (selected.size >= usable.length && usable.length)
+      selected.clear();
+    else usable.forEach((i) => selected.add(i.path));
+    paint();
+  };
+  document.querySelector('#shelfClearBtn')
+    ?.addEventListener('click', () => {
+      // Clear = selected Shelf se hatein (asal file
+      // delete nahi hoti).
+      const n = selected.size;
+      items = items.filter((i) => !selected.has(i.path));
+      selected.clear();
+      save();
+      paint();
+      shelfStatus('Removed ' + n +
+        ' file(s) from Shelf. Files were not deleted.',
+        'good');
+    });
+
+  async function openItem(path) {
+    const item = items.find((i) => i.path === path);
+    if (!item) return;
+    if (item.missing) {
+      shelfStatus('This file is missing — it is no ' +
+        'longer at its Shelf location.', 'bad');
+      return;
+    }
+    const ext = String(item.name).split('.').pop()
+      .toLowerCase();
+    const image = ['png', 'jpg', 'jpeg', 'gif', 'webp',
+      'bmp', 'heic', 'heif', 'tif', 'tiff', 'svg']
+      .includes(ext);
+    if (!item.dir && !image && ext !== 'pdf') {
+      shelfStatus('Only an image, PDF or folder opens ' +
+        'from Shelf.', 'bad');
+      return;
+    }
+    try {
+      const d = await post('/api/local/shelf-open', { path });
+      shelfStatus(d.ok ? 'Opened: ' + item.name
+        : (d.error || 'This file could not be opened.'),
+        d.ok ? 'good' : 'bad');
+      if (!d.ok) checkMissing();
+    } catch (e) { shelfStatus(e.message, 'bad'); }
+  }
+
+  // Ek tap = selected file usi device ko. Har file alag
+  // request, progress Shelf me; device beech me disconnect
+  // ho jaye to wahin ruk jaye, galat device ko kabhi na
+  // jaye (server bhi target pakka check karta hai).
+  async function sendSelected(target) {
+    if (sending) return;
+    const destLabel = target === 'phone'
+      ? 'Phone' : peerName();
+    const chosen = items.filter((i) =>
+      selected.has(i.path) && !i.missing);
+    const missingCount = items.filter((i) =>
+      selected.has(i.path) && i.missing).length;
+    if (!chosen.length) {
+      shelfStatus(missingCount
+        ? 'Selected file(s) are missing — nothing was sent.'
+        : 'Select a file in Shelf first.', 'bad');
+      return;
+    }
+    const stillConnected = () => target === 'phone'
+      ? !!(state && state.connected)
+      : !!(state && state.pcConnected);
+    if (!stillConnected()) {
+      shelfStatus(destLabel + ' is not connected, so ' +
+        'nothing was sent.', 'bad');
+      paintToolbar();
+      return;
+    }
+    sending = true;
+    paintToolbar();
+    let sent = 0;
+    const failed = [];
+    try {
+      for (let i = 0; i < chosen.length; i++) {
+        if (!stillConnected()) {
+          failed.push(destLabel +
+            ' disconnected — remaining file(s) not sent');
+          break;
+        }
+        shelfStatus('Sending ' + (i + 1) + '/' +
+          chosen.length + ' to ' + destLabel + ': ' +
+          chosen[i].name + '…');
+        setProgress(Math.round(i * 100 / chosen.length));
+        try {
+          const d = await post('/api/local/shelf-send',
+            { target, paths: [chosen[i].path] });
+          if (d.ok) sent += 1;
+          else failed.push(chosen[i].name + ' (' +
+            (d.error || 'could not send') + ')');
+        } catch (e) {
+          failed.push(chosen[i].name + ' (' + e.message + ')');
+        }
+        setProgress(Math.round(
+          (i + 1) * 100 / chosen.length));
+      }
+    } finally {
+      sending = false;
+      setProgress(null);
+      paintToolbar();
+    }
+    if (sent && !failed.length)
+      shelfStatus('Sent ' + sent + ' file(s) to ' +
+        destLabel + ' ✓', 'good');
+    else if (sent)
+      shelfStatus('Sent ' + sent + ' file(s) to ' +
+        destLabel + ', but: ' + failed.join(', '), 'bad');
+    else
+      shelfStatus('Could not send to ' + destLabel +
+        ': ' + failed.join(', '), 'bad');
+    if (missingCount)
+      shelfStatus((statusEl.textContent || '') +
+        ' ' + missingCount +
+        ' missing file(s) were not sent.',
+        failed.length ? 'bad' : 'good');
+  }
+
+  // Green + : asal file picker (Tauri) se path mile to
+  // wahi file Shelf me; warna file input + copy Shelf
+  // folder me (server shelf-add).
+  async function addFiles(files) {
+    const list = [...files];
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      shelfStatus('Adding ' + (i + 1) + '/' + list.length +
+        ': ' + file.name + '…');
+      setProgress(Math.round(i * 100 / list.length));
+      try {
+        const r = await fetch('/api/local/shelf-add', {
+          method: 'POST',
+          headers: { 'x-file-name':
+            encodeURIComponent(file.name) },
+          body: file,
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.ok && d.path)
+          addItem(d.path, d.name || file.name, false,
+            d.size || file.size);
+        else shelfStatus(d.error ||
+          'File could not be added to Shelf.', 'bad');
+      } catch (e) {
+        shelfStatus('File could not be added to Shelf: ' +
+          e.message, 'bad');
+      }
+      setProgress(Math.round((i + 1) * 100 / list.length));
+    }
+    setProgress(null);
+    if (list.length)
+      shelfStatus('Added to Shelf ✓', 'good');
+  }
+  document.querySelector('#shelfPlusBtn')
+    ?.addEventListener('click', async () => {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (invoke) {
+        try {
+          const paths = await invoke('pick_files');
+          (paths || []).slice().reverse().forEach((path) => {
+            const name = String(path).split(/[\\/]/).pop();
+            addItem(path, name, false, 0);
+          });
+          if (paths && paths.length) {
+            shelfStatus('Added to Shelf ✓', 'good');
+            checkMissing();
+          }
+          return;
+        } catch { /* picker na chale to file input */ }
+      }
+      if (filePick) { filePick.value = ''; filePick.click(); }
+    });
+  if (filePick) filePick.onchange = (e) =>
+    addFiles(e.target.files || []);
+
+  // File drag karne par Shelf khule (auto-open nahi);
+  // Shelf off ho to drag par bhi nahi khule. Phone
+  // storage ke andar wala drag (text) Shelf nahi kholta.
+  const hasFiles = (e) => !!(
+    e.dataTransfer &&
+    [...(e.dataTransfer.types || [])].includes('Files'));
+  // v1.0.9 final (rn): left panel ke Phone/PC card par
+  // drop = seedha usi device ko bhejo (neeche wala
+  // card-drop handler), Shelf beech me na aaye.
+  const overDeviceCard = (e) => !!(
+    e.target && e.target.closest &&
+    e.target.closest('#dashDevPhone,#dashDevPc'));
+  document.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e) || !shelfOn()) return;
+    if (overDeviceCard(e)) return;
+    e.preventDefault();
+    openShelf();
+    panel.classList.add('shelf-drag-over');
+  });
+  document.addEventListener('dragover', (e) => {
+    if (!hasFiles(e) || !shelfOn()) return;
+    if (overDeviceCard(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    panel.classList.add('shelf-drag-over');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (e.relatedTarget) return;
+    panel.classList.remove('shelf-drag-over');
+  });
+  document.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    // Phone/PC card par drop card wala handler lega.
+    if (overDeviceCard(e)) return;
+    panel.classList.remove('shelf-drag-over');
+    if (!shelfOn()) return;
+    // PC card par storage-drag wala purana rasta apna
+    // kaam kare; asal file drop Shelf me jaye.
+    if (window._storageDrag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openShelf();
+    const files = [];
+    const entries = [...(e.dataTransfer.items || [])]
+      .map((i) => i.webkitGetAsEntry &&
+        i.webkitGetAsEntry()).filter(Boolean);
+    const walk = async (entry) => {
+      if (entry.isFile) {
+        await new Promise((resolve) =>
+          entry.file((f) => { files.push(f); resolve(); },
+            resolve));
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const batch = await new Promise((resolve) =>
+          reader.readEntries(resolve, () => resolve([])));
+        for (const child of batch) await walk(child);
+      }
+    };
+    if (entries.length) {
+      for (const entry of entries) await walk(entry);
+    } else {
+      files.push(...(e.dataTransfer.files || []));
+    }
+    if (files.length) addFiles(files.reverse());
+  }, true);
+
+  // Bottom handle se resize (height ke saath width bhi
+  // thodi badle, window ke andar rahe).
+  const handle = document.querySelector('#shelfResize');
+  if (handle) {
+    let drag = null;
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      drag = { y: e.clientY,
+        h: panel.getBoundingClientRect().height,
+        w: panel.getBoundingClientRect().width };
+      handle.setPointerCapture?.(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dh = drag.y - e.clientY;
+      const h = Math.min(window.innerHeight - 24,
+        Math.max(260, Math.round(drag.h + dh)));
+      const w = Math.min(window.innerWidth - 24, 520,
+        Math.max(300, Math.round(drag.w + dh * 0.5)));
+      panel.style.height = h + 'px';
+      panel.style.width = w + 'px';
+    });
+    const end = () => { drag = null; };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
+
+  load();
+  save(); // 7 din se purani history saaf
+  paint();
+})();
+
+// ============================================================
+// Card par drop = usi device ko bhejo (rn, 1.0.9 final):
+// Browser (ya kahin se bhi) file/photo/text drag karke
+// left panel ke connected Phone/PC card par drop karo to
+// wahi cheez SIRF usi device ko jaati hai, progress/
+// success/failure transfer bar + Live Activity + toast
+// me dikhta hai. Disconnected card drop accept hi nahi
+// karta (red outline + saaf message, kuch nahi bheja
+// jata). Existing send API hi use hoti hai: Phone =
+// sendFilesToPhone (/api/local/upload), dusra computer =
+// /api/local/shelf-add + /api/local/shelf-send
+// {target:'pc'} (server bhi target + connection pakka
+// check karta hai, galat device kabhi nahi). Text/link
+// .txt file bankar jaata hai; photo URL se download na
+// ho paye (site CORS roke) to link wali .txt jaati hai
+// aur message me saaf likha aata hai. Phone storage ke
+// andar wala purana drag (_storageDrag) isse alag hai,
+// uska purana rasta waisa hi chalta hai.
+// ============================================================
+(() => {
+  const cards = [
+    { el: document.querySelector('#dashDevPhone'),
+      target: 'phone' },
+    { el: document.querySelector('#dashDevPc'),
+      target: 'pc' },
+  ].filter((c) => c.el);
+  if (!cards.length) return;
+  let sending = false;
+  const isWin = () =>
+    /windows/i.test(navigator.userAgent || '') ||
+    !!(state && state.computer &&
+       state.computer.platform === 'windows');
+  const label = (t) => t === 'phone' ? 'Phone'
+    : (isWin() ? 'Mac' : 'Windows PC');
+  const connected = (t) => t === 'phone'
+    ? !!(state && state.connected)
+    : !!(state && state.pcConnected);
+  const usable = (e) => {
+    const types = [...((e.dataTransfer &&
+      e.dataTransfer.types) || [])];
+    return types.some((t) => ['Files', 'text/plain',
+      'text/uri-list', 'text/html'].includes(t));
+  };
+  const stamp = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) +
+      '-' + p(d.getDate()) + ' ' + p(d.getHours()) +
+      p(d.getMinutes()) + p(d.getSeconds());
+  };
+  const textFile = (base, text) => new File([text],
+    base + ' ' + stamp() + '.txt',
+    { type: 'text/plain' });
+  async function fetchAsFile(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('download failed');
+    const blob = await r.blob();
+    if (!blob.size ||
+        /^text\/html/i.test(blob.type || ''))
+      throw new Error('not a photo');
+    let name = '';
+    try {
+      name = decodeURIComponent(new URL(url).pathname
+        .split('/').filter(Boolean).pop() || '');
+    } catch { /* data: URL — naam neeche banta hai */ }
+    name = name.replace(/[\\/:*?"<>|]/g, '_').trim();
+    if (!/\.[a-z0-9]{2,5}$/i.test(name)) {
+      const ext = { 'image/png': 'png',
+        'image/jpeg': 'jpg', 'image/gif': 'gif',
+        'image/webp': 'webp', 'image/bmp': 'bmp',
+        'image/svg+xml': 'svg',
+        'image/avif': 'avif' }[blob.type] || 'jpg';
+      name = (name || 'Dropped photo') + '.' + ext;
+    }
+    return new File([blob], name,
+      { type: blob.type || 'image/jpeg' });
+  }
+  // Drop payload -> [{file,path}] (+ note agar photo ki
+  // jagah link gaya ho). File/folder pehle, phir photo
+  // URL, phir link/text.
+  async function collectItems(dt) {
+    const items = [];
+    const entries = [...(dt.items || [])]
+      .map((i) => i.webkitGetAsEntry &&
+        i.webkitGetAsEntry()).filter(Boolean);
+    if (entries.length) {
+      const walk = async (entry, rel) => {
+        if (entry.isFile) {
+          await new Promise((resolve) =>
+            entry.file((f) => {
+              items.push({ file: f, path: rel
+                ? rel + '/' + f.name : f.name });
+              resolve();
+            }, resolve));
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          let batch;
+          do {
+            batch = await new Promise((resolve) =>
+              reader.readEntries(resolve,
+                () => resolve([])));
+            for (const child of batch)
+              await walk(child, rel
+                ? rel + '/' + entry.name : entry.name);
+          } while (batch.length);
+        }
+      };
+      for (const entry of entries) await walk(entry, '');
+    }
+    if (!items.length && dt.files && dt.files.length)
+      items.push(...[...dt.files]
+        .map((f) => ({ file: f, path: f.name })));
+    if (items.length) return { items, note: '' };
+    const html = dt.getData('text/html') || '';
+    const uri = (dt.getData('text/uri-list') || '')
+      .split(/\r?\n/).map((s) => s.trim())
+      .find((s) => s && !s.startsWith('#')) || '';
+    const plain = (dt.getData('text/plain') || '').trim();
+    let imgSrc = '';
+    let htmlText = '';
+    if (html) {
+      const doc = new DOMParser()
+        .parseFromString(html, 'text/html');
+      imgSrc = doc.querySelector('img')
+        ?.getAttribute('src') || '';
+      htmlText = (doc.body?.textContent || '').trim();
+    }
+    const url = imgSrc || uri ||
+      (/^https?:\/\/\S+$/.test(plain) ? plain : '');
+    const looksImage = !!imgSrc ||
+      /\.(png|jpe?g|gif|webp|bmp|svg|avif)(\?|#|$)/i
+        .test(url);
+    if (url && looksImage) {
+      try {
+        const file = await fetchAsFile(url);
+        return { items: [{ file, path: file.name }],
+          note: '' };
+      } catch {
+        const f = textFile('Dropped link', url);
+        return { items: [{ file: f, path: f.name }],
+          note: 'Photo download was blocked by the ' +
+            'site, so its link was sent instead. ' };
+      }
+    }
+    const text = plain || htmlText || uri;
+    if (text) {
+      const f = textFile(
+        url && text === url ? 'Dropped link'
+          : 'Dropped text', text);
+      return { items: [{ file: f, path: f.name }],
+        note: '' };
+    }
+    return { items: [], note: '' };
+  }
+  // Dusre computer ko bhejna: pehle file is computer par
+  // shelf-add se rakho (upload progress ke saath), phir
+  // shelf-send target:'pc' — server connection dobara
+  // check karta hai, disconnected ho to kuch nahi jaata.
+  function shelfAdd(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      activeTransferXhr = xhr;
+      xhr.open('POST', '/api/local/shelf-add');
+      xhr.setRequestHeader('x-file-name',
+        encodeURIComponent(file.name));
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total)
+          onProgress(ev.loaded / ev.total);
+      };
+      xhr.onload = () => {
+        let d = {};
+        try { d = JSON.parse(xhr.responseText); }
+        catch { /* neeche wala error chalega */ }
+        if (xhr.status >= 200 && xhr.status < 300 &&
+            d.ok && d.path) resolve(d.path);
+        else reject(new Error(d.error ||
+          'File could not be prepared for sending'));
+      };
+      xhr.onerror = () =>
+        reject(new Error('Could not send ' + file.name));
+      xhr.onabort = () =>
+        reject(new Error('Transfer cancelled'));
+      xhr.send(file);
+    });
+  }
+  async function sendItemsToPc(items) {
+    transferCancelled = false;
+    let sent = 0;
+    const failed = [];
+    for (let i = 0; i < items.length; i++) {
+      const { file } = items[i];
+      if (transferCancelled) {
+        failed.push('Transfer cancelled');
+        break;
+      }
+      if (!connected('pc')) {
+        failed.push(label('pc') +
+          ' disconnected — remaining file(s) not sent');
+        break;
+      }
+      const show = (frac) => {
+        const p = Math.min(100, Math.round(
+          (i + frac) * 100 / items.length));
+        status('Sending ' + (i + 1) + '/' +
+          items.length + ': ' + file.name +
+          ' (' + p + '%)');
+        showLiveEvent('Sending to ' + label('pc') +
+          ' ' + p + '%', (i + 1) + '/' + items.length +
+          ' · ' + file.name, true, true);
+      };
+      show(0);
+      try {
+        const path = await shelfAdd(file, show);
+        if (transferCancelled)
+          throw new Error('Transfer cancelled');
+        if (!connected('pc'))
+          throw new Error(label('pc') +
+            ' disconnected — file not sent');
+        const d = await post('/api/local/shelf-send',
+          { target: 'pc', paths: [path] });
+        if (!d.ok)
+          throw new Error(d.error || 'Could not send');
+        sent += 1;
+      } catch (err) {
+        failed.push(file.name + ' (' + err.message + ')');
+        if (transferCancelled) break;
+      }
+    }
+    return { sent, failed };
+  }
+  async function handleDrop(target, dt) {
+    if (sending) {
+      status('A file is already being sent — ' +
+        'wait for it to finish.');
+      return;
+    }
+    if (!connected(target)) {
+      status(label(target) +
+        ' is not connected, so nothing was sent.');
+      showLiveEvent('Not sent', label(target) +
+        ' is not connected', false);
+      return;
+    }
+    sending = true;
+    try {
+      const { items, note } = await collectItems(dt);
+      if (!items.length) {
+        status('Nothing was dropped that can be sent.');
+        return;
+      }
+      // Photo download me time laga ho aur beech me
+      // device disconnect ho gaya ho to wahin ruk jao.
+      if (!connected(target)) {
+        status(label(target) +
+          ' disconnected, so nothing was sent.');
+        showLiveEvent('Not sent', label(target) +
+          ' disconnected', false);
+        return;
+      }
+      if (window.__mydeskCloseShelf)
+        window.__mydeskCloseShelf();
+      if (target === 'phone') {
+        const ok = await sendFilesToPhone(items);
+        if (ok && note) status(note +
+          'Sent to Phone — saved in phone Downloads');
+      } else {
+        const { sent, failed } =
+          await sendItemsToPc(items);
+        if (sent && !failed.length) {
+          status(note + 'Sent ' + sent +
+            ' file(s) to ' + label('pc') + ' ✓');
+          showLiveEvent('Sent to ' + label('pc') +
+            ' 100% ✓', note + sent +
+            ' file(s) · saved on ' + label('pc'));
+        } else if (sent) {
+          status(note + 'Sent ' + sent +
+            ' file(s) to ' + label('pc') + ', but: ' +
+            failed.join(', '));
+          showLiveEvent('Sent to ' + label('pc') +
+            ' with errors', failed.join(', '), false);
+        } else {
+          status('Could not send to ' + label('pc') +
+            ': ' + failed.join(', '));
+          showLiveEvent('Could not send to ' +
+            label('pc'), failed.join(', '), false);
+        }
+      }
+    } finally {
+      sending = false;
+      activeTransferXhr = null;
+    }
+  }
+  cards.forEach(({ el, target }) => {
+    el.addEventListener('dragenter', (e) => {
+      if (window._storageDrag || !usable(e)) return;
+      if (connected(target)) {
+        e.preventDefault();
+        el.classList.remove('drop-off');
+        el.classList.add('drop-target');
+      } else if (!el.classList.contains('drop-off')) {
+        el.classList.add('drop-off');
+        status(label(target) + ' is not connected — ' +
+          'drop will not be accepted. Connect it first.');
+      }
+    });
+    el.addEventListener('dragover', (e) => {
+      if (window._storageDrag || !usable(e)) return;
+      if (connected(target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        el.classList.remove('drop-off');
+        el.classList.add('drop-target');
+      } else {
+        // preventDefault nahi = drop accept nahi hoga.
+        e.dataTransfer.dropEffect = 'none';
+        el.classList.add('drop-off');
+      }
+    });
+    el.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget &&
+          el.contains(e.relatedTarget)) return;
+      el.classList.remove('drop-target', 'drop-off');
+    });
+    el.addEventListener('drop', (e) => {
+      el.classList.remove('drop-target', 'drop-off');
+      if (window._storageDrag || !usable(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleDrop(target, e.dataTransfer);
+    });
+  });
+  document.addEventListener('dragend', () =>
+    cards.forEach(({ el }) =>
+      el.classList.remove('drop-target', 'drop-off')));
 })();

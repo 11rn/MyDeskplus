@@ -72,9 +72,9 @@
              mein MyDesk dabane par submenu khulta tha. Ab
              dono ke apne alias + direct-share shortcut,
              seedha alag option. -->
-        <!-- Shake Drop (rn): sirf Drop khule, poora app
+        <!-- Shake Shelf (rn): sirf Shelf khule, poora app
              nahi. Translucent alias, recents mein nahi. -->
-        <!-- Sirf Drop: alag task, translucent, recents mein
+        <!-- Sirf Shelf: alag task, translucent, recents mein
              nahi. MainActivity ka task saamne nahi aayega. -->
         <activity android:name=".DropActivity"
             android:exported="false"
@@ -87,14 +87,14 @@
         <activity-alias
             android:name=".DropOnlyAlias"
             android:targetActivity=".DropActivity"
-            android:label="Drop"
+            android:label="Shelf"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
             android:exported="true" />
         <activity-alias
             android:name=".SendToDropAlias"
             android:targetActivity=".MainActivity"
-            android:label="Send to Drop"
+            android:label="Send to Shelf"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -104,7 +104,7 @@
             </intent-filter>
         </activity-alias>
         <!-- Share sheet dusra option: Send to Mac (rn).
-             Pehla Send to Drop upar wale filter se. -->
+             Pehla Send to Shelf upar wale filter se. -->
         <activity-alias
             android:name=".SendToMacAlias"
             android:targetActivity=".MainActivity"
@@ -130,6 +130,9 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:launchMode="singleInstance" />
+        <!-- Browser teesra tab hai, usi window ka section
+             (BrowserSection) — alag activity nahi. INTERNET
+             permission upar pehle se hai. -->
         <activity android:name=".ImageToolActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
@@ -198,6 +201,19 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <!-- Home-screen widget (v1.0.9): Mac/PC connected
+             green/red, battery/storage, tap par app khule.
+             User home screen long-press karke khud add
+             karta hai; app zabardasti nahi laga sakta. -->
+        <receiver android:name=".MyDeskWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/mydesk_widget_info" />
+        </receiver>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

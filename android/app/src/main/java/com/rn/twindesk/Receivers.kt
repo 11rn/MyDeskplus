@@ -206,16 +206,22 @@ class ClipboardSendActivity : Activity() {
 }
 
 /**
- * Drop plus picker (rn): overlay shelf activity ke bina
+ * Shelf plus picker (rn): overlay shelf activity ke bina
  * rehti hai, isliye plus dabane par ye chhoti activity
  * seedha file picker kholti hai (koi option menu nahi),
- * chuni file Drop mein jodkar shelf refresh karke band.
+ * chuni file Shelf mein jodkar shelf refresh karke band.
  */
 class DropPickerActivity : Activity() {
     private var launched = false
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         window?.setWindowAnimations(0)
+        if (!AppState.shelfEnabled(this)) {
+            Toast.makeText(this,
+                "Shelf is off. Turn it on in Settings.",
+                Toast.LENGTH_LONG).show()
+            finish(); return
+        }
         if (!launched) {
             launched = true
             try {
@@ -266,7 +272,7 @@ class DropPickerActivity : Activity() {
                                 .takePersistableUriPermission(u,
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         } catch (_: Exception) {}
-                        // Pehle se Drop mein ho tab bhi
+                        // Pehle se Shelf mein ho tab bhi
                         // sabse upar lao (rn: plus file
                         // add/show nahi hoti thi).
                         if (true) {
@@ -292,10 +298,10 @@ class DropPickerActivity : Activity() {
                         .commit()
                     MainActivity.refreshDropOverlay()
                     Toast.makeText(this,
-                        "$added file(s) in Drop",
+                        "$added file(s) in Shelf",
                         Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
-                    Log.e("MyDeskDropPicker", "Add failed", e)
+                    Log.e("MyDeskShelfPicker", "Add failed", e)
                 }
             }
         }
@@ -305,9 +311,9 @@ class DropPickerActivity : Activity() {
 }
 
 /**
- * Drop file preview (rn): double tap par khule, double tap
+ * Shelf file preview (rn): double tap par khule, double tap
  * ya Close par band. Apni activity isliye, kyunki shake
- * wali Drop activity finish ho chuki hoti hai aur us par
+ * wali Shelf activity finish ho chuki hoti hai aur us par
  * dialog khulta hi nahi tha.
  */
 class DropPreviewActivity : Activity() {

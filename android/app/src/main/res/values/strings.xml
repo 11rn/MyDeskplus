@@ -3,4 +3,6 @@
     <string name="app_name">MyDesk Plus</string>
     <string name="tile_label">Send clipboard to MacBook</string>
     <string name="live_control_description">Lets your paired MacBook tap and scroll on this phone when you ask it to. It cannot read your screen, and it turns itself off when a banking or payment app opens.</string>
+    <string name="widget_label">MyDesk Plus</string>
+    <string name="widget_description">Mac and PC connection status, battery and storage</string>
 </resources>

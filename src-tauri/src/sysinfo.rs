@@ -826,6 +826,26 @@ pub fn task_manager(now_ms: u64) -> Value {
     })
 }
 
+/// Desktop Widget stats: wahi asal CPU/GPU/RAM/Disk % jo
+/// Task Manager deta hai, lekin running-apps list ke bina
+/// (halka). `-1` = is machine par value nahi mili, UI dash
+/// dikhayega — fake number kabhi nahi.
+pub fn local_stats(now_ms: u64) -> Value {
+    let (used, total, _free) = disk_info();
+    let disk = if total > 0 {
+        Some(used as f64 / total as f64 * 100.0)
+    } else {
+        None
+    };
+    json!({
+        "cpu": pct_or_minus1(cpu_percent()),
+        "gpu": pct_or_minus1(gpu_percent()),
+        "ram": pct_or_minus1(ram_percent()),
+        "disk": pct_or_minus1(disk),
+        "at": now_ms,
+    })
+}
+
 pub fn mac_model_and_os() -> (String, String) {
     #[cfg(target_os = "macos")]
     {

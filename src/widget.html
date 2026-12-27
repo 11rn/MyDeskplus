@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MyDesk Plus Widget</title>
+<style>
+  /* Desktop Widget (rn, 1.0.9): chhoti compact window,
+     wallpaper ke upar. Drag = jagah badlo (yaad rehti
+     hai), click = MyDesk Plus main window khule. */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: transparent;
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+    color: #f2f5fb; overflow: hidden; user-select: none;
+    -webkit-user-select: none; cursor: grab; }
+  body:active { cursor: grabbing; }
+  #card { height: 100%; border-radius: 18px;
+    background: rgba(13, 17, 28, .92);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: 0 10px 30px rgba(0,0,0,.45);
+    padding: 12px 14px; display: flex;
+    flex-direction: column; gap: 8px; }
+  .head { display: flex; align-items: center; gap: 8px; }
+  .head img { width: 20px; height: 20px; }
+  .head .name { font-size: 12px; font-weight: 800;
+    letter-spacing: .08em; }
+  .head .hint { margin-left: auto; font-size: 10px;
+    color: rgba(242,245,251,.55); }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr);
+    gap: 6px; }
+  .stat { background: rgba(255,255,255,.07);
+    border-radius: 10px; padding: 6px 4px; text-align: center; }
+  .stat .k { font-size: 9px; font-weight: 700;
+    letter-spacing: .06em; color: rgba(242,245,251,.6); }
+  .stat .v { font-size: 15px; font-weight: 800; }
+  .row { display: flex; align-items: center; gap: 10px;
+    font-size: 12px; font-weight: 600; }
+  .row .sp { flex: 1; }
+  .dot { display: inline-block; width: 9px; height: 9px;
+    border-radius: 50%; background: #ef4444;
+    margin-right: 5px; vertical-align: -1px; }
+  .dot.on { background: #22c55e; }
+  .dev-off { color: rgba(242,245,251,.55); }
+  .speed b { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="card" title="Drag to move · Click to open MyDesk Plus">
+  <div class="head">
+    <img src="logo.svg" alt="">
+    <span class="name">MYDESK PLUS</span>
+    <span class="hint">click to open</span>
+  </div>
+  <div class="grid">
+    <div class="stat"><div class="k">CPU</div><div class="v" id="wCpu">—</div></div>
+    <div class="stat"><div class="k">GPU</div><div class="v" id="wGpu">—</div></div>
+    <div class="stat"><div class="k">RAM</div><div class="v" id="wRam">—</div></div>
+    <div class="stat"><div class="k">DISK</div><div class="v" id="wDisk">—</div></div>
+  </div>
+  <div class="row speed">
+    <span>↓ <b id="wDown">—</b></span>
+    <span>↑ <b id="wUp">—</b></span>
+    <span class="sp"></span>
+    <span id="wPhone" class="dev-off"><span class="dot" id="wPhoneDot"></span>Phone</span>
+    <span id="wPeer" class="dev-off"><span class="dot" id="wPeerDot"></span><span id="wPeerName">PC</span></span>
+  </div>
+</div>
+<script src="api-base.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const pct = (v) => (typeof v === 'number' && v >= 0)
+  ? Math.round(v) + '%' : '—';
+
+async function pollWidget() {
+  try {
+    const s = await (await fetch('/api/local/state')).json();
+    const st = s.localStats || {};
+    $('wCpu').textContent = pct(st.cpu);
+    $('wGpu').textContent = pct(st.gpu);
+    $('wRam').textContent = pct(st.ram);
+    $('wDisk').textContent = pct(st.disk);
+    const net = s.internetSpeed || {};
+    $('wDown').textContent = net.downText || '—';
+    $('wUp').textContent = net.upText || '—';
+    const phoneOn = !!s.connected;
+    const peerOn = !!s.pcConnected;
+    const isWindows = !!(s.computer &&
+      s.computer.platform === 'windows');
+    $('wPeerName').textContent = isWindows ? 'Mac' : 'PC';
+    $('wPhoneDot').classList.toggle('on', phoneOn);
+    $('wPeerDot').classList.toggle('on', peerOn);
+    $('wPhone').classList.toggle('dev-off', !phoneOn);
+    $('wPeer').classList.toggle('dev-off', !peerOn);
+  } catch (e) { /* server ek pal na mile to purana dikhe */ }
+}
+pollWidget();
+setInterval(pollWidget, 2000);
+
+// Drag = jagah badlo; bina drag click = main window khule.
+(() => {
+  let down = null;
+  let dragging = false;
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    down = { x: e.screenX, y: e.screenY };
+    dragging = false;
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!down || dragging) return;
+    if (Math.hypot(e.screenX - down.x,
+        e.screenY - down.y) < 6) return;
+    dragging = true;
+    const win = window.__TAURI__ && window.__TAURI__.window &&
+      window.__TAURI__.window.getCurrentWindow &&
+      window.__TAURI__.window.getCurrentWindow();
+    if (win && win.startDragging)
+      win.startDragging().catch(() => {});
+  });
+  document.addEventListener('pointerup', () => {
+    const wasDrag = dragging;
+    down = null;
+    dragging = false;
+    if (wasDrag) return;
+    const invoke = window.__TAURI__ && window.__TAURI__.core &&
+      window.__TAURI__.core.invoke;
+    if (invoke) invoke('open_main_window').catch(() => {});
+  });
+})();
+</script>
+</body>
+</html>

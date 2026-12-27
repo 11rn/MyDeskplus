@@ -477,6 +477,15 @@ class NotifListener : NotificationListenerService() {
         // Never forward our own notifications (foreground service,
         // connect prompt, file saved, ring phone, ...).
         if (sbn.packageName == packageName) return
+        // Notifications toggle off (rn): phone notification
+        // dusre device par na jaye/na dikhe. Pref har
+        // notification par padho, toggle turant lage.
+        if (!AppState.notificationsEnabled(this)) {
+            Hub.noteNotificationError(this,
+                "Notifications are off in MyDesk Settings, " +
+                    "so this notification was not sent.")
+            return
+        }
         // Group summary pehle chhod diya jaata tha — kuch app
         // sirf summary bhejte hain, woh notification Mac kabhi
         // pahuncha hi nahi. Ab summary bhi jayega; child se

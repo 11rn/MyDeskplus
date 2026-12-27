@@ -1300,6 +1300,14 @@ object Hub {
      *  woh queue se hatein, baaki agle chakkar ke liye rahein. */
     @Synchronized
     fun flushPendingNotifications(ctx: Context) {
+        // Notifications off (rn): pending purani
+        // notification baad mein bhi na dikhen — queue
+        // saaf karke ruk jao.
+        if (!AppState.notificationsEnabled(ctx)) {
+            prefs(ctx).edit().remove(PENDING_NOTIFS_KEY)
+                .apply()
+            return
+        }
         if (!hasValidPin(ctx)) return
         val arr = try {
             JSONArray(prefs(ctx).getString(PENDING_NOTIFS_KEY, "[]"))
@@ -2062,6 +2070,102 @@ object Hub {
         } catch (e: Exception) {
             Result.Err(
                 "Could not save to Windows PC: " +
+                    (e.message ?: "PC not reachable") +
+                    ". Check the PC is connected on the " +
+                    "same Wi-Fi.")
+        }
+    }
+
+    /**
+     * Save one file to the Windows PC, streaming (Shelf
+     * Send to PC, v1.0.9): wahi contract jo [saveToPc] ka
+     * hai — POST /api/save-to-pc sirf PC slot ke host/
+     * token par, X-MyDesk-Filename + X-MyDesk-Token,
+     * raw bytes, success sirf JSON {"ok":true}. Fark:
+     * poori file RAM mein nahi aati aur [onProgress] se
+     * asal percent milta hai. Mac slot yahan chhua hi
+     * nahi jaata, isliye file galat device ko nahi ja
+     * sakti.
+     */
+    fun saveToPcFile(ctx: Context, name: String,
+                     totalSize: Long,
+                     openInput: () -> InputStream?,
+                     onProgress: (Long, Long) -> Unit =
+                         { _, _ -> }): Result {
+        val host = pcIp(ctx); val code = pcPin(ctx)
+        if (host.isBlank() || !isValidSecret(code))
+            return Result.Err(
+                "Windows PC is not connected. Connect to " +
+                    "your Windows PC first, then send again.")
+        if (name.isBlank())
+            return Result.Err("File name is empty.")
+        return try {
+            val cleanHost = host.trim()
+                .removePrefix("http://")
+                .removePrefix("https://").trimEnd('/')
+            val hostPart = if (cleanHost.contains(':') &&
+                !cleanHost.startsWith("["))
+                "[$cleanHost]" else cleanHost
+            val conn = URL(
+                "http://$hostPart:${pcPort(ctx)}/api/save-to-pc")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            conn.useCaches = false
+            conn.setRequestProperty("Connection", "keep-alive")
+            conn.setRequestProperty("X-MyDesk-Filename",
+                URLEncoder.encode(name, "UTF-8"))
+            conn.setRequestProperty("X-MyDesk-Token",
+                authTokenForCode(code))
+            conn.setRequestProperty("X-Auth",
+                authTokenForCode(code))
+            conn.setRequestProperty("Content-Type",
+                "application/octet-stream")
+            if (totalSize > 0)
+                conn.setFixedLengthStreamingMode(totalSize)
+            else conn.setChunkedStreamingMode(65536)
+            val input = openInput()
+                ?: return Result.Err("File could not be opened")
+            AppState.beginTransfer()
+            try {
+                input.use { inp ->
+                    conn.outputStream.use { out ->
+                        val buffer = ByteArray(65536)
+                        var done = 0L
+                        while (true) {
+                            val filled = inp.read(buffer)
+                            if (filled <= 0) break
+                            out.write(buffer, 0, filled)
+                            done += filled
+                            onProgress(done, totalSize)
+                        }
+                        out.flush()
+                    }
+                }
+            } finally {
+                AppState.endTransfer()
+            }
+            val status = conn.responseCode
+            val stream = if (status in 200..299)
+                conn.inputStream else conn.errorStream
+            val text = stream?.use {
+                String(it.readBytes(), Charsets.UTF_8)
+            } ?: ""
+            val ok = status in 200..299 && try {
+                JSONObject(text).optBoolean("ok", false)
+            } catch (_: Exception) { false }
+            if (ok) {
+                onProgress(totalSize, totalSize)
+                Result.Ok
+            } else Result.Err(
+                "Windows PC did not accept the file " +
+                    "(HTTP $status). Check MyDesk Plus " +
+                    "is open and connected on the PC.")
+        } catch (e: Exception) {
+            Result.Err(
+                "Could not send to Windows PC: " +
                     (e.message ?: "PC not reachable") +
                     ". Check the PC is connected on the " +
                     "same Wi-Fi.")

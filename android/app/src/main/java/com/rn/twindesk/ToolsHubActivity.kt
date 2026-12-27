@@ -80,11 +80,16 @@ class ToolsHubActivity : Activity() {
             })
         }
 
-    private fun goDashboard() {
-        startActivity(Intent(this,
-            MainActivity::class.java).addFlags(
-            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    private fun goDashboard() = goMain(null)
+
+    // Browser / Settings tab: MainActivity ke usi
+    // window/section mein khulega.
+    private fun goMain(extra: String?) {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (extra != null) intent.putExtra(extra, true)
+        startActivity(intent)
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
@@ -178,7 +183,9 @@ class ToolsHubActivity : Activity() {
         }
         root.addView(BottomNav.build(this, "tools",
             onDashboard = { goDashboard() },
-            onTools = { }))
+            onTools = { },
+            onBrowser = { goMain("open_browser") },
+            onSettings = { goMain("open_settings") }))
         setContentView(root)
     }
 }

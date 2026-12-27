@@ -8,15 +8,18 @@ import android.widget.Button
 import android.widget.LinearLayout
 
 /**
- * Bottom nav (v6.05 rn): sirf Dashboard + Tools.
- * Tools ke andar PDF Tool / Image Tool dono options.
- * Tools offline bhi khulta hai, disconnected par bhi —
- * nav kabhi connection par nirbhar nahi.
+ * Bottom nav (rn): Dashboard, Tools, Browser, Settings
+ * — isi order mein chaar tab. Tools ke andar PDF Tool /
+ * Image Tool; Browser aur Settings usi window ke
+ * section mein khulte hain. Upar alag Settings gear
+ * nahi hai. Nav kabhi connection par nirbhar nahi.
  */
 object BottomNav {
     fun build(activity: Activity, active: String,
               onDashboard: () -> Unit,
-              onTools: () -> Unit): LinearLayout {
+              onTools: () -> Unit,
+              onBrowser: () -> Unit,
+              onSettings: () -> Unit): LinearLayout {
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         fun rounded(fill: Int, r: Int, stroke: Int) =
@@ -31,12 +34,19 @@ object BottomNav {
         }
         val items = listOf(
             Triple("dashboard", "Dashboard", onDashboard),
-            Triple("tools", "Tools", onTools))
+            Triple("tools", "Tools", onTools),
+            Triple("browser", "Browser", onBrowser),
+            Triple("settings", "Settings", onSettings))
         items.forEachIndexed { i, (key, text, click) ->
             val selected = key == active
             bar.addView(Button(activity).apply {
                 this.text = text; isAllCaps = false
-                textSize = 13.5f; maxLines = 1
+                // Chaar tab barabar chaudi (weight 1f);
+                // Button ki default minWidth alignment
+                // bigaadti, isliye 0. Text chhota taaki
+                // Dashboard/Settings cut na hon.
+                minWidth = 0; minimumWidth = 0
+                textSize = 12.5f; maxLines = 1
                 gravity = Gravity.CENTER
                 setTextColor(if (selected) Color.WHITE
                     else AppTheme.muted(activity))

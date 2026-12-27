@@ -81,8 +81,12 @@ import kotlin.math.round
  * - Long-polls desktop commands for target "phone" and call commands.
  * - Reports device state (10 s), media state (2 s on change), call state,
  *   and polls the Mac clipboard (3 s, when clipboard sync is enabled).
- * - Phone clipboard is sent to the Mac only manually (notification action,
- *   QS tile, or in-app button) — never automatically.
+ * - Phone clipboard auto-syncs to the Mac when Auto Clipboard Sync
+ *   is on and Android lets this app read it (foreground/focused);
+ *   Android blocks background clipboard reads, so a copy made in
+ *   another app is captured when MyDesk next comes to the
+ *   foreground. Manual send (notification action, QS tile, in-app
+ *   button) always works, even with auto sync off.
  */
 class SyncService : Service() {
 
@@ -197,7 +201,7 @@ class SyncService : Service() {
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
 
-    // Drop shake shortcut (rn): phone hilaao, Drop shelf
+    // Shelf shake shortcut (rn): phone hilaao, Shelf
     // khul jaye — saare app mein, financial app mein bhi.
     // Service hamesha sunta hai; khulna Android ke
     // "Display over other apps" permission par nirbhar hai.
@@ -227,13 +231,13 @@ class SyncService : Service() {
                 if (g < 1.8) return
                 if (now - dropShakePeakAt < 120) return
                 // Double shake open, single shake close
-                // (rn v5.63): Drop band ho to do peak
+                // (rn v5.63): Shelf band ho to do peak
                 // (double shake) par hi khule, ek shake
-                // par nahi. Drop khula ho to ek hi peak
+                // par nahi. Shelf khula ho to ek hi peak
                 // (single shake) par band ho jaye.
                 // Open/close ke baad 1200ms cooldown taaki
                 // double shake ka bacha hua jhatka khuli
-                // Drop ko turant band na kar de.
+                // Shelf ko turant band na kar de.
                 if (now - dropShakeOpenedAt <= 1200) {
                     dropShakePeaks = 0
                     dropShakePeakAt = now
@@ -243,14 +247,21 @@ class SyncService : Service() {
                     dropShakePeaks = 0
                 dropShakePeakAt = now
                 dropShakePeaks++
-                // v1.0.5 (rn): teen shake = Drop open,
-                // do shake = Drop close.
+                // v1.0.5 (rn): teen shake = Shelf open,
+                // do shake = Shelf close.
                 val requiredPeaks =
                     if (MainActivity.isDropOverlayShowing())
                         2 else 3
                 if (dropShakePeaks >= requiredPeaks) {
                     dropShakePeaks = 0
                     dropShakeOpenedAt = now
+                    // Shelf off (Settings): shake se nahi
+                    // khulegi, toast bhi nahi (har shake par
+                    // pareshan na kare). Khuli ho to do-shake
+                    // band wala rasta phir bhi chale.
+                    if (!AppState.shelfEnabled(this@SyncService) &&
+                            !MainActivity
+                                .isDropOverlayShowing()) return
                     // Khula overlay dobara shake = band,
                     // activity khole bina (rn toggle).
                     if (MainActivity.isDropOverlayShowing()) {
@@ -265,23 +276,23 @@ class SyncService : Service() {
                             return
                         lastDropPermPromptAt = now
                         // Jad (rn repeat): overlay permission
-                        // bina Android background se Drop kholne
+                        // bina Android background se Shelf kholne
                         // hi nahi deta — chup-chaap fail hota
                         // tha, sirf app ke andar dikhta tha.
                         // Ab saaf toast + ek-tap prompt.
                         toast("Allow Display over other apps " +
-                            "so Drop opens on home and other apps")
+                            "so Shelf opens on home and other apps")
                         promptMainActivityPermission(
                             "drop_overlay_permissions",
-                            "Allow Drop on home & other apps",
+                            "Allow Shelf on home & other apps",
                             "Tap to allow Display over other " +
-                            "apps, then triple-shake — Drop will " +
+                            "apps, then triple-shake — Shelf will " +
                             "open on the home screen and in " +
                             "every app.")
                         return
                     }
                     try {
-                        // Sirf Drop, poora app nahi (rn
+                        // Sirf Shelf, poora app nahi (rn
                         // repeat): DropActivity alag task
                         // mein, MainActivity ka task saamne
                         // laane wala CLEAR_TOP/SINGLE_TOP
@@ -296,27 +307,28 @@ class SyncService : Service() {
                                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
                                     Intent.FLAG_ACTIVITY_NO_ANIMATION))
                     } catch (e: Exception) {
-                        Log.w(TAG, "Drop shake open failed", e)
+                        Log.w(TAG, "Shelf shake open failed", e)
                     }
                 }
             }
         }
-    // Drop sidebar handle (rn approved preview): right
-    // kinare apna chhota handle, kheenchne/tap par Drop
+    // Shelf sidebar handle (rn approved preview): right
+    // kinare apna chhota handle, kheenchne/tap par Shelf
     // har app/home par khule. File ko left/right kinare
-    // par drag karo to Drop auto-open, wahi drop karo.
+    // par drag karo to Shelf auto-open, wahi drop karo.
     // Android seema saaf: drag shuru hone ke baad khuli
     // nayi window ko kuch app/Android drop nahi dete —
     // isliye kinare wali strip par seedha chhodne par bhi
-    // file Drop mein jaati hai (strip khud drop leti hai).
+    // file Shelf mein jaati hai (strip khud drop leti hai).
     private var dropEdgeViews = mutableListOf<android.view.View>()
     private var dropEdgeOpenedForDrag = false
     private fun dpS(v: Int) =
         (v * resources.displayMetrics.density).toInt()
     private fun openDropFromEdge() {
+        if (!AppState.shelfEnabled(this)) return
         if (MainActivity.isDropOverlayShowing()) return
         if (!Settings.canDrawOverlays(this)) {
-            toast("Allow Display over other apps so Drop " +
+            toast("Allow Display over other apps so Shelf " +
                 "opens on home and other apps")
             return
         }
@@ -328,10 +340,11 @@ class SyncService : Service() {
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
                     Intent.FLAG_ACTIVITY_NO_ANIMATION))
         } catch (e: Exception) {
-            Log.w(TAG, "Drop edge open failed", e)
+            Log.w(TAG, "Shelf edge open failed", e)
         }
     }
     private fun addDragToDrop(e: android.view.DragEvent) {
+        if (!AppState.shelfEnabled(this)) return
         try {
             val clip = e.clipData ?: return
             val uris = mutableListOf<Uri>()
@@ -366,9 +379,9 @@ class SyncService : Service() {
             Hub.prefs(this).edit()
                 .putString("drop_items", arr.toString()).apply()
             MainActivity.refreshDropOverlay()
-            toast("Added to Drop \u2713")
+            toast("Added to Shelf \u2713")
         } catch (ex: Exception) {
-            Log.w(TAG, "Edge drop add failed", ex)
+            Log.w(TAG, "Edge shelf add failed", ex)
         }
     }
     private fun edgeDragListener() =
@@ -378,8 +391,8 @@ class SyncService : Service() {
                     dropEdgeOpenedForDrag = false; true }
                 android.view.DragEvent.ACTION_DRAG_ENTERED,
                 android.view.DragEvent.ACTION_DRAG_LOCATION -> {
-                    // Kinare par file aate hi Drop khul jaye,
-                    // phir file usi Drop mein drag-drop karo.
+                    // Kinare par file aate hi Shelf khul jaye,
+                    // phir file usi Shelf mein drag-drop karo.
                     if (!dropEdgeOpenedForDrag) {
                         dropEdgeOpenedForDrag = true
                         openDropFromEdge()
@@ -388,7 +401,7 @@ class SyncService : Service() {
                 android.view.DragEvent.ACTION_DROP -> {
                     addDragToDrop(e)
                     openDropFromEdge()
-                    // Kaam complete: Drop apne aap gayab (rn).
+                    // Kaam complete: Shelf apne aap gayab (rn).
                     mainHandler.postDelayed({
                         MainActivity.closeDropOverlay(
                             this@SyncService) }, 1500)
@@ -399,6 +412,11 @@ class SyncService : Service() {
             }
         }
     private fun ensureDropEdgeHandle() {
+        // Shelf off ho to kinare wali strip hi na lage,
+        // warna drag wahan atak sakta hai.
+        if (!AppState.shelfEnabled(this)) {
+            removeDropEdgeHandle(); return
+        }
         if (dropEdgeViews.isNotEmpty()) return
         if (!Settings.canDrawOverlays(this)) return
         try {
@@ -427,10 +445,10 @@ class SyncService : Service() {
             // Side handle bilkul invisible (rn): dikhne
             // wala handle hata diya. Sirf kinare ki
             // transparent strip hai — file left/right
-            // drag par hi Drop auto-open hoga, warna
+            // drag par hi Shelf auto-open hoga, warna
             // screen par kuch nahi dikhega.
             // Left/right kinara drag strip: file kinare par
-            // laate hi Drop auto-open. Strip touch nahi leti
+            // laate hi Shelf auto-open. Strip touch nahi leti
             // (back gesture salamat), sirf drag sunti hai.
             for (side in listOf(
                     android.view.Gravity.LEFT,
@@ -448,7 +466,7 @@ class SyncService : Service() {
                 dropEdgeViews.add(strip)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Drop edge handle failed", e)
+            Log.w(TAG, "Shelf edge handle failed", e)
             removeDropEdgeHandle()
         }
     }
@@ -506,8 +524,13 @@ class SyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannels()
+        MyDeskWidgetProvider.ensureHook(this)
         startDropShakeWatch()
-        mainHandler.post { ensureDropEdgeHandle() }
+        mainHandler.post {
+            if (AppState.shelfEnabled(this@SyncService))
+                ensureDropEdgeHandle()
+            else removeDropEdgeHandle()
+        }
         registerPhoneListenerIfNeeded()
         registerClipboardHistoryCapture()
     }
@@ -521,6 +544,13 @@ class SyncService : Service() {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE)
                 as ClipboardManager
             val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                // Auto Clipboard Sync off = auto history/send
+                // band (rn); manual send is gate se bahar hai.
+                // Pref har change par padho taaki Settings
+                // toggle turant lage, restart na chahiye.
+                if (!AppState.autoClipboardSyncEnabled(this)) {
+                    return@OnPrimaryClipChangedListener
+                }
                 val text = currentClipboardText()
                 if (text.isNotBlank() && text != lastAppliedClip) {
                     val isNew = AppState.clipboardHistory(this)
@@ -572,7 +602,11 @@ class SyncService : Service() {
         startInForeground()
         scheduleBackgroundGate()
         startDropShakeWatch()
-        mainHandler.post { ensureDropEdgeHandle() }
+        mainHandler.post {
+            if (AppState.shelfEnabled(this@SyncService))
+                ensureDropEdgeHandle()
+            else removeDropEdgeHandle()
+        }
         // Offline Bluetooth: pairing se pehle bhi phone ka
         // MyDesk Bluetooth service sunta rahe, taaki Mac
         // bina Wi-Fi/internet ke seedha jud sake (rn).
@@ -609,7 +643,7 @@ class SyncService : Service() {
     // Background sirf connected par (rn, Mac + Android):
     // disconnected + app band ho to grace ke baad service
     // band. Grace mein Wi-Fi auto-connect try hota rahega;
-    // connected/transfer/call/mirror/Drop par band nahi.
+    // connected/transfer/call/mirror/Shelf par band nahi.
     private fun scheduleBackgroundGate() {
         if (backgroundStopPosted) return
         backgroundStopPosted = true
@@ -1382,7 +1416,7 @@ class SyncService : Service() {
     private fun clipboardPollLoop() {
         while (syncRunning.get()) {
             try {
-                if (AppState.getBool(this, "clipboard_sync", true)) {
+                if (AppState.autoClipboardSyncEnabled(this)) {
                     val remote = Hub.getClip(this)?.trim().orEmpty()
                     if (remote.isNotEmpty() &&
                         remote != lastAppliedClip &&

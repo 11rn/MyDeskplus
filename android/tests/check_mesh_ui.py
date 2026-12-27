@@ -114,9 +114,14 @@ check("E2EE shown in settings", "E2EE ON" in main)
 check("Update from File preserved",
       "Update from File" in main and "pickUpdateFile" in main)
 
-# Bottom nav (v6.05 rn): sirf Dashboard + Tools
-for label in ["Dashboard", "Tools"]:
+# Bottom nav (rn): Dashboard, Tools, Browser, Settings
+for label in ["Dashboard", "Tools", "Browser", "Settings"]:
     check(f"bottom nav {label}", f'"{label}"' in nav)
+check("bottom nav order Dashboard<Tools<Browser<Settings",
+      nav.index('"dashboard"') < nav.index('"tools"')
+      < nav.index('"browser"') < nav.index('"settings"'))
+check("no separate settings gear (rn)",
+      "settingsGearBtn" not in main and '"⚙️"' not in main)
 check("no Mesh Hub / Studio nav labels",
       "Mesh Hub" not in nav and "PDF Studio" not in nav
       and "Image Studio" not in nav
@@ -176,9 +181,11 @@ check("Allow handshake initiator + responder (v6.09)",
 check("Windows panel Connect not Tap (v6.07)",
       'connectBtn.text = if (mac) "Tap to connect"' in main
       and 'else "Connect"' in main)
-check("settings hides logo + gear (v6.07)",
-      "headerLogo?.visibility" in main
-      and "settingsGearBtn?.visibility" in main)
+check("settings tab opens existing settings page",
+      '1 -> "settings"' in main
+      and "onSettings = { showPage(1) }" in main
+      and '"open_settings"' in main
+      and '"open_settings"' in hub)
 check("PC connect panel same page (v6.06)",
       "Windows PC pairing is not available yet" not in main
       and '"Connect Windows PC"' in main
@@ -186,13 +193,10 @@ check("PC connect panel same page (v6.06)",
       and "AppState.pcConnected" in main
       and "sendCommandTo" in hubkt)
 
-# v6.05 header: pill cut nahi, gear Mac symbol bina box
+# v6.05 header: pill cut nahi
 check("conn pill below tagline, no ellipsize on pill",
       main.index("Phone + Computer + PC, One Desk")
       < main.index('connPill = label("○ 1 Mac + 1 PC"'))
-check("settings gear Mac symbol no grey box",
-      '"⚙️"' in main and "#E2E8F0" in main
-      and "Color.TRANSPARENT" in main)
 check("heading font padding", "includeFontPadding = true" in main)
 
 # v6.05 Account real device detail + Connected Devices live
@@ -238,10 +242,9 @@ check("about logo name tagline version updates",
       and "R.mipmap.ic_launcher" in main
       and '"Check for Updates"' in main
       and '"Update from File"' in main)
-check("settings hides bottom nav, gear toggles",
-      "bottomNavView?.visibility" in main
-      and "if (pageIdx == 1) View.GONE" in main
-      and "showPage(if (pageIdx == 1) 0 else 1)" in main)
+check("bottom nav visible on settings, tab highlighted",
+      "bottomNavView?.visibility" not in main
+      and '1 -> "settings"' in main)
 
 check("no Mac screen control entry",
       "Mac screen · tap = control" not in main

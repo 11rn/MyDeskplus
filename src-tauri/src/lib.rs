@@ -229,6 +229,167 @@ async fn save_file_dialog(
     })
 }
 
+/// Desktop Widget (rn, 1.0.9): chhoti compact window jo
+/// wallpaper ke upar rehti hai — CPU/GPU/RAM/Disk %,
+/// download/upload speed, Phone/peer connected ya nahi.
+/// Tauri me desktop-level (wallpaper se chipki) window ka
+/// seedha API nahi hai, isliye ye ek normal chhoti floating
+/// window hai: always-on-top NAHI (dusri app ke upar nahi
+/// chipkegi), decorations band, taskbar me alag icon nahi
+/// (Windows skipTaskbar; Mac par Dock icon app ka hi hai,
+/// widget ka alag nahi banta). Drag se jagah badle, jagah
+/// Settings me yaad rahe; click par main window khule.
+fn create_widget(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("widget") {
+        let _ = window.show();
+        return Ok(());
+    }
+    let (_, saved_pos) = server::widget_settings(&state());
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "widget",
+        tauri::WebviewUrl::App("widget.html".into()),
+    )
+    .title("MyDesk Plus Widget")
+    .inner_size(304.0, 172.0)
+    .decorations(false)
+    .always_on_top(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .shadow(false)
+    .focused(false);
+    // Taskbar me alag icon na aaye (Windows/Linux).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.skip_taskbar(true);
+    // Transparent rounded card: Windows par safe hai. Mac
+    // par transparency ke liye private API chahiye jo hum
+    // nahi le rahe — wahan card ke rang ki opaque window.
+    #[cfg(target_os = "windows")]
+    let builder = builder.transparent(true);
+    let window = builder
+        .build()
+        .map_err(|e| format!("Desktop Widget could not open: {e}"))?;
+    if let Some((x, y)) = saved_pos {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    // Drag ke baad jagah yaad rakho (throttle: har pixel
+    // par settings file nahi likhni; aakhiri jagah ek
+    // chhote delay ke baad pakki save hoti hai).
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Moved(pos) = event {
+            use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+            static LAST_X: AtomicI32 = AtomicI32::new(0);
+            static LAST_Y: AtomicI32 = AtomicI32::new(0);
+            static GEN: AtomicU64 = AtomicU64::new(0);
+            LAST_X.store(pos.x, Ordering::SeqCst);
+            LAST_Y.store(pos.y, Ordering::SeqCst);
+            let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::spawn(move || {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(600),
+                );
+                if GEN.load(Ordering::SeqCst) == gen {
+                    server::save_widget_position(
+                        &state(),
+                        LAST_X.load(Ordering::SeqCst),
+                        LAST_Y.load(Ordering::SeqCst),
+                    );
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Settings toggle: on = widget bane, off = band ho jaye.
+/// Setting khud server settings (widgetOn) me save hoti
+/// hai, isliye restart par on ho to widget khud khulta hai
+/// (setup me).
+#[tauri::command]
+fn set_desktop_widget(app: AppHandle, on: bool) -> Result<(), String> {
+    if on {
+        create_widget(&app)
+    } else {
+        if let Some(window) = app.get_webview_window("widget") {
+            let _ = window.close();
+        }
+        Ok(())
+    }
+}
+
+/// Widget click = main app window khule/focus ho.
+#[tauri::command]
+fn open_main_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+
+/// Browser (rn, 1.0.9): Mac + Windows PC dono par Browser
+/// shortcut/window kaam kare. window.open par bharosa
+/// nahi (platform ke hisaab se alag bartav) — asal Tauri
+/// window khulti hai, sirf http/https URL ke liye.
+#[tauri::command]
+fn open_browser_window(app: AppHandle, url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http/https pages open in Browser.".to_string());
+    }
+    let parsed: tauri::Url = url
+        .parse()
+        .map_err(|_| "That address is not valid.".to_string())?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let label = format!(
+        "browser-{}",
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    );
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        label,
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title("MyDesk Plus Browser")
+    .inner_size(1180.0, 820.0)
+    .decorations(true)
+    .resizable(true)
+    .build()
+    .map_err(|e| format!("Browser window could not open: {e}"))?;
+    Ok(())
+}
+
+
+/// Browser full screen (rn, 1.0.9): Browser section ka
+/// button dabane par poori screen, wapas dabane/Esc par
+/// right section size. Main window ka fixed 940x800 rule
+/// sirf full screen time hate hai — wapas aate hi wahi
+/// size + non-resizable pakka restore hota hai.
+#[tauri::command]
+fn set_main_fullscreen(
+    app: AppHandle,
+    on: bool,
+) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Main window not found".to_string())?;
+    if on {
+        let _ = window.set_resizable(true);
+        window
+            .set_fullscreen(true)
+            .map_err(|e| format!("Full screen could not start: {e}"))?;
+    } else {
+        window
+            .set_fullscreen(false)
+            .map_err(|e| format!("Full screen could not exit: {e}"))?;
+        let _ = window.set_resizable(false);
+        let _ = window.set_size(tauri::LogicalSize::new(940.0, 800.0));
+    }
+    Ok(on)
+}
+
 pub fn run() {
     // Start the backend hub before the window opens so the UI's
     // first /api/local/state poll already answers.
@@ -291,9 +452,21 @@ pub fn run() {
                         std::time::Duration::from_secs(2));
                 });
             }
+            // Desktop Widget setting on thi to app khulte
+            // hi widget bhi khule (saved jagah par).
+            if server::widget_settings(&state()).0 {
+                if let Err(e) = create_widget(app.handle()) {
+                    state().log(e);
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "widget" {
+                // Widget ka close asal close hai (Settings
+                // off), main window wala hide rule nahi.
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } =
                 event
             {
@@ -319,7 +492,11 @@ pub fn run() {
             storage_info,
             clean_cache,
             pick_files,
-            save_file_dialog
+            save_file_dialog,
+            set_desktop_widget,
+            open_main_window,
+            open_browser_window,
+            set_main_fullscreen
         ])
         .build(tauri::generate_context!())
         .expect("error while running MyDesk Plus");

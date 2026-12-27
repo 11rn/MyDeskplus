@@ -53,7 +53,6 @@ object AppTheme {
     fun dangerInk(ctx: Context) = c(ctx, "#FCA5A5", "#B91C1C")
     fun track(ctx: Context) = c(ctx, "#1E293B", "#E2E8F0")
     fun liveBg(ctx: Context) = c(ctx, "#04211C", "#CCFBF1")
-    fun gear(ctx: Context) = c(ctx, "#E2E8F0", "#334155")
     fun estimate(ctx: Context) = c(ctx, "#93C5FD", "#2563EB")
     fun chipStroke(ctx: Context) = c(ctx, "#60A5FA", "#2563EB")
     fun fieldBg(ctx: Context) = c(ctx, "#0F172A", "#FFFFFF")
@@ -74,11 +73,27 @@ object AppTheme {
 
     fun applyWindow(activity: Activity) {
         val bg = bg(activity)
-        activity.window.setBackgroundDrawable(ColorDrawable(bg))
-        activity.window.statusBarColor = bg
-        activity.window.navigationBarColor = bg
+        val window = activity.window
+        window.setBackgroundDrawable(ColorDrawable(bg))
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        // Full screen status bar ke neeche se (rn):
+        // status bar apni jagah rahe, uske neeche ki
+        // poori screen app ki ho — content status bar
+        // ke peeche na jaye aur upar/neeche khaali
+        // patti bhi na bache. Decor system bars ke
+        // andar fit rehta hai, isliye Browser ke
+        // Home/Temp/Save notch se takrate nahi.
+        window.clearFlags(
+            android.view.WindowManager.LayoutParams
+                .FLAG_FULLSCREEN or
+            android.view.WindowManager.LayoutParams
+                .FLAG_LAYOUT_NO_LIMITS)
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(true)
+        }
         @Suppress("DEPRECATION")
-        activity.window.decorView.systemUiVisibility =
+        window.decorView.systemUiVisibility =
             if (isDark(activity)) 0
             else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
                 View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR

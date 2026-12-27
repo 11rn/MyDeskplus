@@ -38,8 +38,8 @@ check('frontendDist points at ../src', conf.build.frontendDist === '../src');
 // centre me MYDESK PLUS. Native window title khaali,
 // warna traffic lights ke bagal duplicate dikhta hai.
 // macOS menu bar wala naam system ka hai, woh rahega.
-check('native window title empty (no duplicate name)',
-  conf.app.windows[0].title === '');
+check('native window title MyDesk Plus by RN (rn, 1.0.9)',
+  conf.app.windows[0].title === 'MyDesk Plus by RN');
 // Old bundle id on purpose: existing pairing/settings survive.
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
@@ -190,8 +190,9 @@ check('No Update from File option (rn v1.0.5)',
 check('Phone Storage naam (rn v1.0.5)',
   html.includes('Phone Storage') &&
   appJs.includes("'Phone Storage'"));
-check('Title MYDESK PLUS uppercase (rn v1.0.5)',
-  html.includes('MYDESK PLUS'));
+check('Title MyDesk Plus by RN (rn, 1.0.9)',
+  html.includes('MyDesk Plus by RN') &&
+  !html.includes('Aryan'));
 check('No device pairing-code entry UI',
   !/id="[^"]*[Pp]airing[Cc]ode/.test(html) &&
   !html.includes('Enter pairing code'));
@@ -265,15 +266,15 @@ check('Logo left of E2E pill, no small middle logo (rn, 1.0.8)', (() => {
 // rn (27 Dec 2026): MYDESK PLUS traffic lights wali
 // upar ki row ke beech me, E2E pill+logo neeche wali
 // line me. Overlay + hiddenTitle, duplicate naam nahi.
-check('MYDESK PLUS in traffic-light row (rn, 1.0.8)', (() => {
+check('MyDesk Plus by RN in traffic-light row (rn, 1.0.9)', (() => {
   const w = conf.app.windows[0];
   const iTop = html.indexOf('titlebar-row-top');
-  const iName = html.indexOf('>MYDESK PLUS<');
+  const iName = html.indexOf('class="titlebar-name">MyDesk Plus by RN<');
   const iBadges = html.indexOf('titlebar-row-badges');
   return w.titleBarStyle === 'Overlay' &&
-    w.hiddenTitle === true && w.title === '' &&
+    w.hiddenTitle === true && w.title === 'MyDesk Plus by RN' &&
     iTop > -1 && iTop < iName && iName < iBadges &&
-    html.split('>MYDESK PLUS<').length === 2 &&
+    html.split('class="titlebar-name">MyDesk Plus by RN<').length === 2 &&
     read('src/style.css').includes('.titlebar-row-top');
 })());
 
@@ -318,17 +319,18 @@ check('Live stats pills in top line (rn, 1.0.8)', (() => {
 
 // rn (27 Dec 2026): Dashboard/Tools/Settings gear E2E
 // wali line ke right side, neeche duplicate nahi.
-check('Dashboard/Tools/Settings in E2E line (rn, 1.0.8)', (() => {
+check('Dashboard/Tools/Browser/Settings tabs in E2E line (rn, 1.0.9)', (() => {
   const iStats = html.indexOf('id="titlebarStats"');
   const iNav = html.indexOf('class="titlebar-nav"');
   const iDashTab = html.indexOf('id="dashTabDash"');
   const iToolsTab = html.indexOf('id="dashTabTools"');
-  const iGear = html.indexOf('id="dashSettingsBtn"');
+  const iBrowserTab = html.indexOf('id="dashTabBrowser"');
+  const iGear = html.indexOf('id="dashTabSettings"');
   const iDash = html.indexOf('class="dash-head"');
   const css = read('src/style.css');
   return iStats > -1 && iStats < iNav && iNav < iDashTab &&
-    iDashTab < iToolsTab && iToolsTab < iGear && iGear < iDash &&
-    ['dashTabDash','dashTabTools','dashSettingsBtn'].every((id) =>
+    iDashTab < iToolsTab && iToolsTab < iBrowserTab && iBrowserTab < iGear && iGear < iDash &&
+    ['dashTabDash','dashTabTools','dashTabBrowser','dashTabSettings'].every((id) =>
       html.split('id="' + id + '"').length === 2) &&
     css.includes('.titlebar-nav{display:flex') &&
     css.includes('body.settings-open .titlebar-nav') &&
@@ -537,6 +539,31 @@ check('Top bar Wi-Fi speed pill + phone CPU/GPU hide (rn, 1.0.9)', (() =>
   !html.includes('id="dashPhoneGpu"') &&
   appJs.includes('internetSpeed') &&
   appJs.includes("cpuPill.style.display = selPc ? '' : 'none'"))());
+
+
+check('Widgets all three + Shelf rename/direct/hide (rn, 1.0.9)', (() => {
+  const fs = require('fs');
+  const man = read('android/app/src/main/AndroidManifest.xml');
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  return fs.existsSync('src/widget.html') &&
+    fs.existsSync('src-tauri/capabilities/widget.json') &&
+    fs.existsSync('android/app/src/main/java/com/rn/twindesk/MyDeskWidgetProvider.kt') &&
+    man.includes('MyDeskWidgetProvider') &&
+    html.includes('Shelf') && !/\bDrop\b/.test(html) &&
+    appJs.includes('shelf-send') &&
+    kt.includes('MyDesk Plus by RN') && !kt.includes('Aryan');
+})());
+check('Browser tabs/Temp/fullscreen + toggles (rn, 1.0.9)', (() => {
+  const fs = require('fs');
+  const br = read('android/app/src/main/java/com/rn/twindesk/BrowserSection.kt');
+  const server = read('src-tauri/src/server.rs');
+  return fs.existsSync('android/app/src/main/java/com/rn/twindesk/BrowserSection.kt') &&
+    br.includes('Temp') && !br.includes('Temporary') &&
+    appJs.includes('setFullscreen') &&
+    server.includes('shelfOn') &&
+    html.includes('Notifications') &&
+    html.includes('Auto Clipboard');
+})());
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);

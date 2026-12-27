@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Desktop Widget window capability for MyDesk Plus","identifier":"widget","permissions":["core:default","core:window:allow-start-dragging"],"windows":["widget"]}
