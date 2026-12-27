@@ -18,15 +18,11 @@ import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Build
-import android.os.CancellationSignal
 import android.os.Environment
-import android.os.ParcelFileDescriptor
-import android.print.PageRange
 import android.print.PrintAttributes
-import android.print.PrintDocumentAdapter
-import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.Settings
@@ -67,6 +63,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -3014,6 +3011,17 @@ class BrowserSection(
      * mein PDF bankar save karta hai — Chrome ya
      * print screen beech mein nahi. Success /
      * failure browser ke andar hi dikhta hai.
+     *
+     * WebView ka print adapter seedha nahi chal
+     * sakta: uske Layout/Write result callbacks ke
+     * constructor android.print package ke andar
+     * band (package-private) hain, app unhe bana
+     * hi nahi sakti — compile hi fail hota hai.
+     * Isliye page PdfDocument par khud render hota
+     * hai: WebView ko kuch der poori page-height
+     * par layout karke har A4 page par draw, phir
+     * purani size/scroll wapas. Print screen wala
+     * rasta printPage() mein alag hai.
      */
     private fun savePageAsPdf() {
         if (!pdfPluginOn()) {
@@ -3035,44 +3043,18 @@ class BrowserSection(
         setSendStatus(
             "Saving page as PDF to Downloads… " +
                 name, indeterminate = true)
-        try {
-            val adapter = view
-                .createPrintDocumentAdapter(
-                    name.removeSuffix(".pdf"))
-            val attrs = pdfAttributes()
-            adapter.onLayout(null, attrs, null,
-                object : PrintDocumentAdapter
-                    .LayoutResultCallback() {
-                    override fun onLayoutFinished(
-                        info: PrintDocumentInfo?,
-                        changed: Boolean
-                    ) {
-                        writePdf(adapter, name)
-                    }
-                    override fun onLayoutFailed(
-                        error: CharSequence?
-                    ) {
-                        finishPdf(false, name,
-                            error?.toString())
-                    }
-                    override fun onLayoutCancelled() {
-                        finishPdf(false, name,
-                            "cancelled")
-                    }
-                }, null)
-        } catch (e: Exception) {
-            finishPdf(false, name, e.message)
-        }
+        // Status pehle dikhe, phir render. WebView
+        // draw UI thread par hi hota hai.
+        view.post { renderPagePdf(view, name) }
     }
 
-    private fun writePdf(
-        adapter: PrintDocumentAdapter, name: String
+    private fun renderPagePdf(
+        view: WebView, name: String
     ) {
         var uri: Uri? = null
         var file: File? = null
-        var pfd: ParcelFileDescriptor? = null
+        val doc = PdfDocument()
         fun cleanup() {
-            try { pfd?.close() } catch (_: Exception) {}
             uri?.let {
                 try {
                     activity.contentResolver
@@ -3081,8 +3063,60 @@ class BrowserSection(
             }
             try { file?.delete() } catch (_: Exception) {}
         }
+        val origW = view.width
+        val origH = view.height
+        val origScrollX = view.scrollX
+        val origScrollY = view.scrollY
+        val origLayer = view.layerType
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (origW <= 0 || origH <= 0)
+                throw Exception(
+                    "Page is not ready yet")
+            // A4 page, points mein (72 dpi).
+            val pageW = 595
+            val pageH = 842
+            val scale = pageW.toFloat() / origW
+            val contentH = Math.ceil(
+                view.contentHeight * view.scale
+                    .toDouble()).toInt()
+                .coerceAtLeast(origH)
+            val pageContentH =
+                (pageH / scale).toInt()
+                    .coerceAtLeast(1)
+            // Bahut lambi page par bhi phone atke
+            // nahi: 100 page tak render.
+            val pages = ((contentH +
+                pageContentH - 1) / pageContentH)
+                .coerceIn(1, 100)
+            val renderH = minOf(
+                contentH, pageContentH * pages)
+            view.setLayerType(
+                View.LAYER_TYPE_SOFTWARE, null)
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    origW,
+                    View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(
+                    renderH,
+                    View.MeasureSpec.EXACTLY))
+            view.layout(view.left, view.top,
+                view.left + origW,
+                view.top + renderH)
+            view.scrollTo(0, 0)
+            for (pg in 0 until pages) {
+                val info = PdfDocument.PageInfo
+                    .Builder(pageW, pageH, pg)
+                    .create()
+                val page = doc.startPage(info)
+                val canvas = page.canvas
+                canvas.drawColor(Color.WHITE)
+                canvas.scale(scale, scale)
+                canvas.translate(0f,
+                    -(pg * pageContentH).toFloat())
+                view.draw(canvas)
+                doc.finishPage(page)
+            }
+            val out = if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads
                         .DISPLAY_NAME, name)
@@ -3098,8 +3132,7 @@ class BrowserSection(
                     ?: throw Exception(
                         "Downloads folder not " +
                             "available")
-                pfd = resolver.openFileDescriptor(
-                    uri!!, "w")
+                resolver.openOutputStream(uri!!)
                     ?: throw Exception(
                         "PDF file could not be " +
                             "opened in Downloads")
@@ -3110,53 +3143,50 @@ class BrowserSection(
                         Environment.DIRECTORY_DOWNLOADS)
                 dir.mkdirs()
                 file = File(dir, name)
-                pfd = ParcelFileDescriptor.open(file,
-                    ParcelFileDescriptor.MODE_CREATE or
-                        ParcelFileDescriptor
-                            .MODE_WRITE_ONLY or
-                        ParcelFileDescriptor
-                            .MODE_TRUNCATE)
+                FileOutputStream(file)
             }
-            adapter.onWrite(
-                arrayOf(PageRange.ALL_PAGES), pfd,
-                null as CancellationSignal?,
-                object : PrintDocumentAdapter
-                    .WriteResultCallback() {
-                    override fun onWriteFinished(
-                        pages: Array<out PageRange>?
-                    ) {
-                        try { pfd?.close() }
-                        catch (_: Exception) {}
-                        uri?.let {
-                            try {
-                                val values =
-                                    ContentValues()
-                                values.put(
-                                    MediaStore.Downloads
-                                        .IS_PENDING, 0)
-                                activity.contentResolver
-                                    .update(it, values,
-                                        null, null)
-                            } catch (_: Exception) {}
-                        }
-                        finishPdf(true, name, null)
-                    }
-                    override fun onWriteFailed(
-                        error: CharSequence?
-                    ) {
-                        cleanup()
-                        finishPdf(false, name,
-                            error?.toString())
-                    }
-                    override fun onWriteCancelled() {
-                        cleanup()
-                        finishPdf(false, name,
-                            "cancelled")
-                    }
-                })
+            out.use { doc.writeTo(it) }
+            uri?.let {
+                try {
+                    val values = ContentValues()
+                    values.put(
+                        MediaStore.Downloads
+                            .IS_PENDING, 0)
+                    activity.contentResolver
+                        .update(it, values,
+                            null, null)
+                } catch (_: Exception) {}
+            }
+            finishPdf(true, name, null)
         } catch (e: Exception) {
             cleanup()
             finishPdf(false, name, e.message)
+        } finally {
+            try { doc.close() } catch (_: Exception) {}
+            // Purani size, scroll aur layer wapas —
+            // page jaisi thi waisi dikhe.
+            try {
+                view.setLayerType(origLayer, null)
+                if (origW > 0 && origH > 0) {
+                    view.measure(
+                        View.MeasureSpec
+                            .makeMeasureSpec(
+                                origW,
+                                View.MeasureSpec
+                                    .EXACTLY),
+                        View.MeasureSpec
+                            .makeMeasureSpec(
+                                origH,
+                                View.MeasureSpec
+                                    .EXACTLY))
+                    view.layout(view.left, view.top,
+                        view.left + origW,
+                        view.top + origH)
+                    view.scrollTo(
+                        origScrollX, origScrollY)
+                }
+                view.requestLayout()
+            } catch (_: Exception) {}
         }
     }
 

@@ -1337,7 +1337,15 @@ fn open_browser_window(app: AppHandle, url: String) -> Result<(), String> {
 /// Full screen se wapas app window ke asal size par:
 /// 940x800 fixed, non-resizable. Browser section/tab UI
 /// ke andar waisa hi rehta hai, alag window nahi banti.
-fn restore_main_window(window: &tauri::Window) {
+// WebviewWindow leta hai, Window nahi: setup wala macOS
+// poll thread get_webview_window se handle leta hai aur
+// &WebviewWindow ko &Window me badalne ka public raasta
+// nahi hai (get_window "unstable" feature ke peeche hai).
+// &Window wala signature E0308 deta tha aur woh call sirf
+// macOS cfg me thi, isliye Windows build pass hokar Mac
+// CI fail hua (1.0.9). set_fullscreen/set_resizable/
+// set_size WebviewWindow par bhi hain, bartav wahi hai.
+fn restore_main_window(window: &tauri::WebviewWindow) {
     let _ = window.set_fullscreen(false);
     let _ = window.set_resizable(false);
     let _ = window.set_size(tauri::LogicalSize::new(940.0, 800.0));
@@ -1519,7 +1527,16 @@ pub fn run() {
                 if hide_instead {
                     api.prevent_close();
                     if window.is_fullscreen().unwrap_or(false) {
-                        restore_main_window(window);
+                        // Yahan &Window milta hai, par
+                        // restore_main_window WebviewWindow
+                        // leta hai (upar wali wajah) — wahi
+                        // main window ka handle dobara lo.
+                        if let Some(main) = window
+                            .app_handle()
+                            .get_webview_window(window.label())
+                        {
+                            restore_main_window(&main);
+                        }
                     }
                     let _ = window.hide();
                 }

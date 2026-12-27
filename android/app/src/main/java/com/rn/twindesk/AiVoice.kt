@@ -325,9 +325,12 @@ class SpeechVoice(
                     false)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,
                     3)
+                // Privacy: hamesha offline pehle —
+                // awaaz phone se bahar nahi jaani
+                // chahiye, online retry kabhi nahi.
                 .putExtra(
                     RecognizerIntent.EXTRA_PREFER_OFFLINE,
-                    preferOffline)
+                    true)
                 .putExtra(RecognizerIntent.EXTRA_PROMPT,
                     "Boliye: Dashboard, Tools, " +
                         "Browser, Settings, Search…, " +

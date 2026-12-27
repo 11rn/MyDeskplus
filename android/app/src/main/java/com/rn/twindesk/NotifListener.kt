@@ -21,6 +21,19 @@ import java.util.concurrent.Executors
  */
 class NotifListener : NotificationListenerService() {
 
+    /** WhatsApp/Instagram/Facebook notification
+     *  history (v1.0.9 rn): phone par bhi naam ke
+     *  saath dikhe, sirf Mac par nahi. Class-level
+     *  hai taaki Social.kt ise
+     *  NotifListener.SocialNotif se use kar sake —
+     *  companion ke andar ki nested class bahar se
+     *  us naam se nahi milti. */
+    data class SocialNotif(
+        val app: String, val pkg: String,
+        val sender: String, val title: String,
+        val text: String, val key: String,
+        val at: Long)
+
     companion object {
         private const val TAG = "MyDeskNotif"
 
@@ -124,15 +137,6 @@ class NotifListener : NotificationListenerService() {
             catch (e: Exception) {
                 Log.w(TAG, "Dismiss failed", e); false }
         }
-
-        /** WhatsApp/Instagram/Facebook notification
-         *  history (v1.0.9 rn): phone par bhi naam ke
-         *  saath dikhe, sirf Mac par nahi. */
-        data class SocialNotif(
-            val app: String, val pkg: String,
-            val sender: String, val title: String,
-            val text: String, val key: String,
-            val at: Long)
 
         fun isSocialPackage(pkg: String): Boolean =
             Regex("whatsapp|instagram|facebook",

@@ -236,6 +236,19 @@ check("tab bar scrollable, naam cut nahi",
       and "ellipsize = null" in bottomnav
       and "maxLines = 1" in bottomnav
       and "smoothScrollTo" in bottomnav)
+# Tabs ek hi line me (rn): bar HORIZONTAL wrap-content,
+# fillViewport false taaki bar screen me sikude nahi,
+# har tab singleLine, koi weight nahi (weight se tab
+# sikud kar naam cut/wrap hota), scroll poori chaudaai.
+check("tabs ek hi line, left-right scroll",
+      "orientation = LinearLayout.HORIZONTAL" in bottomnav
+      and "isFillViewport = false" in bottomnav
+      and "setSingleLine(true)" in bottomnav
+      and "addView(bar, FrameLayout.LayoutParams(-2, -2))"
+          in bottomnav
+      and "LinearLayout.LayoutParams(-1, -2)" in bottomnav
+      and ", 1f)" not in bottomnav
+      and "LinearLayout.VERTICAL" not in bottomnav)
 check("no inner category tab row in hub",
       "tabRow" not in tools and "tabBtns" not in tools
       and '"devices" to "Devices"' not in tools)
@@ -326,12 +339,26 @@ check("Files category me duplicate search nahi",
       and 'remote("search")' not in tools)
 check("results screen me dusra search bar nahi",
       "queryBox" not in remote)
-check("encrypted pill patla, text saaf",
-      "LinearLayout.LayoutParams(-2, dp(24))" in main
-      and "setPadding(dp(10), dp(2), dp(10), dp(2))"
+check("encrypted pill compact, text saaf",
+      "LinearLayout.LayoutParams(-2, dp(20))" in main
+      and "setPadding(dp(8), dp(1), dp(8), dp(1))"
           in main
       and "includeFontPadding = false" in main
-      and '11f, GREEN, true' in main)
+      and '10f, GREEN, true' in main)
+check("naam ke seedha neeche encrypted bar",
+      main.index('label("MyDesk Plus by RN", 10f')
+          < main.index("10f, GREEN, true")
+          < main.index('hint = "Universal Search"')
+      and main.index("header.addView(topRow)")
+          < main.index("header.addView(searchRow)"))
+check("dono text ek hi size 10sp, dono chhote",
+      'label("MyDesk Plus by RN", 10f, INK, true)'
+          in main
+      and '10f, GREEN, true' in main
+      and 'label("MyDesk Plus by RN", 20f' not in main
+      and '11f, GREEN, true' not in main)
+check("universal search ek hi, duplicate nahi",
+      main.count('hint = "Universal Search"') == 1)
 check("universal search bagal me waisa hi",
       'hint = "Universal Search"' in main
       and "setPadding(dp(12), dp(7), dp(12), dp(7))"
@@ -385,16 +412,16 @@ check("purana Temp/Save design kahin nahi",
       and "tempBtn" not in browser
       and "saveBtn" not in browser)
 
-# 17. Title bar patla (rn): poore upar wale bar ki
-# height kam, naam 20sp bold saaf/kata nahi
+# 17. Title bar compact (rn): naam 10sp bold
+# saaf/kata nahi, encrypted bar seedha neeche
 check("title bar padding patla",
-      "setPadding(dp(16), dp(6), dp(16), dp(4))" in main
+      "setPadding(dp(16), dp(6), dp(16), dp(2))" in main
       and "setPadding(dp(16), dp(14), dp(16), dp(8))"
           not in main)
 check("title bar logo chhota",
-      "LinearLayout.LayoutParams(dp(40), dp(40))" in main)
-check("title naam saaf 20sp bold kata nahi",
-      'label("MyDesk Plus by RN", 20f, INK, true)' in main
+      "LinearLayout.LayoutParams(dp(32), dp(32))" in main)
+check("title naam saaf 10sp bold kata nahi",
+      'label("MyDesk Plus by RN", 10f, INK, true)' in main
       and main.count("ellipsize = null") >= 2)
 check("title tagline+pill compact",
       'label("Phone + Computer + PC, One Desk", 10f, MUTED)'

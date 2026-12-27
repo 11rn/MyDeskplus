@@ -564,7 +564,8 @@ object UniversalSearch {
                         else copyFailed(
                             "File reached the Mac but the " +
                                 "save message failed: " +
-                                cmd.message)
+                                (cmd as Hub.Result.Err)
+                                    .message)
                     } else copyFailed(
                         "\"${hit.name}\" could not be sent " +
                             "to the Mac: " +

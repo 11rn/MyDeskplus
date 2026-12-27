@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 
@@ -47,10 +48,18 @@ object BottomNav {
                 setColor(fill); cornerRadius = dp(r).toFloat()
                 setStroke(dp(1), stroke)
             }
+        // Ek hi line (rn): bar hamesha HORIZONTAL aur
+        // wrap-content chaudaai ki — 8 tab screen se
+        // zyada chaudi hon to doosri line me nahi
+        // girti, HorizontalScrollView me left-right
+        // scroll hoti hai. Weight bilkul nahi, warna
+        // tab sikud kar naam cut/wrap ho jayega.
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(AppTheme.bg(activity))
             setPadding(dp(12), dp(8), dp(12), dp(12))
+            layoutParams = FrameLayout.LayoutParams(-2, -2)
         }
         var activeBtn: Button? = null
         TABS.forEachIndexed { i, (key, text) ->
@@ -62,8 +71,13 @@ object BottomNav {
                 // ek line, ellipsize nahi.
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
-                textSize = 12.5f; maxLines = 1
+                textSize = 12.5f
+                // Naam ek hi line me poora: singleLine
+                // ke baad ellipsize null, taaki naam
+                // na kate na doosri line me jaye.
+                setSingleLine(true); maxLines = 1
                 ellipsize = null
+                includeFontPadding = false
                 gravity = Gravity.CENTER
                 contentDescription = "$text tab"
                 setTextColor(if (selected) Color.WHITE
@@ -87,8 +101,14 @@ object BottomNav {
         val scroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             isVerticalScrollBarEnabled = false
+            // fillViewport false: bar ko screen ki
+            // chaudaai me sikoda nahi jayega; wo apni
+            // asal chaudaai legi aur scroll hogi.
+            isFillViewport = false
             setBackgroundColor(AppTheme.bg(activity))
-            addView(bar)
+            layoutParams =
+                LinearLayout.LayoutParams(-1, -2)
+            addView(bar, FrameLayout.LayoutParams(-2, -2))
         }
         // Active tab (jaise Settings/Browser taraf ka)
         // scroll ke bahar na rahe: layout ke baad use

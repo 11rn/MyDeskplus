@@ -330,54 +330,34 @@ open class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
         }
-        // Header / title bar patla (rn): poore upar
-        // wale bar ki height kam — padding aur logo
-        // chhote, naam waisa hi bada/saaf (neeche).
+        // Header compact (rn): "MyDesk Plus by RN"
+        // ke seedha neeche "End-to-End Encrypted"
+        // bar, dono text ek hi size 10sp, dono
+        // pehle se chhote (naam 20sp, encrypted
+        // 11sp tha). Universal Search bagal wala
+        // rule waisa hi: encrypted bar ke bagal
+        // ek hi main search, duplicate nahi.
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(4))
+            orientation = LinearLayout.VERTICAL
+        }
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(2))
         }
         headerLogo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             contentDescription = "MyDesk Plus logo"
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
         }
-        header.addView(headerLogo)
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        // Title bar ka naam RIGHT corner me (rn):
-        // beech/left me nahi. Row poori chaudi, naam
-        // right kinare se chipka.
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            layoutParams =
-                LinearLayout.LayoutParams(-1, -2)
+        topRow.addView(headerLogo)
+        // Tagline + connected pill naam ke bagal
+        // wali jagah me, taaki encrypted bar naam
+        // ke seedha neeche aa sake; dono compact.
+        val meta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        // Titles kabhi zero-width na hon (rn photo, 25 Dec 2026):
-        // lamba connected pill titles ko daba deta tha, "MyDesk"
-        // har akshar alag line mein toot kar header aadhi screen
-        // phula deta tha — upar khaali kaali jagah, options
-        // neeche. Ab pill chhota hai, Wi-Fi/Bluetooth status
-        // neeche apni ek line mein do chip mein dikhta hai.
-        // v6.05 (rn screenshot): pill title ke bagal mein
-        // dab kar "1 Mac + 1..." cut ho raha tha. Ab naam
-        // apni line, tagline dusri, pill teesri line mein
-        // pura wrap-content — koi text cut/ellipsize nahi.
-        // Title bar ka naam exact (rn sudhaar):
-        // "MyDesk Plus by RN" — Browser screen par
-        // header hi hide rehta hai, naam wahan nahi.
-        // Naam saaf (rn): 20sp bold waisa hi, kata
-        // nahi; sirf font padding hataya taaki bar
-        // patla ho, akshar chhote nahi hue.
-        titleRow.addView(label("MyDesk Plus by RN", 20f, INK, true).apply {
-            maxLines = 1
-            ellipsize = null
-            includeFontPadding = false
-            gravity = Gravity.END
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
-        })
-        titles.addView(titleRow)
-        titles.addView(label("Phone + Computer + PC, One Desk", 10f, MUTED).apply {
+        meta.addView(label("Phone + Computer + PC, One Desk", 10f, MUTED).apply {
             maxLines = 1
             ellipsize = null
             includeFontPadding = false
@@ -391,21 +371,26 @@ open class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-2, -2)
                 .apply { topMargin = dp(2) }
         }
-        titles.addView(connPill)
-        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-        headerView = header
-        root.addView(header)
-        // Universal Search (rn): End-to-End Encrypted
-        // bar ke bagal me ek hi main search bar.
-        // Files category me duplicate search nahi hai;
-        // yahin type karke Search dabane par results
-        // khulte hain (Phone + connected Mac/PC).
-        // Encrypted pill patla (rn): height kam,
-        // text bada/saaf, kata nahi. Bagal wala
-        // Universal Search waisa hi rehta hai.
+        meta.addView(connPill)
+        topRow.addView(meta, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        // Title bar ka naam exact (rn): right corner
+        // me, 10sp bold, kata nahi. Browser screen
+        // par header hi hide rehta hai.
+        topRow.addView(label("MyDesk Plus by RN", 10f, INK, true).apply {
+            maxLines = 1
+            ellipsize = null
+            includeFontPadding = false
+            gravity = Gravity.END
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
+        })
+        header.addView(topRow)
+        // Naam ke seedha neeche encrypted bar; uske
+        // bagal Universal Search (ek hi main search,
+        // Files/results me duplicate nahi). Dono
+        // text 10sp; pill height 20dp compact.
         val encryptedPill = label(
             "\uD83D\uDD12 End-to-End Encrypted",
-            11f, GREEN, true).apply {
+            10f, GREEN, true).apply {
             maxLines = 1
             ellipsize = null
             includeFontPadding = false
@@ -413,7 +398,7 @@ open class MainActivity : Activity() {
             background = rounded(
                 AppTheme.pillBg(this@MainActivity), 20,
                 GREEN)
-            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setPadding(dp(8), dp(1), dp(8), dp(1))
             contentDescription = "End-to-End Encrypted"
         }
         val universalSearchBox = EditText(this).apply {
@@ -458,7 +443,7 @@ open class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(2), dp(16), dp(8))
             addView(encryptedPill,
-                LinearLayout.LayoutParams(-2, dp(24)))
+                LinearLayout.LayoutParams(-2, dp(20)))
             addView(universalSearchBox,
                 LinearLayout.LayoutParams(0, -2, 1f)
                     .apply { leftMargin = dp(8) })
@@ -466,8 +451,10 @@ open class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-2, -2)
                     .apply { leftMargin = dp(6) })
         }
+        header.addView(searchRow)
+        headerView = header
+        root.addView(header)
         encryptedSearchRow = searchRow
-        root.addView(searchRow)
         // AI Chat + Voice AI tab mein hai (v1.0.9 main
         // tab bar); header par duplicate row nahi.
         // Browser ka apna mic waisa hi.
