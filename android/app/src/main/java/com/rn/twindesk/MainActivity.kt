@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.core.content.FileProvider
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -171,11 +172,8 @@ open class MainActivity : Activity() {
     private var connDevicesSub: TextView? = null
     private var bottomNavView: View? = null
     private var headerView: View? = null
+    private var encryptedSearchRow: View? = null
     private var bottomNavHost: LinearLayout? = null
-    // AI Chat + Voice row (v1.0.9): header ke neeche,
-    // Dashboard/Settings par dikhe; Browser par wahan
-    // ka apna mic/AI Chat button hai, ye row hide.
-    private var aiVoiceRow: View? = null
     private var speechVoice: SpeechVoice? = null
     private var browserSection: BrowserSection? = null
     private var browserHost: FrameLayout? = null
@@ -387,39 +385,80 @@ open class MainActivity : Activity() {
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         headerView = header
         root.addView(header)
-        // AI Chat + Voice (v1.0.9 rn): AI Chat app ke
-        // andar DeepSeek WebView (internet lagega,
-        // koi API key hardcode nahi); mic dabakar
-        // bolne se Dashboard/Tools/Browser/Settings,
-        // search, tab command chalte hain.
-        val aiRow = LinearLayout(this).apply {
+        // Universal Search (rn): End-to-End Encrypted
+        // bar ke bagal me ek hi main search bar.
+        // Files category me duplicate search nahi hai;
+        // yahin type karke Search dabane par results
+        // khulte hain (Phone + connected Mac/PC).
+        val encryptedPill = label(
+            "\uD83D\uDD12 End-to-End Encrypted",
+            10f, GREEN, true).apply {
+            maxLines = 1
+            background = rounded(
+                AppTheme.pillBg(this@MainActivity), 20,
+                GREEN)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "End-to-End Encrypted"
+        }
+        val universalSearchBox = EditText(this).apply {
+            hint = "Universal Search"
+            contentDescription = "Universal Search"
+            setTextColor(INK); setHintTextColor(MUTED)
+            textSize = 14f; maxLines = 1
+            background = rounded(CARD, 20,
+                AppTheme.stroke(this@MainActivity))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, actionId, event ->
+                if (actionId ==
+                        EditorInfo.IME_ACTION_SEARCH ||
+                    (event?.keyCode ==
+                        KeyEvent.KEYCODE_ENTER &&
+                        event.action ==
+                        KeyEvent.ACTION_DOWN)) {
+                    openUniversalSearch(
+                        text.toString())
+                    true
+                } else false
+            }
+        }
+        val universalSearchBtn = Button(this).apply {
+            text = "\uD83D\uDD0D"; isAllCaps = false
+            textSize = 14f; setTextColor(INK)
+            contentDescription = "Search"
+            background = rounded(CARD2, 20,
+                AppTheme.stroke(this@MainActivity))
+            minWidth = 0; minimumWidth = 0
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener {
+                openUniversalSearch(
+                    universalSearchBox.text.toString())
+            }
+        }
+        val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(2), dp(16), dp(8))
+            addView(encryptedPill,
+                LinearLayout.LayoutParams(-2, -2))
+            addView(universalSearchBox,
+                LinearLayout.LayoutParams(0, -2, 1f)
+                    .apply { leftMargin = dp(8) })
+            addView(universalSearchBtn,
+                LinearLayout.LayoutParams(-2, -2)
+                    .apply { leftMargin = dp(6) })
         }
-        aiRow.addView(btn("AI Chat", true) {
-            AiChat.show(this@MainActivity)
-        }.apply {
-            contentDescription =
-                "AI Chat — internet required"
-            layoutParams =
-                LinearLayout.LayoutParams(0, -2, 1f)
-        })
-        aiRow.addView(btn("\uD83C\uDFA4 Voice") {
-            startVoice()
-        }.apply {
-            contentDescription =
-                "Voice control — bolkar command do"
-            layoutParams =
-                LinearLayout.LayoutParams(0, -2, 1f)
-                    .apply { leftMargin = dp(8) }
-        })
-        aiVoiceRow = aiRow
-        root.addView(aiRow)
+        encryptedSearchRow = searchRow
+        root.addView(searchRow)
+        // AI Chat + Voice AI tab mein hai (v1.0.9 main
+        // tab bar); header par duplicate row nahi.
+        // Browser ka apna mic waisa hi.
         // Browser Android par wapas (rn naya rule):
-        // teesra tab, usi window ka section (page 2),
-        // asal WebView. Dashboard/Tools mein duplicate
-        // Browser shortcut nahi hai.
+        // Browser tab, usi window ka section (page 2),
+        // asal WebView. Dashboard/category mein
+        // duplicate Browser shortcut nahi hai.
         val home = buildHome(); val settings = buildSettings()
         val browserPage = FrameLayout(this).apply {
             setBackgroundColor(BG)
@@ -429,9 +468,11 @@ open class MainActivity : Activity() {
         val pageHost = FrameLayout(this)
         pages.forEach { pageHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
-        // Bottom nav (rn): Dashboard, Tools, Browser,
-        // Settings — isi order mein, hamesha neeche.
-        // Upar alag Settings gear nahi hai.
+        // Main tab bar (rn v1.0.9): Dashboard, Devices,
+        // AI, Social, Files, Tools, Browser, Settings —
+        // 8 tab ek hi bar mein (scroll ho sakti hai),
+        // category ke andar alag tab nahi. Upar alag
+        // Settings gear nahi hai.
         bottomNavHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -510,10 +551,11 @@ open class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
-    // Tools kholna ek hi rasta: bottom nav tap ho ya
-    // dashboard par right-se-left swipe (v1.0.9 rn).
-    // ToolsHub ka content right se slide hokar aata hai.
-    /** Bottom tab dobara banao taaki active tab sahi dikhe. */
+    // Category kholna ek hi rasta: main tab bar ka
+    // Devices/AI/Social/Files/Tools tab, ya dashboard
+    // par right-se-left swipe = Tools (v1.0.9 rn).
+    // Category content right se slide hokar aata hai.
+    /** Tab bar dobara banao taaki active tab sahi dikhe. */
     private fun paintBottomNav() {
         val host = bottomNavHost ?: return
         host.removeAllViews()
@@ -522,11 +564,14 @@ open class MainActivity : Activity() {
             2 -> "browser"
             else -> "dashboard"
         }
-        bottomNavView = BottomNav.build(this, active,
-            onDashboard = { showPage(0) },
-            onTools = { openTools() },
-            onBrowser = { openBrowser() },
-            onSettings = { showPage(1) })
+        bottomNavView = BottomNav.build(this, active) { key ->
+            when (key) {
+                "dashboard" -> showPage(0)
+                "browser" -> openBrowser()
+                "settings" -> showPage(1)
+                else -> openCategory(key)
+            }
+        }
         host.addView(bottomNavView)
     }
 
@@ -617,11 +662,29 @@ open class MainActivity : Activity() {
         }
     }
 
-    private fun openTools() {
+    private fun openCategory(key: String) {
         startActivity(Intent(this,
-            ToolsHubActivity::class.java))
+            ToolsHubActivity::class.java)
+            .putExtra("category", key))
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    private fun openTools() = openCategory("tools")
+
+    // Main Universal Search bar (Encrypted bar ke
+    // bagal) se results screen; wahan dusra search
+    // bar nahi hai, query yahin se jaati hai.
+    private fun openUniversalSearch(raw: String) {
+        val q = raw.trim()
+        if (q.isBlank()) {
+            toast("Type a file name to search")
+            return
+        }
+        startActivity(Intent(this,
+            RemoteToolsActivity::class.java)
+            .putExtra("mode", "search")
+            .putExtra("query", q))
     }
 
     // ---- Voice control (v1.0.9): mic -> SpeechRecognizer
@@ -791,14 +854,14 @@ open class MainActivity : Activity() {
             browserSection?.onBrowserOpened()
         pageIdx = target
         pages.forEachIndexed { j, p -> p.visibility = if (j == pageIdx) View.VISIBLE else View.GONE }
-        // Browser khulne par naam wala header aur
-        // Dashboard/Tools/Browser/Settings tab bar dono
-        // hide — sirf browser dikhe. Dashboard (ya
-        // Settings) par wapas aate hi dono phir dikhein.
+        // Browser khulne par naam wala header aur poori
+        // 8-tab main tab bar dono hide — sirf browser
+        // dikhe (rule waisa hi). Dashboard (ya Settings)
+        // par wapas aate hi dono phir dikhein.
         val chromeVis = if (target == 2) View.GONE
             else View.VISIBLE
         headerView?.visibility = chromeVis
-        aiVoiceRow?.visibility = chromeVis
+        encryptedSearchRow?.visibility = chromeVis
         bottomNavHost?.visibility = chromeVis
         if (target != prevIdx) {
             val page = pages[pageIdx]
@@ -807,7 +870,7 @@ open class MainActivity : Activity() {
             page.animate().translationX(0f).setDuration(220)
                 .start()
         }
-        // Bottom nav Dashboard/Settings par dikhe;
+        // Tab bar Dashboard/Settings par dikhe;
         // Browser par upar hide kar diya gaya hai.
         if (target != 2) paintBottomNav()
     }
@@ -1296,44 +1359,9 @@ open class MainActivity : Activity() {
         macCard.addView(transferCancelBtn)
         col.addView(macCard)
 
-        // WhatsApp / Instagram / Facebook (v1.0.9
-        // rn): tap par asal app, app na ho to website;
-        // neeche inke notification naam ke saath,
-        // Reply jahan notification ka Reply zinda ho.
-        val socialCard = card()
-        socialCard.addView(label(
-            "WhatsApp • Instagram • Facebook",
-            15f, INK, true))
-        socialCard.addView(label(
-            "Tap karne par asal app khulega; app " +
-                "phone par na ho to website khulegi.",
-            11.5f, MUTED).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                -1, -2).apply { topMargin = dp(4) }
-        })
-        socialCard.addView(row(
-            btn("WhatsApp") {
-                SocialLinks.open(this@MainActivity,
-                    SocialApp.WHATSAPP) },
-            btn("Instagram") {
-                SocialLinks.open(this@MainActivity,
-                    SocialApp.INSTAGRAM) },
-            btn("Facebook") {
-                SocialLinks.open(this@MainActivity,
-                    SocialApp.FACEBOOK) },
-            weights = listOf(1f, 1f, 1f)).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                -1, -2).apply { topMargin = dp(10) }
-        })
-        socialCard.addView(btn(
-            "\uD83D\uDD14 Notifications — naam ke saath") {
-            SocialLinks.showNotifications(
-                this@MainActivity)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                -1, -2).apply { topMargin = dp(8) }
-        })
-        col.addView(socialCard)
+        // WhatsApp / Instagram / Facebook Social tab
+        // mein hai (v1.0.9 main tab bar); Dashboard par
+        // duplicate card nahi.
 
         // Connect panel ab macCard ke andar hai (v6.05),
         // alag Pair card gaya.
@@ -2889,7 +2917,10 @@ open class MainActivity : Activity() {
         // Send to Mac TOP par (rn Change 22): neeche wala
         // dialog button hata; click par sirf latest history
         // item (items.first) Mac ko jata hai, poori history nahi.
-        headerBtns.addView(smallBtn("Send to Mac") {
+        // Send to Mac sirf Mac connected ho tab dikhe
+        // (save/send rule): disconnected ka option gayab.
+        if (AppState.connected) headerBtns.addView(
+            smallBtn("Send to Mac") {
             val latest = AppState.clipboardHistory(this)
                 .firstOrNull()
             if (latest.isNullOrBlank()) {
@@ -2898,9 +2929,10 @@ open class MainActivity : Activity() {
                 sendClipboardTextToMac(latest)
                 dlg.dismiss()
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        })
+            }.apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(0, -2, 1f)
+            })
         headerBtns.addView(smallBtn("Clear") {
             val cm = getSystemService(CLIPBOARD_SERVICE)
                 as ClipboardManager
@@ -2913,7 +2945,10 @@ open class MainActivity : Activity() {
             toast("History cleared")
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                .apply { leftMargin = dp(8) }
+                .apply {
+                    if (AppState.connected)
+                        leftMargin = dp(8)
+                }
         })
         headerBtns.addView(smallBtn("✕") { dlg.dismiss() }.apply {
             contentDescription = "Close"

@@ -40,7 +40,7 @@
     <div class="titlebar-row titlebar-row-badges" data-tauri-drag-region>
       <span class="titlebar-badges"><img class="dash-logo" id="dashLogoHome" src="logo.svg"
           alt="MyDesk Plus" role="button" tabindex="0"
-          title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat" id="tbCpuPill">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat" id="tbGpuPill">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span><span class="titlebar-stat" id="tbNetPill" title="This computer Wi-Fi speed">↓<b id="tbNetDown">—</b> ↑<b id="tbNetUp">—</b></span></span></span>
+          title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-search" title="Universal Search — files on this computer, phone and the other computer"><span aria-hidden="true">🔍</span><input id="titlebarSearchInput" type="search" placeholder="Search files…" autocomplete="off" aria-label="Universal Search — search files on all connected devices"></span><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat" id="tbCpuPill">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat" id="tbGpuPill">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span><span class="titlebar-stat" id="tbNetPill" title="This computer Wi-Fi speed">↓<b id="tbNetDown">—</b> ↑<b id="tbNetUp">—</b></span></span></span>
       <!-- rn (27 Dec 2026, 1.0.9): Dashboard, Tools,
            Browser, Settings — chaar tab E2E wali line
            ke right side; alag gear nahi. -->
@@ -48,6 +48,14 @@
         <nav class="dash-tabs" aria-label="Dashboard tabs">
           <button type="button" class="dash-tab on"
             id="dashTabDash">Dashboard</button>
+          <button type="button" class="dash-tab"
+            id="dashTabDevices">Devices</button>
+          <button type="button" class="dash-tab"
+            id="dashTabAi">AI</button>
+          <button type="button" class="dash-tab"
+            id="dashTabSocial">Social</button>
+          <button type="button" class="dash-tab"
+            id="dashTabFiles">Files</button>
           <button type="button" class="dash-tab"
             id="dashTabTools">Tools</button>
           <button type="button" class="dash-tab"
@@ -146,8 +154,9 @@
             <span class="dash-dev-stat">RAM <b class="is-off" id="dashPcRam">—</b></span>
           </div>
         </div>
-        <div class="dash-sec dash-shortcuts-sec">Shortcuts</div>
-        <div class="dash-grid" id="dashControls"></div>
+        <div class="dash-sec dash-shortcuts-sec hidden"
+          id="dashCatTitle">Devices</div>
+        <div class="dash-grid hidden" id="dashControls"></div>
         <div class="dash-side-resize" id="dashSideResize" role="separator"
           aria-orientation="vertical" aria-label="Resize left panel"
           title="Drag to resize"></div>
@@ -252,13 +261,8 @@
           Downloads, Documents and Desktop only (folders up
           to 4 levels deep, first 50 matches per device) —
           not the whole disk.</div>
-        <div class="dash-search-row">
-          <input id="dashSearchInput" type="search"
-            placeholder="File name…" autocomplete="off"
-            aria-label="Search file name">
-          <button type="button" class="dash-btn"
-            id="dashSearchBtn">Search</button>
-        </div>
+        <!-- Search bar sirf upar E2EE ke bagal hai (rn);
+             yahan duplicate bar nahi, sirf results. -->
         <div class="dash-feature-status" id="dashSearchStatus"
           role="status"></div>
         <div class="dash-sheet-list" id="dashSearchResults"></div>
@@ -394,6 +398,18 @@
               id="dashQrCopyBtn">Copy</button>
           </div>
         </div>
+      </div>
+    </div>
+    <div class="dash-overlay hidden" id="dashInfoOverlay">
+      <div class="dash-sheet">
+        <div class="dash-sheet-head"><h2 id="dashInfoTitle"></h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            data-dash-close="dashInfoOverlay"
+            aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub" id="dashInfoBody"></div>
+        <div class="dash-feature-status" id="dashInfoStatus"
+          role="status"></div>
       </div>
     </div>
     <div class="dash-overlay hidden" id="dashDesktopOverlay">
@@ -719,15 +735,6 @@
             <option value="dark">Dark</option>
             <option value="light">Light</option>
           </select>
-        </div>
-        <div class="browser-settings-row">
-          <span>Temp/Save</span>
-          <button class="temp-save-switch save-on"
-            id="browserSettingsTempSave" type="button"
-            role="switch" aria-checked="false"
-            aria-label="Temp/Save"><span
-            class="temp-save-side temp-side">Temp</span><span
-            class="temp-save-side save-side">Save</span></button>
         </div>
         <div class="browser-settings-row">
           <span>Bookmark bar</span>
@@ -1142,7 +1149,7 @@
   <div class="tools-status" id="toolsStatus"></div>
   <div class="tools-save-row" id="toolsSaveRow">
     <button class="btn tools-save-btn" id="toolsSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
-    <button class="btn tools-save-btn" id="toolsSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+    <button class="btn tools-save-btn hidden" id="toolsSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
   </div>
 </div>
 <div id="imageToolPanel" class="phone-panel hidden" aria-label="Image Tool">
@@ -1189,7 +1196,7 @@
   <div class="tools-status" id="imageToolStatus"></div>
   <div class="tools-save-row">
     <button class="btn tools-save-btn" id="imageToolSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
-    <button class="btn tools-save-btn" id="imageToolSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+    <button class="btn tools-save-btn hidden" id="imageToolSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
   </div>
 </div>
     </div>

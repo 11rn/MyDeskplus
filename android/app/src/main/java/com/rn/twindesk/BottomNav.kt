@@ -4,22 +4,42 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 
 /**
- * Bottom nav (rn): Dashboard, Tools, Browser, Settings
- * — isi order mein chaar tab. Tools ke andar PDF Tool /
- * Image Tool; Browser aur Settings usi window ke
- * section mein khulte hain. Upar alag Settings gear
- * nahi hai. Nav kabhi connection par nirbhar nahi.
+ * Main tab bar (rn v1.0.9): saari category ek hi tab
+ * bar mein — Dashboard, Devices, AI, Social, Files,
+ * Tools, Browser, Settings (8 tab, isi order mein).
+ * Category ke andar alag tab row nahi hai.
+ *
+ * 8 naam chhoti screen par ek saath saaf nahi aate,
+ * isliye bar horizontally scroll hoti hai: har tab
+ * apni poori chaudaai leta hai, naam cut/ellipsize
+ * nahi hota, aur active tab apne aap dikhai dene
+ * wali jagah par scroll ho jata hai. Badi screen par
+ * saare tab bina scroll ke aa jate hain.
+ * Nav kabhi connection par nirbhar nahi.
  */
 object BottomNav {
+    val TABS = listOf(
+        "dashboard" to "Dashboard",
+        "devices" to "Devices",
+        "ai" to "AI",
+        "social" to "Social",
+        "files" to "Files",
+        "tools" to "Tools",
+        "browser" to "Browser",
+        "settings" to "Settings")
+
+    /** Category tab keys (ToolsHub ke content wale). */
+    val CATEGORIES = listOf(
+        "devices", "ai", "social", "files", "tools")
+
     fun build(activity: Activity, active: String,
-              onDashboard: () -> Unit,
-              onTools: () -> Unit,
-              onBrowser: () -> Unit,
-              onSettings: () -> Unit): LinearLayout {
+              onTab: (String) -> Unit): View {
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         fun rounded(fill: Int, r: Int, stroke: Int) =
@@ -32,22 +52,20 @@ object BottomNav {
             setBackgroundColor(AppTheme.bg(activity))
             setPadding(dp(12), dp(8), dp(12), dp(12))
         }
-        val items = listOf(
-            Triple("dashboard", "Dashboard", onDashboard),
-            Triple("tools", "Tools", onTools),
-            Triple("browser", "Browser", onBrowser),
-            Triple("settings", "Settings", onSettings))
-        items.forEachIndexed { i, (key, text, click) ->
+        var activeBtn: Button? = null
+        TABS.forEachIndexed { i, (key, text) ->
             val selected = key == active
-            bar.addView(Button(activity).apply {
+            val btn = Button(activity).apply {
                 this.text = text; isAllCaps = false
-                // Chaar tab barabar chaudi (weight 1f);
-                // Button ki default minWidth alignment
-                // bigaadti, isliye 0. Text chhota taaki
-                // Dashboard/Settings cut na hon.
+                // Naam poora dikhe: minWidth 0 par bhi
+                // padding ke saath wrap-content chaudaai,
+                // ek line, ellipsize nahi.
                 minWidth = 0; minimumWidth = 0
+                minHeight = 0; minimumHeight = 0
                 textSize = 12.5f; maxLines = 1
+                ellipsize = null
                 gravity = Gravity.CENTER
+                contentDescription = "$text tab"
                 setTextColor(if (selected) Color.WHITE
                     else AppTheme.muted(activity))
                 typeface = if (selected)
@@ -58,12 +76,29 @@ object BottomNav {
                         Color.parseColor("#6366F1"))
                 else rounded(AppTheme.card(activity), 12,
                     AppTheme.strokeSoft(activity))
-                setPadding(dp(4), dp(10), dp(4), dp(10))
-                setOnClickListener { click() }
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener { onTab(key) }
+                layoutParams = LinearLayout.LayoutParams(-2, -2)
                     .apply { if (i > 0) leftMargin = dp(8) }
-            })
+            }
+            if (selected) activeBtn = btn
+            bar.addView(btn)
         }
-        return bar
+        val scroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = false
+            setBackgroundColor(AppTheme.bg(activity))
+            addView(bar)
+        }
+        // Active tab (jaise Settings/Browser taraf ka)
+        // scroll ke bahar na rahe: layout ke baad use
+        // beech mein le aao. Dashboard par scroll 0 hi
+        // rehta hai.
+        scroll.post {
+            val b = activeBtn ?: return@post
+            val target = (b.left - dp(12)).coerceAtLeast(0)
+            if (target > 0) scroll.smoothScrollTo(target, 0)
+        }
+        return scroll
     }
 }

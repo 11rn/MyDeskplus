@@ -67,6 +67,9 @@ class ToolsActivity : Activity() {
     private lateinit var saveMacBtn: Button
     private lateinit var savePhoneBtn: Button
     private lateinit var savePcBtn: Button
+    private var saveRowView: LinearLayout? = null
+    private val saveConnListener: () -> Unit = {
+        paintSaveVisibility() }
     private val optionBtns = mutableListOf<Pair<String, Button>>()
     private var pdfPage = 0
     private var pdfPageCount = 0
@@ -401,6 +404,11 @@ class ToolsActivity : Activity() {
         saveRow.addView(savePhoneBtn)
         saveRow.addView(savePcBtn)
         saveRow.addView(saveMacBtn)
+        saveRowView = saveRow
+        // Save rule (rn): disconnected device ka Save
+        // button pura gayab; Save to Phone hamesha.
+        paintSaveVisibility()
+        AppState.addListener(saveConnListener)
         // Default operation (PDF: Compress) ke fields/button paint.
         paintOptions(accent)
         statusTv = label("", 13f, muted).apply {
@@ -815,6 +823,15 @@ class ToolsActivity : Activity() {
 
     private fun savePending(destination: String) {
         val outputs = pendingOutputs ?: return
+        if (destination == "mac" && !AppState.connected) {
+            Toast.makeText(this,
+                "MacBook is not connected. Connect to " +
+                    "your MacBook first, then save again.",
+                Toast.LENGTH_LONG).show()
+            statusTv.text = "MacBook is not connected"
+            paintSaveVisibility()
+            return
+        }
         if (destination == "pc" && !AppState.pcConnected) {
             Toast.makeText(this,
                 "Windows PC is not connected. Connect to " +
@@ -847,6 +864,50 @@ class ToolsActivity : Activity() {
             }
         }
     }
+    // Save to Phone hamesha; Save to PC/Mac sirf woh
+    // device connected ho tab — disconnected ka button
+    // GONE (grey/disabled nahi). Connection badalte hi
+    // AppState listener se turant repaint.
+    private fun paintSaveVisibility() {
+        if (!::savePhoneBtn.isInitialized) return
+        savePhoneBtn.visibility = View.VISIBLE
+        if (::savePcBtn.isInitialized)
+            savePcBtn.visibility =
+                if (AppState.pcConnected) View.VISIBLE
+                else View.GONE
+        if (::saveMacBtn.isInitialized)
+            saveMacBtn.visibility =
+                if (AppState.connected) View.VISIBLE
+                else View.GONE
+        // Bache hue button poori chaudi baantein.
+        val visible = 1 +
+            (if (AppState.pcConnected) 1 else 0) +
+            (if (AppState.connected) 1 else 0)
+        saveRowView?.weightSum = visible.toFloat()
+        // Pehle dikhne wale button par left gap nahi.
+        var first = true
+        listOf(savePhoneBtn, savePcBtn, saveMacBtn)
+            .forEach { b ->
+                if (b.visibility == View.VISIBLE) {
+                    (b.layoutParams as?
+                        LinearLayout.LayoutParams)
+                        ?.leftMargin = if (first) 0 else dp(8)
+                    first = false
+                }
+            }
+        saveRowView?.requestLayout()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        paintSaveVisibility()
+    }
+
+    override fun onDestroy() {
+        AppState.removeListener(saveConnListener)
+        super.onDestroy()
+    }
+
     private fun setSaveEnabled(on: Boolean) {
         if (::savePhoneBtn.isInitialized)
             savePhoneBtn.isEnabled = on

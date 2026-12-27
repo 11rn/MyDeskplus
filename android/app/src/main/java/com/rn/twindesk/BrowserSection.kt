@@ -276,7 +276,7 @@ class BrowserSection(
     private fun setTempMode(temp: Boolean) {
         Hub.prefs(activity).edit()
             .putBoolean("browser_temp_mode", temp).apply()
-        paintModeButtons()
+        paintModeSwitch()
         toast(if (temp)
             "Temp on: browser data will be deleted " +
                 "when the browser closes"
@@ -289,7 +289,7 @@ class BrowserSection(
      * (rn): ek tap Temp, dusra tap Save. Jo mode
      * chalu hai wahi naam green par dikhta hai.
      */
-    private fun paintModeButtons() {
+    private fun paintModeSwitch() {
         val btn = modeSwitchBtn ?: return
         val temp = isTempMode()
         btn.text = if (temp) "Temp" else "Save"
@@ -3285,12 +3285,9 @@ class BrowserSection(
                 .setNegativeButton("Cancel", null)
                 .show()
         }
-        row("Temp / Save",
-            (if (isTempMode()) "Temp" else "Save") +
-                " — tap to switch") {
-            setTempMode(!isTempMode())
-            showBrowserSettings()
-        }
+        // Temp/Save yahan duplicate nahi (rn): ek hi
+        // chhota switch notch ke right hai, active
+        // mode green (paintModeSwitch).
         row("Bookmark bar",
             (if (bookmarkBarShown()) "Shown"
             else "Hidden") + " — tap to switch") {
@@ -4083,7 +4080,7 @@ class BrowserSection(
             deepSeekPanel?.visibility = View.VISIBLE
         paintDeepSeekVisibility()
         paintBookmarks()
-        paintModeButtons()
+        paintModeSwitch()
         refreshConnected()
         paintChrome()
     }
@@ -4161,7 +4158,7 @@ class BrowserSection(
         topRow.addView(sendTabBtn)
         // Temp/Save: ek hi chhota switch notch ke
         // right; tap par Temp <-> Save badle, chalu
-        // mode green dikhe (paintModeButtons).
+        // mode green dikhe (paintModeSwitch).
         modeSwitchBtn = Button(activity).apply {
             text = "Save"; isAllCaps = false
             textSize = 13f
@@ -4212,7 +4209,7 @@ class BrowserSection(
             setOnClickListener { showBrowserSettings() }
         })
         root.addView(topRow)
-        paintModeButtons()
+        paintModeSwitch()
 
         // Bookmark strip upar wale bar ke bilkul
         // neeche attach: koi line/divider nahi, gap

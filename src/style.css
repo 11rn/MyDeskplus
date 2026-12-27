@@ -4402,18 +4402,11 @@ body.browser-open #appTitleBar .titlebar-title{
 #browserPagebar.show{display:flex!important}
 #browserPagebar .browser-link:disabled{opacity:.35;
   cursor:default}
-#tempSaveBtn.on{color:var(--text);font-weight:800;
-  background:var(--tile)}
-
 /* rn (27 Dec 2026, 1.0.9): naam right corner me thoda
    upar, Temp/Save uske theek neeche right corner me.
    Browser bar title row me ho to uska right kinara
    Temp/Save se pehle rukta hai — takraav nahi. */
-#appTitleBar .titlebar-title{top:1px;transform:none}
-#tempSaveBtn{position:absolute;right:14px;top:18px;
-  z-index:5;font-size:10.5px;font-weight:700;
-  padding:1px 8px;line-height:1.5}
-body.browser-open #titlebarBrowser{right:96px}
+#appTitleBar .titlebar-title{top:0;transform:none}
 /* Address bar me pura full URL: lamba URL ho to font
    chhota hokar poora dikhe, short/hostname nahi. */
 #addr{text-overflow:clip}
@@ -4421,13 +4414,13 @@ body.browser-open #titlebarBrowser{right:96px}
 /* Temp/Save switch (rn, 1.0.9): alag button nahi, ek
    hi chhota switch naam ke neeche right corner me.
    Ek tap Temp, dusra tap Save; chalu hissa green. */
-#tempSaveBtn{position:absolute;right:14px;top:18px;
+#tempSaveBtn{position:absolute;right:14px;top:17px;
   z-index:5;display:inline-flex;align-items:stretch;
-  padding:2px;gap:0;border:1px solid var(--border);
+  padding:1px;gap:0;border:1px solid var(--border);
   border-radius:999px;background:var(--tile);
   cursor:pointer;line-height:1}
-.temp-save-side{font-size:10px;font-weight:700;
-  color:var(--muted);padding:2px 8px;border-radius:999px}
+.temp-save-side{font-size:9.5px;font-weight:700;
+  color:var(--muted);padding:1px 7px;border-radius:999px}
 #tempSaveBtn.temp-on .temp-side,
 #tempSaveBtn.save-on .save-side{background:#22c55e;
   color:#052e16}
@@ -4448,7 +4441,6 @@ body.browser-open #titlebarBrowser{right:112px}
   font-size:13px;outline:none}
 .browser-settings-download{display:inline-flex;gap:8px;
   align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.browser-settings .temp-save-switch{position:static}
 .browser-settings-extensions{padding-top:4px}
 .ext-actions{display:inline-flex;align-items:center;
   gap:10px;flex:0 0 auto}
@@ -4572,3 +4564,41 @@ body.light #dashNoteText,body.light #dashOcrText{
   word-break:break-all}
 body.light #dashQrText{border-color:rgba(23,32,58,.18);
   background:rgba(23,32,58,.04);color:#17203A}
+
+/* Upar tab bar (rn, 1.0.9): Dashboard, Devices, AI,
+   Social, Files, Tools, Browser, Settings — aath tab
+   ek hi line me, wrap/cut nahi. Jagah kam ho to pehle
+   stats pills chhupein, tab kabhi na katein. */
+.titlebar-nav{flex:none;min-width:0}
+.titlebar-nav .dash-tabs{flex-wrap:nowrap;gap:2px;
+  padding:3px}
+.titlebar-nav .dash-tab{padding:6px 9px;font-size:12px;
+  white-space:nowrap}
+.titlebar-badges{flex:0 1 auto;overflow:hidden}
+@media (max-width:1180px){
+  .titlebar-stats{display:none!important}}
+@media (max-width:860px){
+  .titlebar-nav .dash-tab{padding:6px 6px;font-size:11px}
+  .titlebar-badge-e2ee{display:none}}
+/* Category grid: heading + tiles left panel me saaf
+   aligned, Dashboard par dono hidden. */
+.dash-shortcuts-sec{margin-top:2px}
+#dashControls.hidden,#dashCatTitle.hidden{display:none}
+
+/* Main Universal Search (rn, 1.0.9): E2EE pill ke
+   bagal titlebar me hi; Files me duplicate bar nahi. */
+.titlebar-search{display:flex;align-items:center;gap:5px;
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.13);
+  border-radius:999px;padding:4px 11px;
+  flex:0 1 200px;min-width:118px;pointer-events:auto}
+.titlebar-search input{background:transparent;border:0;
+  outline:0;color:#F1F5F9;font-size:12px;font-weight:600;
+  width:100%;min-width:0;padding:0}
+.titlebar-search input::placeholder{color:#94A3B8}
+body.light .titlebar-search{
+  background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.16)}
+body.light .titlebar-search input{color:#17203A}
+@media (max-width:760px){
+  #titlebarDeviceBadge{display:none}}

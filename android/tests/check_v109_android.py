@@ -33,6 +33,9 @@ browser = read("BrowserSection.kt")
 hub = read("Hub.kt")
 main = read("MainActivity.kt")
 tools = read("ToolsHubActivity.kt")
+pdftool = read("ToolsActivity.kt")
+imgtool = read("ImageToolActivity.kt")
+bottomnav = read("BottomNav.kt")
 manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
 gradle = (ROOT / "app/build.gradle").read_text()
 
@@ -176,7 +179,7 @@ check("QR phone tab no desktop ack",
 
 # Tools cards
 for title in ("Presentation Remote", "Phone Camera",
-              "Universal Search", "Notes", "Screenshot",
+              "Notes", "Screenshot",
               "OCR — Photo to Text", "QR Code"):
     check(f"Tools card {title}", title in tools)
 
@@ -215,6 +218,134 @@ check("DeepSeek off gates page read/insert",
 check("AI third-party cookies off",
       "setAcceptThirdPartyCookies(this, false)" in aivoice
       and "setAcceptThirdPartyCookies(view, true)" not in browser)
+
+
+# 13. Main tab bar: 8 tab ek hi bar mein, andar alag
+# category tab nahi (rn badlav)
+tab_keys = ("dashboard", "devices", "ai", "social",
+            "files", "tools", "browser", "settings")
+tab_names = ("Dashboard", "Devices", "AI", "Social",
+             "Files", "Tools", "Browser", "Settings")
+positions = [bottomnav.index(f'"{k}" to "{n}"')
+             for k, n in zip(tab_keys, tab_names)]
+check("main tab bar 8 tabs order",
+      positions == sorted(positions)
+      and len(set(positions)) == 8)
+check("tab bar scrollable, naam cut nahi",
+      "HorizontalScrollView" in bottomnav
+      and "ellipsize = null" in bottomnav
+      and "maxLines = 1" in bottomnav
+      and "smoothScrollTo" in bottomnav)
+check("no inner category tab row in hub",
+      "tabRow" not in tools and "tabBtns" not in tools
+      and '"devices" to "Devices"' not in tools)
+check("hub category main tab se aati hai",
+      'getStringExtra("category")' in tools
+      and "BottomNav.CATEGORIES" in tools
+      and "showCategory(key)" in tools)
+check("main category tab hub kholta hai",
+      "else -> openCategory(key)" in main
+      and '.putExtra("category", key)' in main)
+check("hub tab bar dashboard/browser/settings",
+      '"dashboard" -> goDashboard()' in tools
+      and '"browser" -> goMain("open_browser")' in tools
+      and '"settings" -> goMain("open_settings")' in tools)
+check("browser par tab bar+header hide rule waisa hi",
+      "val chromeVis = if (target == 2) View.GONE" in main
+      and "headerView?.visibility = chromeVis" in main
+      and "bottomNavHost?.visibility = chromeVis" in main)
+# Har category ka content sirf usi branch mein, ek baar
+branches = {}
+for key in ("devices", "ai", "social", "files"):
+    branches[key] = tools.index(f'"{key}" -> {{')
+branches["tools"] = tools.index("else -> { // tools")
+order = [branches[k] for k in
+         ("devices", "ai", "social", "files", "tools")]
+check("category branches order", order == sorted(order))
+category_cards = {
+    "devices": ("Find Phone", "Phone Camera",
+                "Presentation Remote", "Hotspot Data",
+                "Do Not Disturb"),
+    "ai": ("AI Chat", "Voice Control"),
+    "social": ("WhatsApp", "Instagram", "Facebook",
+               "Notifications"),
+    "files": ("Shelf", "Screenshot"),
+    "tools": ("QR Code", "OCR — Photo to Text", "Notes",
+              "PDF Tool", "Image Tool"),
+}
+bounds = order + [len(tools)]
+for i, (key, titles) in enumerate(category_cards.items()):
+    segment = tools[bounds[i]:bounds[i + 1]]
+    for title in titles:
+        check(f"{key} card {title} once",
+              segment.count(f'"{title}"') == 1
+              and tools.count(f'"{title}"') >= 1)
+check("no duplicate social card on Dashboard",
+      "socialCard" not in main)
+check("no duplicate AI row in header",
+      "aiVoiceRow" not in main)
+
+# 14. Save rule: disconnected gayab, Phone hamesha
+for name, src in (("PDF", pdftool), ("Image", imgtool)):
+    check(f"{name} save phone always",
+          "savePhoneBtn.visibility = View.VISIBLE" in src)
+    check(f"{name} save PC only connected",
+          "if (AppState.pcConnected) View.VISIBLE" in src
+          and "savePcBtn.visibility" in src)
+    check(f"{name} save Mac only connected",
+          "if (AppState.connected) View.VISIBLE" in src
+          and "saveMacBtn.visibility" in src)
+    check(f"{name} save repaint on connection change",
+          "AppState.addListener(saveConnListener)" in src
+          and "AppState.removeListener(saveConnListener)"
+          in src)
+check("Universal Search save connected only",
+      "dests.addAll(connectedDesktops())" in remote)
+check("Shelf send connected only",
+      "if (mac) View.VISIBLE else View.GONE" in main
+      and "if (pc) View.VISIBLE else View.GONE" in main)
+check("clipboard Send to Mac connected only",
+      "if (AppState.connected) headerBtns.addView(" in main)
+
+# 15. Universal Search: Encrypted bar ke bagal ek hi
+# main search; Files category / results screen me
+# duplicate search bar nahi (rn)
+check("encrypted bar + main search ek row me",
+      "End-to-End Encrypted" in main
+      and "encryptedSearchRow" in main
+      and 'hint = "Universal Search"' in main
+      and main.index("End-to-End Encrypted")
+          < main.index('hint = "Universal Search"'))
+check("main search query results ko jaati hai",
+      "openUniversalSearch" in main
+      and '.putExtra("query", q)' in main
+      and 'getStringExtra("query")' in remote
+      and "runSearch(query)" in remote)
+check("Files category me duplicate search nahi",
+      '"Universal Search"' not in tools
+      and 'remote("search")' not in tools)
+check("results screen me dusra search bar nahi",
+      "queryBox" not in remote)
+check("browser par search row bhi hide",
+      "encryptedSearchRow?.visibility = chromeVis"
+          in main)
+
+# 16. Temp/Save: notch-right ek hi chhota switch,
+# active green; purana settings-row design nahi (rn)
+check("Temp/Save ek hi switch notch-right",
+      browser.count("modeSwitchBtn = Button") == 1
+      and "topRow.addView(modeSwitchBtn)" in browser
+      and "setTempMode(!isTempMode())" in browser)
+check("Temp/Save active mode green",
+      'btn.text = if (temp) "Temp" else "Save"'
+          in browser
+      and '"#16A34A"' in browser
+      and "paintModeSwitch" in browser)
+check("purana Temp/Save design kahin nahi",
+      'row("Temp / Save"' not in browser
+      and "paintModeButtons" not in browser
+      and "tempBtn" not in browser
+      and "saveBtn" not in browser)
 
 print()
 if fails:

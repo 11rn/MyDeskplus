@@ -5,11 +5,12 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.TrafficStats
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
 import android.app.AlertDialog
-import android.widget.Button
 import android.widget.ImageView
 import android.widget.Toast
 import android.widget.LinearLayout
@@ -17,10 +18,16 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * Tools (v6.05 rn, Mac jaisa): PDF Tool + Image Tool ek
- * hi "Tools" ke andar. Dono tool offline aur disconnected
- * par bhi chalte hain — yahan sirf dono ke option hain,
- * asal kaam unki apni screen par pehle jaisa hi hai.
+ * Category screen (v1.0.9 rn): Devices / AI / Social /
+ * Files / Tools alag andar wale tab nahi hain — ye
+ * main tab bar ke hi tab hain (Dashboard, Devices, AI,
+ * Social, Files, Tools, Browser, Settings; BottomNav).
+ * Jo category tab dabaya, wahi content yahan khulta
+ * hai; dusra category tab dabane par content yahin
+ * badal jata hai. Har existing feature sirf ek
+ * category mein hai — duplicate nahi, gayab nahi.
+ * PDF/Image offline aur disconnected par bhi chalte
+ * hain.
  */
 class ToolsHubActivity : Activity() {
     private val bg: Int get() = AppTheme.bg(this@ToolsHubActivity)
@@ -105,9 +112,8 @@ class ToolsHubActivity : Activity() {
                             .setPositiveButton("OK", null)
                             .show()
                     } else when (cmd.kind) {
-                        VoiceKind.TOOLS -> Toast.makeText(
-                            this, "Tools khula hai",
-                            Toast.LENGTH_SHORT).show()
+                        VoiceKind.TOOLS ->
+                            showCategory("tools")
                         VoiceKind.PDF_TOOL ->
                             startActivity(Intent(this,
                                 ToolsActivity::class.java)
@@ -212,137 +218,132 @@ class ToolsHubActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    // Khuli hui category (main tab bar se aati hai).
+    private var category = "tools"
+    private lateinit var titleTv: TextView
+    private lateinit var content: LinearLayout
+    private lateinit var navHost: LinearLayout
+
+    private fun categoryTitle(key: String): String =
+        BottomNav.TABS.firstOrNull { it.first == key }
+            ?.second ?: "Tools"
+
+    // Main tab bar dobara banao taaki active category
+    // tab sahi highlight/scroll ho.
+    private fun paintNav() {
+        if (!::navHost.isInitialized) return
+        navHost.removeAllViews()
+        navHost.addView(BottomNav.build(this, category) { key ->
+            when (key) {
+                "dashboard" -> goDashboard()
+                "browser" -> goMain("open_browser")
+                "settings" -> goMain("open_settings")
+                else -> showCategory(key)
+            }
+        })
+    }
+
+    private fun remote(mode: String) {
+        startActivity(Intent(this,
+            RemoteToolsActivity::class.java)
+            .putExtra("mode", mode))
+    }
+
+    private fun fmtBytes(b: Long): String = when {
+        b < 0 -> "—"
+        b < 1024 * 1024 -> "%.1f KB".format(b / 1024.0)
+        b < 1024L * 1024 * 1024 ->
+            "%.1f MB".format(b / 1048576.0)
+        else -> "%.2f GB".format(b / 1073741824.0)
+    }
+
+    // Find Phone asal mein Mac/PC se ring hota hai;
+    // yahan wahi SyncService action test/stop ke liye.
+    private fun findPhoneDialog() {
+        AlertDialog.Builder(this, AppTheme.dialogTheme(this))
+            .setTitle("Find Phone")
+            .setMessage(
+                "Mac/PC se Find Phone dabane par ye phone " +
+                    "poori alarm volume par bajta hai, " +
+                    "chahe silent/DND ho. 60 second mein " +
+                    "apne aap band, ya notification / tap " +
+                    "se band. Yahan test ring bhi chala " +
+                    "sakte ho.")
+            .setPositiveButton("Ring this phone (test)") { _, _ ->
+                try {
+                    val i = Intent(this,
+                        SyncService::class.java)
+                        .setAction("find_phone")
+                    if (Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.O)
+                        startForegroundService(i)
+                    else startService(i)
+                } catch (_: Exception) {}
+            }
+            .setNegativeButton("Stop ringing") { _, _ ->
+                try {
+                    startService(Intent(this,
+                        SyncService::class.java)
+                        .setAction("find_phone_stop"))
+                } catch (_: Exception) {}
+            }
+            .setNeutralButton("Close", null)
+            .show()
+    }
+
+    // Hotspot data: asal mobile data hi dikhta hai
+    // (Android hotspot ka alag data nahi deta); yahi
+    // values connected Mac/PC ko report hoti hain.
+    private fun hotspotDialog() {
+        val rx = try { TrafficStats.getMobileRxBytes() }
+            catch (_: Exception) { -1L }
+        val tx = try { TrafficStats.getMobileTxBytes() }
+            catch (_: Exception) { -1L }
+        val total = if (rx >= 0 && tx >= 0) rx + tx else -1L
+        AlertDialog.Builder(this, AppTheme.dialogTheme(this))
+            .setTitle("Hotspot Data")
+            .setMessage(
+                "Mobile data since phone restart\n" +
+                    "Download: ${fmtBytes(rx)}\n" +
+                    "Upload: ${fmtBytes(tx)}\n" +
+                    "Total: ${fmtBytes(total)}\n\n" +
+                    "Hotspot se gaya data Android alag " +
+                    "nahi deta, isliye mobile data hi " +
+                    "asal value hai. Hotspot on/off, " +
+                    "aaj ka usage aur speed connected " +
+                    "Mac/PC par dikhta hai.")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppTheme.applyWindow(this@ToolsHubActivity)
+        // Main tab bar se jo category aayi wahi khule;
+        // galat/na aayi ho to Tools.
+        val wanted = intent.getStringExtra("category")
+        if (wanted in BottomNav.CATEGORIES)
+            category = wanted!!
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(20))
             setBackgroundColor(bg)
         }
-        col.addView(label("Tools", 26f, ink, true))
-        col.addView(label(
-            "PDF Tool and Image Tool — both work offline, " +
-                "even while disconnected.", 13f, muted).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(4) }
-        })
-        // AI Chat + Voice row (v1.0.9).
-        val aiRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(14) }
+        titleTv = label(categoryTitle(category), 26f,
+            ink, true)
+        col.addView(titleTv)
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        fun aiBtn(text: String, desc: String,
-                  click: () -> Unit) =
-            Button(this).apply {
-                this.text = text; isAllCaps = false
-                textSize = 14f
-                contentDescription = desc
-                setTextColor(ink)
-                background = rounded(card2, 14,
-                    AppTheme.stroke(this@ToolsHubActivity))
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                setOnClickListener { click() }
-            }
-        aiRow.addView(aiBtn("AI Chat",
-            "AI Chat — internet required") {
-            AiChat.show(this@ToolsHubActivity)
-        }.apply {
-            layoutParams =
-                LinearLayout.LayoutParams(0, -2, 1f)
-        })
-        aiRow.addView(aiBtn("\uD83C\uDFA4 Voice",
-            "Voice control — bolkar command do") {
-            startVoice()
-        }.apply {
-            layoutParams =
-                LinearLayout.LayoutParams(0, -2, 1f)
-                    .apply { leftMargin = dp(8) }
-        })
-        col.addView(aiRow)
-        col.addView(toolCard(R.drawable.pdf_symbol, "PDF Tool",
-            "Compress PDF to your Custom KB size") {
-            startActivity(Intent(this, ToolsActivity::class.java)
-                .putExtra("mode", "pdf"))
-        })
-        col.addView(toolCard(R.drawable.image_symbol, "Image Tool",
-            "Compress and resize images to Custom KB") {
-            startActivity(Intent(this,
-                ImageToolActivity::class.java))
-        })
-        // v1.0.9 naye Tools: connected Mac/PC ke saath.
-        col.addView(toolCard(
-            android.R.drawable.ic_media_play,
-            "Presentation Remote",
-            "Next / Previous / Start / Stop on the " +
-                "connected Mac/PC") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "presentation"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_camera,
-            "Phone Camera",
-            "Phone camera inside MyDesk on the " +
-                "connected Mac/PC (not a system webcam)") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "camera"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_search,
-            "Universal Search",
-            "Search files on Phone, Mac and PC " +
-                "together, with device and folder") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "search"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_edit,
-            "Notes",
-            "Notes sync with the connected Mac/PC " +
-                "over local network — no cloud") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "notes"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_agenda,
-            "OCR — Photo to Text",
-            "Read text from a photo on this phone; " +
-                "Copy saves it as a synced note") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "ocr"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_share,
-            "QR Code",
-            "Make a QR code, or scan one — links " +
-                "open inside MyDesk Browser") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "qr"))
-        })
-        col.addView(toolCard(
-            android.R.drawable.ic_menu_gallery,
-            "Screenshot",
-            "One-tap screenshot sent to the " +
-                "connected Mac/PC") {
-            startActivity(Intent(this,
-                RemoteToolsActivity::class.java)
-                .putExtra("mode", "screenshot"))
-        })
+        col.addView(content)
+        showCategory(category)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
         }
         // v1.0.5 (rn): upar wala section slide hokar aaye,
-        // neeche Dashboard/Tools fixed rahe (hile nahi).
+        // neeche tab bar fixed rahe (hile nahi).
         val contentScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -357,11 +358,167 @@ class ToolsHubActivity : Activity() {
             contentScroll.animate().translationX(0f)
                 .setDuration(220).start()
         }
-        root.addView(BottomNav.build(this, "tools",
-            onDashboard = { goDashboard() },
-            onTools = { },
-            onBrowser = { goMain("open_browser") },
-            onSettings = { goMain("open_settings") }))
+        navHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        root.addView(navHost)
+        paintNav()
         setContentView(root)
+    }
+
+    // Category ka content: main tab bar ke Devices / AI /
+    // Social / Files / Tools tab se badalta hai; andar
+    // alag category tab row nahi hai.
+    private fun showCategory(key: String) {
+        if (key !in BottomNav.CATEGORIES) return
+        category = key
+        if (::titleTv.isInitialized)
+            titleTv.text = categoryTitle(key)
+        paintNav()
+        if (!::content.isInitialized) return
+        content.removeAllViews()
+        when (key) {
+            "devices" -> {
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_call,
+                    "Find Phone",
+                    "Ring this phone from the " +
+                        "connected Mac/PC, even on " +
+                        "silent / DND") {
+                    findPhoneDialog() })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_camera,
+                    "Phone Camera",
+                    "Webcam: phone camera inside " +
+                        "MyDesk on the connected " +
+                        "Mac/PC (not a system webcam)") {
+                    remote("camera") })
+                content.addView(toolCard(
+                    android.R.drawable.ic_media_play,
+                    "Presentation Remote",
+                    "Next / Previous / Start / Stop " +
+                        "on the connected Mac/PC") {
+                    remote("presentation") })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_info_details,
+                    "Hotspot Data",
+                    "Mobile / hotspot data usage " +
+                        "and speed, reported to the " +
+                        "connected Mac/PC") {
+                    hotspotDialog() })
+                content.addView(toolCard(
+                    android.R.drawable.ic_lock_silent_mode,
+                    "Do Not Disturb",
+                    DndSync.statusText(this) +
+                        " — tap to open the switch " +
+                        "in Settings") {
+                    goMain("open_settings") })
+            }
+            "ai" -> {
+                content.addView(toolCard(
+                    android.R.drawable.ic_dialog_email,
+                    "AI Chat",
+                    "AI chat inside MyDesk — " +
+                        "internet required") {
+                    AiChat.show(this@ToolsHubActivity) })
+                content.addView(toolCard(
+                    android.R.drawable.ic_btn_speak_now,
+                    "Voice Control",
+                    "Bolkar command do — Dashboard, " +
+                        "Tools, Browser, Settings, " +
+                        "search aur tab") {
+                    startVoice() })
+            }
+            "social" -> {
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_share,
+                    "WhatsApp",
+                    "Tap par asal app khulega; app " +
+                        "na ho to website") {
+                    SocialLinks.open(
+                        this@ToolsHubActivity,
+                        SocialApp.WHATSAPP) })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_gallery,
+                    "Instagram",
+                    "Tap par asal app khulega; app " +
+                        "na ho to website") {
+                    SocialLinks.open(
+                        this@ToolsHubActivity,
+                        SocialApp.INSTAGRAM) })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_myplaces,
+                    "Facebook",
+                    "Tap par asal app khulega; app " +
+                        "na ho to website") {
+                    SocialLinks.open(
+                        this@ToolsHubActivity,
+                        SocialApp.FACEBOOK) })
+                content.addView(toolCard(
+                    android.R.drawable.ic_lock_idle_alarm,
+                    "Notifications",
+                    "WhatsApp / Instagram / Facebook " +
+                        "notifications — naam ke saath, " +
+                        "Reply jahan zinda ho") {
+                    SocialLinks.showNotifications(
+                        this@ToolsHubActivity) })
+            }
+            "files" -> {
+                // Universal Search yahan duplicate nahi
+                // (rn): woh Dashboard par End-to-End
+                // Encrypted bar ke bagal main search hai.
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_save,
+                    "Shelf",
+                    "Files and text shelf — " +
+                        "triple-shake se bhi khulta " +
+                        "hai") {
+                    goMain("open_drop") })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_gallery,
+                    "Screenshot",
+                    "One-tap screenshot sent to " +
+                        "the connected Mac/PC") {
+                    remote("screenshot") })
+            }
+            else -> { // tools
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_agenda,
+                    "QR Code",
+                    "Make a QR code, or scan one — " +
+                        "links open inside MyDesk " +
+                        "Browser") {
+                    remote("qr") })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_edit,
+                    "OCR — Photo to Text",
+                    "Read text from a photo on " +
+                        "this phone; Copy saves it " +
+                        "as a synced note") {
+                    remote("ocr") })
+                content.addView(toolCard(
+                    android.R.drawable.ic_menu_edit,
+                    "Notes",
+                    "Notes sync with the connected " +
+                        "Mac/PC over local network " +
+                        "— no cloud") {
+                    remote("notes") })
+                content.addView(toolCard(
+                    R.drawable.pdf_symbol, "PDF Tool",
+                    "Compress PDF to your Custom " +
+                        "KB size — works offline") {
+                    startActivity(Intent(this,
+                        ToolsActivity::class.java)
+                        .putExtra("mode", "pdf")) })
+                content.addView(toolCard(
+                    R.drawable.image_symbol,
+                    "Image Tool",
+                    "Compress and resize images " +
+                        "to Custom KB — works " +
+                        "offline") {
+                    startActivity(Intent(this,
+                        ImageToolActivity::class.java)) })
+            }
+        }
     }
 }

@@ -1652,6 +1652,10 @@ async function pollState() {
   pollInFlight = false;
   // Send Tab buttons sirf connected device ke dikhein.
   paintSendTabButtons();
+  // Save buttons bhi wahi rule (rn): disconnected ka
+  // option gayab, apna device hamesha.
+  if (typeof paintSaveButtons === 'function')
+    paintSaveButtons();
   // Dusre device se aaya tab: Browser section khule aur
   // wahi page load ho (seq se ek hi baar; purana atka tab
   // app dobara khulne par phir nahi khulega).
@@ -2902,8 +2906,7 @@ renderShortcuts();
 // Save = data bacha rahe. Setting saved rehti hai.
 function paintTempSave() {
   const temp = settings.browserDataMode === 'temp';
-  for (const b of [$('#tempSaveBtn'),
-                   $('#browserSettingsTempSave')]) {
+  for (const b of [$('#tempSaveBtn')]) {
   if (!b) continue;
   // Ek hi chhota switch: ek tap Temp, dusra tap Save;
   // jo chalu hai wo hissa green dikhta hai.
@@ -2926,9 +2929,8 @@ async function toggleTempSave() {
   $('#browserStatus').textContent = m;
   status(m);
 }
-for (const b of [$('#tempSaveBtn'),
-                 $('#browserSettingsTempSave')])
-  if (b) b.onclick = toggleTempSave;
+const tempSaveBtnEl = $('#tempSaveBtn');
+if (tempSaveBtnEl) tempSaveBtnEl.onclick = toggleTempSave;
 paintTempSave();
 function faviconFor(url, saved) {
   if (saved && /^https?:\/\//i.test(saved)) return saved;
@@ -3634,6 +3636,14 @@ function voiceCommandFor(raw) {
     return { action: 'pdf-tool' };
   if (/image tool|photo tool|इमेज टूल/.test(t))
     return { action: 'image-tool' };
+  if (/devices|device tab|डिवाइस/.test(t))
+    return { action: 'devices' };
+  if (/social|सोशल/.test(t))
+    return { action: 'social' };
+  if (/files|file tab|फाइल/.test(t))
+    return { action: 'files' };
+  if (/^ai( tab)?$|एआई टैब/.test(t))
+    return { action: 'ai' };
   if (/dashboard|home|डैशबोर्ड|होम/.test(t))
     return { action: 'dashboard' };
   if (/tools|टूल्स|टूल/.test(t))
@@ -3674,6 +3684,18 @@ function runVoiceCommand(cmd, heard) {
     case 'tools':
       click('#dashTabTools');
       voiceStatus('Tools open ✓'); break;
+    case 'devices':
+      click('#dashTabDevices');
+      voiceStatus('Devices open ✓'); break;
+    case 'ai':
+      click('#dashTabAi');
+      voiceStatus('AI open ✓'); break;
+    case 'social':
+      click('#dashTabSocial');
+      voiceStatus('Social open ✓'); break;
+    case 'files':
+      click('#dashTabFiles');
+      voiceStatus('Files open ✓'); break;
     case 'browser':
       click('#dashTabBrowser');
       voiceStatus('Browser open ✓'); break;
@@ -4911,6 +4933,43 @@ let toolsMode = 'pdf', toolsOperation = 'pdf-compress', toolsFiles = [];
 // v4.13 (rn): clickable side-by-side options (dropdown nahi).
 let toolsSaveFormatVal = 'pdf';
 let toolsPendingId = '';
+// Save buttons rule (rn, 1.0.9): Save to Phone/Mac/PC me
+// jo device connected na ho uska option pura gayab
+// (grey/disabled nahi); sirf connected device + apna
+// device (Mac par Mac, Windows par PC) hamesha dikhe.
+// PDF/Image dono tools par yahi. Peer (dusra computer)
+// ka save backend me hai hi nahi — tool-save sirf
+// phone/local leta hai, isliye peer ka jhootha button
+// nahi banaya; Universal Search me peer save pehle se
+// sirf connected par dikhta hai.
+function paintSaveButtons() {
+  const phoneOn = !!(state && state.connected);
+  const win = /windows/i.test(navigator.userAgent || '') ||
+    !!(state && state.computer &&
+       state.computer.platform === 'windows');
+  const pairs = [
+    ['#toolsSaveMacBtn', '#toolsSavePhoneBtn',
+      typeof toolsPendingId !== 'undefined' &&
+        !!toolsPendingId],
+    ['#imageToolSaveMacBtn', '#imageToolSavePhoneBtn',
+      typeof imageToolPendingId !== 'undefined' &&
+        !!imageToolPendingId],
+  ];
+  for (const [ownSel, phoneSel, ready] of pairs) {
+    const own = $(ownSel), phone = $(phoneSel);
+    if (own) {
+      own.classList.remove('hidden');
+      own.innerHTML = '<span class="save-sym" ' +
+        'aria-hidden="true">💻</span> Save to ' +
+        (win ? 'PC' : 'Mac');
+      own.disabled = !ready;
+    }
+    if (phone) {
+      phone.classList.toggle('hidden', !phoneOn);
+      phone.disabled = !ready;
+    }
+  }
+}
 // v4.16 (rn): protected PDF preview lock screen se unlock;
 // wahi password Compress mein use hota hai,
 // neeche alag Password bar nahi.
@@ -4945,10 +5004,9 @@ function openToolsPanel() {
   showToolsPreview([]);
   $('#toolsStatus').textContent = '';
   toolsPendingId = '';
-  // v4.15 (rn): Save to Mac/Phone sabse bottom hamesha show;
-  // Target KB prefilled nahi, blank.
-  $('#toolsSaveMacBtn').disabled = true;
-  $('#toolsSavePhoneBtn').disabled = true;
+  // Save rule (rn): apna device hamesha, Phone sirf
+  // connected ho tabhi; Target KB blank.
+  paintSaveButtons();
   $('#toolsTargetKb').value = '';
   toolsProtected = false; toolsUnlockedPassword = '';
   toolsUnlockedFile = null; $('#toolsUnlockPassword').value = '';
@@ -4958,8 +5016,7 @@ function openToolsPanel() {
 function selectToolOperation(op) {
   toolsOperation = op;
   toolsPendingId = '';
-  $('#toolsSaveMacBtn').disabled = true;
-  $('#toolsSavePhoneBtn').disabled = true;
+  paintSaveButtons();
   paintToolFields();
 }
 function estimatedPdfSize(bytes, quality) {
@@ -5004,8 +5061,7 @@ function paintToolFields() {
 function toolsInvalidatePending() {
   if (!toolsPendingId) return;
   toolsPendingId = '';
-  $('#toolsSaveMacBtn').disabled = true;
-  $('#toolsSavePhoneBtn').disabled = true;
+  paintSaveButtons();
   $('#toolsStatus').textContent =
     'Settings changed — press Compress again';
 }
@@ -5165,8 +5221,7 @@ $('#toolsRunBtn').onclick = async () => {
       targetExact: toolsOperation === 'pdf-compress',
     });
     toolsPendingId = result.pendingId || '';
-    $('#toolsSaveMacBtn').disabled = !toolsPendingId;
-    $('#toolsSavePhoneBtn').disabled = !toolsPendingId;
+    paintSaveButtons();
     // v4.15 (rn): Save buttons ke neeche Ready text nahi;
     // before/after size upar preview ke neeche size-row mein.
     st.textContent = '';
@@ -5188,6 +5243,15 @@ $('#toolsRunBtn').onclick = async () => {
 async function saveToolsPending(destination) {
   const st = $('#toolsStatus');
   if (!toolsPendingId) return;
+  // Disconnected device ka option hai hi nahi; phir bhi
+  // purana click aa jaye to save mat bhejo.
+  if (destination === 'phone' &&
+      !(state && state.connected)) {
+    paintSaveButtons();
+    st.textContent = 'Phone is not connected — ' +
+      'connect it first, then Save to Phone will show.';
+    return;
+  }
   $('#toolsSaveMacBtn').disabled = true;
   $('#toolsSavePhoneBtn').disabled = true;
   try {
@@ -5199,8 +5263,9 @@ async function saveToolsPending(destination) {
   } catch (e) {
     st.textContent = e.message;
   } finally {
-    $('#toolsSaveMacBtn').disabled = false;
-    $('#toolsSavePhoneBtn').disabled = false;
+    // Pending bacha ho (error) tabhi dobara enable;
+    // success par disabled hi rahe, dobara save nahi.
+    paintSaveButtons();
   }
 }
 $('#toolsSaveMacBtn').onclick = () => saveToolsPending('mac');
@@ -5325,8 +5390,7 @@ function imageToolAfterKb() {
 function imageToolInvalidatePending() {
   if (!imageToolPendingId) return;
   imageToolPendingId = '';
-  $('#imageToolSaveMacBtn').disabled = true;
-  $('#imageToolSavePhoneBtn').disabled = true;
+  paintSaveButtons();
   $('#imageToolStatus').textContent =
     'Settings changed — press Compress again';
 }
@@ -5409,8 +5473,7 @@ function imageToolShowFile(file, keepOriginal) {
   $('#imageToolCropBtn').disabled = true;
   $('#imageToolCropResetBtn').disabled =
     !imageToolOriginalFile || file === imageToolOriginalFile;
-  $('#imageToolSaveMacBtn').disabled = true;
-  $('#imageToolSavePhoneBtn').disabled = true;
+  paintSaveButtons();
   if (file) {
     const img = $('#imageToolPreview');
     img.onload = () => {
@@ -5601,8 +5664,7 @@ $('#imageToolCompressBtn').onclick = async () => {
           f.toLowerCase().endsWith(wantExt)))
       throw new Error('Save format mismatch — try again');
     imageToolPendingId = result.pendingId || '';
-    $('#imageToolSaveMacBtn').disabled = !imageToolPendingId;
-    $('#imageToolSavePhoneBtn').disabled = !imageToolPendingId;
+    paintSaveButtons();
     st.textContent = '';
     if (result.size) $('#imageToolAfter').textContent =
       'After ' + formatToolSize(result.size);
@@ -5611,15 +5673,25 @@ $('#imageToolCompressBtn').onclick = async () => {
 };
 async function saveImageToolPending(destination) {
   if (!imageToolPendingId) return;
+  if (destination === 'phone' &&
+      !(state && state.connected)) {
+    paintSaveButtons();
+    $('#imageToolStatus').textContent =
+      'Phone is not connected — connect it first, ' +
+      'then Save to Phone will show.';
+    return;
+  }
+  $('#imageToolSaveMacBtn').disabled = true;
+  $('#imageToolSavePhoneBtn').disabled = true;
   try {
     const result = await post('/api/local/tool-save',
       { pendingId: imageToolPendingId, destination });
     imageToolPendingId = '';
-    $('#imageToolSaveMacBtn').disabled = true;
-    $('#imageToolSavePhoneBtn').disabled = true;
     $('#imageToolStatus').textContent = result.message || 'Saved';
   } catch (err) {
     $('#imageToolStatus').textContent = err.message;
+  } finally {
+    paintSaveButtons();
   }
 }
 $('#imageToolSaveMacBtn').onclick = () => saveImageToolPending('mac');
@@ -5648,7 +5720,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       settingsPageEl.parentElement !== windowAreaEl)
     windowAreaEl.appendChild(settingsPageEl);
   let dashDevice = 'phone';        // 'phone' | 'pc'
-  let dashTab = 'dash';            // 'dash' | 'tools'
+  // Upar tab bar (rn): Dashboard, Devices, AI, Social,
+  // Files, Tools, Browser, Settings. Category tabs
+  // andar alag nahi — har tab apni category khole,
+  // har feature sirf ek category me, duplicate nahi.
+  let dashTab = 'dash';
+  let dashCat = '';  // '' = Dashboard (koi tile nahi)
   // v4.33 (rn): TM hamesha selected device ka; Mac TM
   // sirf 'Mac Task Manager' button se, device reselect
   // karte hi wapas usi device ka TM.
@@ -5720,34 +5797,47 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     return Math.floor(s / 86400) + ' day ago';
   };
 
-  // ---- tabs: Dashboard / Tools (PDF + Image ek tab) ----
-  function dashShowTab(tab) {
-    dashTab = tab;
-    $('#dashTabDash').classList.toggle('on', tab === 'dash');
-    $('#dashTabTools').classList.toggle('on', tab === 'tools');
-    $('#dashViewDash').classList.toggle('hidden',
-      tab !== 'dash');
-    $('#dashViewTools').classList.toggle('hidden',
-      tab !== 'tools');
-    const fmtHead = $('#dashFmtHead');
-    if (fmtHead) fmtHead.classList.toggle('hidden',
-      tab !== 'tools');
+  // ---- upar wale tabs: Dashboard / Devices / AI /
+  // Social / Files / Tools (Browser/Settings neeche) ----
+  const DASH_CATS = { devices: 'Devices', ai: 'AI',
+    social: 'Social', files: 'Files', tools: 'Tools' };
+  const DASH_TAB_IDS = { dash: '#dashTabDash',
+    devices: '#dashTabDevices', ai: '#dashTabAi',
+    social: '#dashTabSocial', files: '#dashTabFiles',
+    tools: '#dashTabTools' };
+  function dashPaintTabOn() {
+    for (const [tab, sel] of Object.entries(DASH_TAB_IDS))
+      $(sel)?.classList.toggle('on', dashTab === tab);
   }
-  // Tabs ab E2E wali titlebar line me hain (rn 1.0.8),
-  // isliye Browser/Settings kahin se bhi tap ho to pehle
-  // home (dashboard) par wapas, phir wahi tab.
-  $('#dashTabDash').onclick = () => {
-    if (currentPage !== 'home') showPage('home');
-    dashShowTab('dash');
-  };
-  $('#dashTabTools').onclick = () => {
-    if (currentPage !== 'home') showPage('home');
-    dashShowTab('tools');
-  };
-  // Browser teesra tab (rn, 1.0.9): Dashboard, Tools,
-  // Browser — E2E line par, gear apni jagah. Browser
-  // usi window ke right section me khulta hai (Mac + PC
-  // dono), left shortcuts me duplicate nahi hai.
+  function dashShowTab(tab) {
+    dashTab = DASH_TAB_IDS[tab] ? tab : 'dash';
+    dashCat = DASH_CATS[dashTab] || '';
+    dashPaintTabOn();
+    // Category grid Dashboard wale view me hi (left
+    // panel + right window area); Tools me PDF/Image
+    // tile dabane par tools view khulta hai
+    // (dashOpenTool), QR/OCR/Notes yahin overlay me.
+    $('#dashViewDash').classList.remove('hidden');
+    $('#dashViewTools').classList.add('hidden');
+    $('#dashFmtHead')?.classList.add('hidden');
+    const title = $('#dashCatTitle');
+    if (title) {
+      title.textContent = DASH_CATS[dashTab] || '';
+      title.classList.toggle('hidden', !dashCat);
+    }
+    $('#dashControls')?.classList.toggle('hidden',
+      !dashCat);
+    dashSig = ''; dashPaint();
+  }
+  for (const [tab, sel] of Object.entries(DASH_TAB_IDS)) {
+    const el = $(sel);
+    if (el) el.onclick = () => {
+      if (currentPage !== 'home') showPage('home');
+      dashShowTab(tab);
+    };
+  }
+  // Browser tab (rn): usi window ke right section me
+  // khulta hai, category grid me duplicate nahi hai.
   const dashTabBrowserEl = $('#dashTabBrowser');
   if (dashTabBrowserEl) dashTabBrowserEl.onclick = () => {
     dashShowTab('dash');
@@ -5762,12 +5852,17 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     const st = $('#dashTabSettings');
     if (st) st.classList.toggle('on',
       currentPage === 'settings');
-    if (inBrowser || currentPage === 'settings') {
-      $('#dashTabDash')?.classList.remove('on');
-      $('#dashTabTools')?.classList.remove('on');
-    }
+    if (inBrowser || currentPage === 'settings')
+      for (const sel of Object.values(DASH_TAB_IDS))
+        $(sel)?.classList.remove('on');
+    else dashPaintTabOn();
   }, 500);
   const dashOpenTool = (which) => {
+    dashTab = 'tools'; dashCat = 'tools';
+    dashPaintTabOn();
+    $('#dashViewDash').classList.add('hidden');
+    $('#dashViewTools').classList.remove('hidden');
+    $('#dashFmtHead')?.classList.remove('hidden');
     $('#dashToolPdfBtn').classList.toggle('on',
       which === 'pdf');
     $('#dashToolImgBtn').classList.toggle('on',
@@ -6529,19 +6624,27 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     const el = $('#dashSearchStatus');
     if (el) el.textContent = m;
   }
+  // Main Universal Search bar upar E2EE pill ke bagal
+  // hai (rn); Files category me duplicate search bar /
+  // tile nahi. Enter = Files tab + results sheet.
   function dashOpenSearch() {
+    if (currentPage !== 'home') showPage('home');
+    dashShowTab('files');
     $('#dashSearchOverlay').classList.remove('hidden');
-    setTimeout(() => $('#dashSearchInput')?.focus(), 50);
+    setTimeout(() =>
+      $('#titlebarSearchInput')?.focus(), 50);
   }
   async function dashRunSearch() {
     if (dashSearchBusy) return;
-    const query = $('#dashSearchInput').value.trim();
+    const query =
+      ($('#titlebarSearchInput')?.value || '').trim();
+    dashOpenSearch();
     if (!query) {
-      dashSearchStatus('Type a file name to search.');
+      dashSearchStatus('Type a file name in the search ' +
+        'bar at the top, then press Enter.');
       return;
     }
     dashSearchBusy = true;
-    $('#dashSearchBtn').disabled = true;
     dashSearchStatus('Searching this computer, phone ' +
       'and the other computer…');
     $('#dashSearchResults').innerHTML = '';
@@ -6557,7 +6660,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       dashSearchStatus(e.message);
     } finally {
       dashSearchBusy = false;
-      $('#dashSearchBtn').disabled = false;
     }
   }
   function dashPaintSearch(r) {
@@ -6668,10 +6770,10 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       }
     }
   }
-  $('#dashSearchBtn').onclick = dashRunSearch;
-  $('#dashSearchInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') dashRunSearch();
-  });
+  $('#titlebarSearchInput')
+    ?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') dashRunSearch();
+    });
 
   // Notes sync section.
   let dashNoteId = '';
@@ -7078,109 +7180,210 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     }
   };
 
-  // ---- controls grid ----
+  // ---- category info sheet: Presentation Remote /
+  // Hotspot Data / Do Not Disturb. Ye phone se chalte
+  // hain; desktop par asal halat + saaf raasta dikhe,
+  // jhootha on/off control nahi. ----
+  function dashInfo(title, body, statusText) {
+    $('#dashInfoTitle').textContent = title;
+    $('#dashInfoBody').textContent = body;
+    $('#dashInfoStatus').textContent = statusText || '';
+    $('#dashInfoOverlay').classList.remove('hidden');
+  }
+  function dashOpenPresentation() {
+    const on = !!(state && state.connected);
+    dashInfo('📽️ Presentation Remote',
+      'Control the presentation on this computer from ' +
+      'your phone. Open Presentation Remote in MyDesk ' +
+      'Plus on the phone — Next slide, Previous slide, ' +
+      'Start and Stop work here. Keep the presentation ' +
+      'open on this computer first.',
+      on ? 'Phone connected ✓ — open Presentation ' +
+        'Remote on the phone.'
+        : 'Phone is not connected — connect the phone ' +
+          'first (link symbol beside the phone name, ' +
+          'then Allow on the phone).');
+  }
+  function dashOpenHotspot() {
+    const hs = (state && state.hotspot) || {};
+    const used = hs.dataUsedBytes != null
+      ? fmtBytes(hs.dataUsedBytes) : '';
+    const down = hs.downBps != null
+      ? fmtBps(hs.downBps) : '';
+    const up = hs.upBps != null ? fmtBps(hs.upBps) : '';
+    const live = !!(state && state.connected &&
+      hs.hasData && (used || down || up));
+    dashInfo('📶 Hotspot Data',
+      'Data used through your phone hotspot and the ' +
+      'live speed, as reported by the phone. The same ' +
+      'line also shows under the phone card on the left.',
+      live ? 'Hotspot' + (hs.on === false ? ' (off)' : '') +
+          (used ? ' · ' + used + ' used' : '') +
+          (down || up ? ' · ↓' + (down || '—') +
+            ' ↑' + (up || '—') : '')
+        : (hs.note || 'No hotspot data yet — connect ' +
+          'the phone and turn its hotspot on; only real ' +
+          'numbers from the phone are shown.'));
+  }
+  function dashOpenDnd() {
+    const raw = state && (state.dnd ??
+      (state.phone && (state.phone.dnd ??
+        state.phone.doNotDisturb)));
+    dashInfo('🔕 Do Not Disturb',
+      'Do Not Disturb is set on the phone and syncs to ' +
+      'your devices. Turn it on or off in MyDesk Plus ' +
+      'on the phone (Settings > Do Not Disturb); this ' +
+      'computer follows the phone.',
+      typeof raw === 'boolean'
+        ? 'Phone Do Not Disturb is ' +
+          (raw ? 'ON' : 'OFF') + ' now.'
+        : 'No Do Not Disturb state received from the ' +
+          'phone yet — connect the phone, then set it ' +
+          'there.');
+  }
+  // AI Chat tile: Browser khule, phir wahi AI Chat
+  // button chale (full-screen gate ka saaf message
+  // Browser me dikhega). Feature ek hi hai.
+  function dashOpenAiChat() {
+    if (currentPage !== 'browser')
+      $('#dashTabBrowser')?.click();
+    const btn = $('#deepseekBtn');
+    if (btn && !btn.classList.contains('hidden'))
+      btn.click();
+    else dashToast('AI Chat is off — turn it on in ' +
+      'Browser Settings > AI Chat (DeepSeek).');
+  }
+
+  // ---- controls grid: har feature sirf ek category me.
+  // Dashboard tab par grid hi nahi (duplicate nahi). ----
   function dashControls() {
+    // Sab category me common entry: AI + Tools ke
+    // PDF/Image + Devices ke phone-wale feature.
+    const common = [
+      { cat: 'ai', i: '🤖', l: 'AI Chat',
+        fn: dashOpenAiChat },
+      { cat: 'ai', i: '🎙️', l: 'Voice Control',
+        fn: () => $('#voiceCmdBtn')?.click() },
+      { cat: 'tools', i: '📄', l: 'PDF Tool',
+        fn: () => dashOpenTool('pdf') },
+      { cat: 'tools', i: '🖼️', l: 'Image Tool',
+        fn: () => dashOpenTool('img') },
+      { cat: 'devices', i: '📽️',
+        l: 'Presentation Remote',
+        fn: dashOpenPresentation },
+      { cat: 'devices', i: '📶', l: 'Hotspot Data',
+        fn: dashOpenHotspot },
+      { cat: 'devices', i: '🔕', l: 'Do Not Disturb',
+        fn: dashOpenDnd },
+    ];
+    const social = socialShortcutControls()
+      .map((c) => ({ ...c, cat: 'social' }));
     if (dashDevice === 'pc') {
-      // Extend PC nahi (rn). PC connected nahi — sab honest
-      // offline, click par saaf message.
-      // v4.26 (rn): Lock/Unlock ek hi toggle, naam state se.
-      // PC connected nahi — state pata nahi, naam Lock.
-      // v4.33 (rn): Sleep dashboard se gaya; Lock ka
-      // context saaf — Lock PC.
+      // Extend PC nahi (rn). PC connected nahi — sab
+      // honest offline, click par saaf message.
+      // Lock/Unlock ek hi toggle; Sleep gaya (rn).
       const pcList = [
-        ['📁', 'Send Files'],
-        ['🔒', 'Lock ' + dashPeerShort()],
-        ['🔊', 'Volume'], ['🔇', 'Mute'],
-        ['⏻', 'Shutdown'], ['🔄', 'Restart'],
-        // Change 26 (rn): Windows PC selected controls me
-        // Task Manager tile nahi — neeche wala Task
-        // Manager section waisa hi rehta hai.
-      ].map(([i, l]) => ({ i, l, dis: true, fn: pcOffline }));
+        ['📁', 'Send Files', 'files'],
+        ['🔒', 'Lock ' + dashPeerShort(), 'devices'],
+        ['🔊', 'Volume', 'devices'],
+        ['🔇', 'Mute', 'devices'],
+        ['⏻', 'Shutdown', 'devices'],
+        ['🔄', 'Restart', 'devices'],
+        // Task Manager tile nahi (rn) — woh section
+        // apni jagah rehta hai.
+      ].map(([i, l, cat]) =>
+        ({ i, l, cat, dis: true, fn: pcOffline }));
       // Shelf is machine ka apna hai (rn, 1.0.9): peer
-      // connected ho ya na ho, Mac aur PC dono par
-      // chale. Shelf Settings se off ho to shortcut
-      // hi hide. Browser upar teesra tab hai, left
-      // shortcuts me duplicate nahi.
+      // connected ho ya na ho chale; Settings se off
+      // ho to shortcut hi hide.
       if (!(settings && settings.shelfOn === false))
-        pcList.push({ i: '🗂️', l: 'Shelf',
+        pcList.push({ cat: 'files', i: '🗂️', l: 'Shelf',
           fn: () => dashAction('shelf') });
-      // Social web is machine ka apna hai — PC connected
-      // ho ya na ho, shortcut chale.
-      pcList.push(...socialShortcutControls());
-      // v1.0.9: Search/Notes/OCR is machine par hamesha;
-      // Find Phone sirf phone connected ho tabhi dikhe;
-      // Screenshot sirf koi device connected ho tabhi.
+      pcList.push(...social);
+      // Search/Notes/OCR/QR is machine par hamesha;
+      // Find Phone + Phone Camera sirf phone connected
+      // par; Screenshot sirf koi device connected ho.
       pcList.push(
-        { i: '🔍', l: 'Search Files', fn: dashOpenSearch },
-        { i: '📝', l: 'Notes', fn: dashOpenNotes },
-        { i: '🔤', l: 'OCR', fn: dashOpenOcr },
-        { i: '⬛', l: 'QR Code', fn: dashOpenQr },
+        { cat: 'tools', i: '📝', l: 'Notes',
+          fn: dashOpenNotes },
+        { cat: 'tools', i: '🔤', l: 'OCR',
+          fn: dashOpenOcr },
+        { cat: 'tools', i: '⬛', l: 'QR Code',
+          fn: dashOpenQr },
       );
       if (state && state.connected)
-        pcList.push({ i: '🔔', l: state.findPhone &&
-            state.findPhone.ringing
-            ? 'Stop Ringing' : 'Find Phone',
-          fn: dashFindPhone });
+        pcList.push(
+          { cat: 'devices', i: '🔔',
+            l: state.findPhone && state.findPhone.ringing
+              ? 'Stop Ringing' : 'Find Phone',
+            fn: dashFindPhone },
+          { cat: 'devices', i: '📷', l: 'Phone Camera',
+            fn: dashPhoneCamStart });
       if ((state && state.connected) ||
           (state && state.pcConnected))
-        pcList.push({ i: '📸', l: 'Screenshot',
-          fn: dashOpenScreenshot });
-      return pcList;
+        pcList.push({ cat: 'files', i: '📸',
+          l: 'Screenshot', fn: dashOpenScreenshot });
+      return [...pcList, ...common]
+        .filter((c) => c.cat === dashCat);
     }
     const off = !(state && state.connected);
-    return [
-      { i: '📁', l: 'Send Files', dis: off,
-        fn: dashSendFiles },
-      { i: '📷', l: 'Camera', dis: off, fn: dashCamera },
-      { i: '📞', l: 'Recent Call', dis: off, fn: () => {
+    const phoneList = [
+      { cat: 'files', i: '📁', l: 'Send Files',
+        dis: off, fn: dashSendFiles },
+      { cat: 'devices', i: '📷', l: 'Camera',
+        dis: off, fn: dashCamera },
+      { cat: 'devices', i: '📞', l: 'Recent Call',
+        dis: off, fn: () => {
           if (needPhone()) return;
           setDialMode('dial');
           dashRequestPhoneContacts();
           dashPaintFavContacts(true);
         } },
-      { i: '📋', l: 'Clipboard', dis: off,
-        fn: dashOpenClipboard },
-      { i: '🔔', l: 'Notifications', dis: off,
-        fn: dashOpenNotifications },
-      // v4.33 (rn): Phone Screen entry Mac dashboard se
-      // gaya. Desktop Mode / second monitor isse alag hai,
-      // woh band nahi hua.
-      { i: '📁', l: 'Phone Storage', dis: off, fn: () => {
+      { cat: 'files', i: '📋', l: 'Clipboard',
+        dis: off, fn: dashOpenClipboard },
+      { cat: 'devices', i: '🔔', l: 'Notifications',
+        dis: off, fn: dashOpenNotifications },
+      // Phone Screen entry gaya (rn); Desktop Mode /
+      // second monitor isse alag, band nahi hue.
+      { cat: 'files', i: '📁', l: 'Phone Storage',
+        dis: off, fn: () => {
           if (needPhone()) return;
           closePhonePanels(); openStorage(''); } },
-      // Change 23 (rn): Desktop Mode mobile wale option
-      // ke andar. Guide/setup ke liye connected hona zaroori
-      // nahi — adb raasta alag hai, panel saaf batata hai.
-      { i: '🖥️', l: 'Desktop Mode',
+      { cat: 'devices', i: '🖥️', l: 'Desktop Mode',
         fn: dashOpenDesktopMode },
-      // Shelf (rn, 1.0.9): phone connected ho ya na ho
-      // khule; Settings se off ho to shortcut hide.
+      { cat: 'devices', i: '🎵', l: 'Media',
+        dis: off, fn: () => dashAction('media-control') },
+      { cat: 'devices', i: '🖥️', l: 'Second Monitor',
+        dis: off,
+        fn: () => dashAction('second-monitor') },
+      // Shelf: phone connected ho ya na ho khule;
+      // Settings se off ho to shortcut hide.
       ...(!(settings && settings.shelfOn === false)
-        ? [{ i: '🗂️', l: 'Shelf',
+        ? [{ cat: 'files', i: '🗂️', l: 'Shelf',
             fn: () => dashAction('shelf') }]
         : []),
-      // WhatsApp/Instagram/Facebook web (rn, 1.0.9):
-      // phone connected ho ya na ho khule; unke phone
-      // notification Notification History me aate hain.
-      ...socialShortcutControls(),
-      // v1.0.9 (rn): Find Phone sirf connected par dikhe
-      // (na ho to hide); ringing par wahi Stop Ringing.
-      ...(!off ? [{ i: '🔔', l: state.findPhone &&
-            state.findPhone.ringing
+      ...social,
+      // Find Phone sirf connected par dikhe (rn);
+      // ringing par wahi Stop Ringing.
+      ...(!off ? [{ cat: 'devices', i: '🔔',
+          l: state.findPhone && state.findPhone.ringing
             ? 'Stop Ringing' : 'Find Phone',
           fn: dashFindPhone }] : []),
-      { i: '📷', l: 'Phone Camera', dis: off,
-        fn: dashPhoneCamStart },
-      { i: '🔍', l: 'Search Files', fn: dashOpenSearch },
-      { i: '📝', l: 'Notes', fn: dashOpenNotes },
-      { i: '🔤', l: 'OCR', fn: dashOpenOcr },
-      { i: '⬛', l: 'QR Code', fn: dashOpenQr },
+      { cat: 'devices', i: '📷', l: 'Phone Camera',
+        dis: off, fn: dashPhoneCamStart },
+      { cat: 'tools', i: '📝', l: 'Notes',
+        fn: dashOpenNotes },
+      { cat: 'tools', i: '🔤', l: 'OCR',
+        fn: dashOpenOcr },
+      { cat: 'tools', i: '⬛', l: 'QR Code',
+        fn: dashOpenQr },
       ...((!off || (state && state.pcConnected))
-        ? [{ i: '📸', l: 'Screenshot',
+        ? [{ cat: 'files', i: '📸', l: 'Screenshot',
             fn: dashOpenScreenshot }] : []),
-      // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
-      // apne sahi context mein rehte hain.
+      // Lock Phone gaya (rn).
     ];
+    return [...phoneList, ...common]
+      .filter((c) => c.cat === dashCat);
   }
 
 
@@ -7195,6 +7398,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     'dashPhoneCamOverlay', 'dashSearchOverlay',
     'dashNotesOverlay', 'dashOcrOverlay',
     'dashShotOverlay', 'dashQrOverlay',
+    'dashInfoOverlay',
     'dashDesktopOverlay', 'dashCallOverlay',
     'storageModal', 'mediaSection', 'notifCard',
     'page-browser', 'page-settings'];
@@ -7512,7 +7716,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       : 'Not connected';
     const clipOn = !!(settings && settings.clipboardSync);
     const pcSt = (state && state.pc) || {};
-    const sig = [dashDevice, showPhone, showPc,
+    const sig = [dashDevice, dashCat, showPhone, showPc,
       dashIsWindows(),
       connected, phoneName, meta,
       state && state.pcConnected, state && state.pcPaired,
@@ -7825,7 +8029,10 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (noDevEl) noDevEl.classList.toggle('hidden', !noDevice);
     const controlsEl = $('#dashControls');
     if (controlsEl) controlsEl.classList.toggle('hidden',
-      noDevice);
+      noDevice || !dashCat);
+    const catTitleEl = $('#dashCatTitle');
+    if (catTitleEl) catTitleEl.classList.toggle('hidden',
+      noDevice || !dashCat);
     // v1.0.9 (rn): right section default home state —
     // selected device summary + shortcut hint. OPPO bar /
     // Disconnect button wala purana active-head gaya.
@@ -7850,10 +8057,14 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       homeMeta.classList.toggle('dev-on', homeConn);
       homeMeta.classList.toggle('dev-off', !homeConn);
     }
-    if (homeHint) homeHint.textContent = homeConn
-      ? 'Select a shortcut on the left — it will open here.'
-      : 'Tap the link symbol beside the device name to ' +
-        'connect, then Allow on the device.';
+    if (homeHint) homeHint.textContent = !homeConn
+      ? 'Tap the link symbol beside the device name to ' +
+        'connect, then Allow on the device.'
+      : dashCat
+        ? 'Select a ' + (DASH_CATS[dashCat] || '') +
+          ' shortcut on the left — it will open here.'
+        : 'Pick a tab above — Devices, AI, Social, ' +
+          'Files or Tools.';
     dashSyncWindowArea(null);
 
     const grid = $('#dashControls');

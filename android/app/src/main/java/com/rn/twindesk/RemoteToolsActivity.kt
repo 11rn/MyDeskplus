@@ -591,33 +591,28 @@ class RemoteToolsActivity : Activity() {
     private var searchListener: (() -> Unit)? = null
 
     private fun showSearch() {
+        // Yahan dusra search bar nahi (rn): main
+        // Universal Search bar Dashboard par
+        // End-to-End Encrypted bar ke bagal hai,
+        // query wahin se aati hai, results yahan.
+        val query = intent?.getStringExtra("query")
+            ?.trim().orEmpty()
         val col = column()
         col.addView(label("Universal Search", 26f, ink, true))
         col.addView(label(
-            "Search files on this phone and on your " +
-                "connected Mac/PC together. Every result " +
-                "shows which device and folder it is in. " +
-                "Tap a result to save a copy to the " +
-                "Phone, Mac or PC.",
+            if (query.isBlank())
+                "Use the Universal Search bar beside " +
+                    "End-to-End Encrypted on the " +
+                    "Dashboard."
+            else "Results for \u201C$query\u201D on this " +
+                "phone and your connected Mac/PC. " +
+                "Every result shows which device " +
+                "and folder it is in. Tap a result " +
+                "to save a copy to the Phone, Mac " +
+                "or PC.",
             13f, muted).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(4) }
-        })
-        val queryBox = EditText(this).apply {
-            hint = "File name, for example report"
-            setTextColor(ink)
-            setHintTextColor(muted)
-            textSize = 16f
-            background = rounded(card, 14,
-                AppTheme.stroke(this@RemoteToolsActivity))
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(14) }
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        col.addView(queryBox)
-        col.addView(bigButton("Search") {
-            runSearch(queryBox.text.toString())
         })
         val status = statusLabel()
         searchStatus = status
@@ -653,6 +648,7 @@ class RemoteToolsActivity : Activity() {
         searchListener = listener
         UniversalSearch.addListener(listener)
         setContentView(scrollOf(col))
+        if (query.isNotBlank()) runSearch(query)
     }
 
     private fun runSearch(raw: String) {
