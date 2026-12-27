@@ -4916,8 +4916,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     setBatt('#dashPhoneBattery', connected, batt,
       p.charging);
     setStorage('#dashPhoneStorage', phoneStorage);
-    setStat('#dashPhoneCpu', connected, p.cpu);
-    setStat('#dashPhoneGpu', connected, p.gpu);
     setStat('#dashPhoneRam', connected, p.ram);
     setBatt('#dashPcBattery', pcConn, pcSt.battery,
       pcSt.charging);
@@ -4990,6 +4988,28 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         const el = $(id); if (el) el.textContent = fmt(v); };
       setTb('#tbCpu', src.cpu); setTb('#tbGpu', src.gpu);
       setTb('#tbRam', src.ram); setTb('#tbDisk', diskPct);
+      // rn (27 Dec 2026, 1.0.9): phone select ho to CPU/GPU
+      // pill hi hide (dash wala bhi nahi); RAM/Disk/speed
+      // rahen. PC select ho to sab dikhen.
+      const cpuPill = $('#tbCpuPill'), gpuPill = $('#tbGpuPill');
+      if (cpuPill) cpuPill.style.display = selPc ? '' : 'none';
+      if (gpuPill) gpuPill.style.display = selPc ? '' : 'none';
+      // Internet speed: jis machine par app chal raha hai
+      // uske current Wi-Fi ki live speed (selected device
+      // ki nahi), compact pill Disk ke bagal me.
+      const net = (typeof state !== 'undefined' &&
+        state && state.internetSpeed) || {};
+      const fmtSpd = (bps) => {
+        const v = Number(bps);
+        if (!Number.isFinite(v) || v < 0) return '—';
+        const B = v / 8;
+        if (B >= 1e6) return (B / 1e6).toFixed(1) + 'M';
+        if (B >= 1e3) return Math.round(B / 1e3) + 'K';
+        return '0K';
+      };
+      const nd = $('#tbNetDown'), nu = $('#tbNetUp');
+      if (nd) nd.textContent = fmtSpd(net.downBps);
+      if (nu) nu.textContent = fmtSpd(net.upBps);
       tbStats.classList.toggle('off', !live);
       tbStats.title = noDevice ? 'No device shown'
         : live

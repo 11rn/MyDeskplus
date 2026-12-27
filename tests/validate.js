@@ -503,8 +503,8 @@ check('Titlebar drag, normal cursor (rn, 1.0.9)', (() =>
   html.includes('data-tauri-drag-region') &&
   appJs.includes('startDragging'))());
 check('Device card battery/storage/CPU-GPU-RAM (rn, 1.0.9)', (() =>
-  ['dashPhoneBattery','dashPhoneStorage','dashPhoneCpu',
-   'dashPhoneGpu','dashPhoneRam','dashPcBattery',
+  ['dashPhoneBattery','dashPhoneStorage',
+   'dashPhoneRam','dashPcBattery',
    'dashPcStorage','dashPcCpu','dashPcGpu','dashPcRam']
     .every((id) => html.includes('id="' + id + '"')))());
 
@@ -528,6 +528,15 @@ check('Mac menu bar own live stats + speed (rn, 1.0.9)', (() => {
     sys.includes('netstat') &&
     read('src-tauri/Cargo.toml').includes('tray-icon');
 })());
+
+check('Top bar Wi-Fi speed pill + phone CPU/GPU hide (rn, 1.0.9)', (() =>
+  html.includes('id="tbNetDown"') &&
+  html.includes('id="tbNetUp"') &&
+  html.includes('id="tbCpuPill"') &&
+  !html.includes('id="dashPhoneCpu"') &&
+  !html.includes('id="dashPhoneGpu"') &&
+  appJs.includes('internetSpeed') &&
+  appJs.includes("cpuPill.style.display = selPc ? '' : 'none'"))());
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);
