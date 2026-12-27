@@ -1235,6 +1235,32 @@
           <button type="button" class="dash-toggle" id="setThemeToggle" role="switch"
             aria-label="Dark mode"></button></span></div>
         <div class="dash-srow">🔗 Connected Devices<span class="right" id="setConnDevicesSummary">Phone disconnected · PC not connected</span></div>
+        <!-- rn (27 Dec 2026, 1.0.9): Add Device sirf
+             Settings me, Dashboard par plus/add-device
+             icon nahi. Same Wi-Fi + phone hotspot auto
+             discovery se; other network ke liye address
+             se asal try (VPN/port-forward par hi
+             pahunchega) — relay server nahi hai, isliye
+             internet-only connect ka jhootha dawa nahi,
+             saaf message. Allow hamesha dusre device par. -->
+        <div class="dash-srow dash-account-row" id="setAddDeviceRow"
+          role="button" tabindex="0" aria-expanded="false"
+          title="Add a phone or computer">➕ Add Device<span class="right">Same Wi-Fi / hotspot <span id="setAddDeviceChevron">▸</span></span></div>
+        <div class="dash-account-detail hidden" id="setAddDeviceDetail">
+          <div class="muted pad">Connect your phone or the other computer on the same Wi-Fi — or this computer on your phone's hotspot. Keep MyDesk Plus open on the other device and tap Allow there. Your data stays end-to-end encrypted.</div>
+          <div class="row gap pad">
+            <button class="btn" id="setAddPhoneBtn" type="button">Add Phone</button>
+            <button class="btn" id="setAddPcBtn" type="button">Add Windows PC</button>
+          </div>
+          <div class="muted pad">On a different network? Enter the other device's reachable IP address (for example over a VPN, or with port forwarding). There is no relay server yet, so a device that is only on the internet — with no reachable address — cannot connect from here.</div>
+          <div class="row gap pad">
+            <input id="setAddDeviceAddr" inputmode="decimal" autocomplete="off"
+              placeholder="Device IP address" aria-label="Other device IP address">
+            <button class="btn" id="setAddAddrPhoneBtn" type="button">Connect Phone</button>
+            <button class="btn" id="setAddAddrPcBtn" type="button">Connect Windows PC</button>
+          </div>
+          <div class="muted pad" id="setAddDeviceStatus" aria-live="polite"></div>
+        </div>
         <!-- rn (27 Dec 2026, 1.0.8): Phone / Windows PC
              left panel me dikhe ya nahi — do alag on/off.
              Off = card hide/remove, on = wapas. -->

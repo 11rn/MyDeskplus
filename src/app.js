@@ -8233,6 +8233,141 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         'Clean Cache could not run. Nothing was deleted.';
     } finally { cleanCacheBtn.disabled = false; }
   };
+  // rn (27 Dec 2026, 1.0.9): Add Device sirf Settings
+  // me (Dashboard par plus/add-device icon nahi).
+  // Same Wi-Fi + phone hotspot: wahi purana connect
+  // flow (discovery, hotspot gateway, last known IP),
+  // Allow dusre device par. Already connected ho to
+  // disconnect NAHI hota — backend 'already connected'
+  // bolta hai. Other network: address se asal try;
+  // relay server nahi hai, isliye na pahunche to saaf
+  // message, jhootha connect kabhi nahi.
+  const addDeviceRow =
+    document.querySelector('#setAddDeviceRow');
+  const addDeviceDetail =
+    document.querySelector('#setAddDeviceDetail');
+  const addDeviceStatus =
+    document.querySelector('#setAddDeviceStatus');
+  const paintAddDeviceLabels = () => {
+    const pcBtn = document.querySelector('#setAddPcBtn');
+    if (pcBtn) pcBtn.textContent =
+      'Add ' + dashPeerName();
+    const addrPcBtn =
+      document.querySelector('#setAddAddrPcBtn');
+    if (addrPcBtn) addrPcBtn.textContent =
+      'Connect ' + dashPeerName();
+  };
+  const toggleAddDevice = () => {
+    if (!addDeviceDetail) return;
+    const open = addDeviceDetail.classList.toggle('hidden');
+    addDeviceRow?.setAttribute('aria-expanded',
+      String(!open));
+    const chev =
+      document.querySelector('#setAddDeviceChevron');
+    if (chev) chev.textContent = open ? '▸' : '▾';
+    if (!open) paintAddDeviceLabels();
+  };
+  if (addDeviceRow) {
+    addDeviceRow.onclick = toggleAddDevice;
+    addDeviceRow.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); toggleAddDevice();
+      }
+    };
+  }
+  // Backend denied par 'message' bhejta hai, post()
+  // sirf 'error' padhta hai — asal wajah yahan rakho.
+  const addDevicePost = async (body) => {
+    const r = await fetch('/api/local/connect-device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false)
+      throw new Error(d.message || d.error ||
+        'Connect request was not accepted');
+    return d;
+  };
+  const addDeviceLocal = async (dev, btn) => {
+    const label = dev === 'pc' ? dashPeerName() : 'phone';
+    if (addDeviceStatus) addDeviceStatus.textContent =
+      'Searching for your ' + label +
+      ' on this Wi-Fi / hotspot… keep MyDesk Plus ' +
+      'open there and tap Allow.';
+    btn.disabled = true;
+    try {
+      const d = await addDevicePost({ device: dev });
+      if (addDeviceStatus) addDeviceStatus.textContent =
+        d.connected ? label + ' is already connected.'
+          : d.message || ('Connect request sent — ' +
+            'tap Allow on your ' + label + '.');
+    } catch (e) {
+      if (addDeviceStatus) addDeviceStatus.textContent =
+        'Could not connect to your ' + label + ' (' +
+        e.message + '). Check both devices are on ' +
+        'the same Wi-Fi, or this computer is on your ' +
+        'phone hotspot, with MyDesk Plus open there, ' +
+        'then try again. Nothing was connected.';
+    } finally {
+      btn.disabled = false;
+      pollState();
+    }
+  };
+  const addPhoneBtn =
+    document.querySelector('#setAddPhoneBtn');
+  if (addPhoneBtn) addPhoneBtn.onclick = () =>
+    addDeviceLocal('phone', addPhoneBtn);
+  const addPcBtn = document.querySelector('#setAddPcBtn');
+  if (addPcBtn) addPcBtn.onclick = () =>
+    addDeviceLocal('pc', addPcBtn);
+  const addDeviceByAddr = async (dev, btn) => {
+    const label = dev === 'pc' ? dashPeerName() : 'phone';
+    const ip = (document
+      .querySelector('#setAddDeviceAddr')?.value || '')
+      .trim();
+    const parts = ip.split('.');
+    const valid = parts.length === 4 && parts.every(
+      (p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+    if (!valid) {
+      if (addDeviceStatus) addDeviceStatus.textContent =
+        'Enter the ' + label + "'s IP address first " +
+        '(for example 192.168.1.20). Nothing was sent.';
+      return;
+    }
+    btn.disabled = true;
+    if (addDeviceStatus) addDeviceStatus.textContent =
+      'Trying to reach your ' + label + ' at ' + ip +
+      '… tap Allow there if a request appears.';
+    try {
+      const d = await addDevicePost(
+        { device: dev, ip });
+      if (addDeviceStatus) addDeviceStatus.textContent =
+        d.message || ('Connect request sent — tap ' +
+          'Allow on your ' + label + '.');
+    } catch (e) {
+      if (addDeviceStatus) addDeviceStatus.textContent =
+        'Could not reach your ' + label + ' at ' + ip +
+        ' (' + e.message + '). On a different network ' +
+        'the address must be reachable, for example ' +
+        'over a VPN or with port forwarding — there ' +
+        'is no relay server yet, so internet-only ' +
+        'connect is not available. Nothing was ' +
+        'connected.';
+    } finally {
+      btn.disabled = false;
+      pollState();
+    }
+  };
+  const addAddrPhoneBtn =
+    document.querySelector('#setAddAddrPhoneBtn');
+  if (addAddrPhoneBtn) addAddrPhoneBtn.onclick = () =>
+    addDeviceByAddr('phone', addAddrPhoneBtn);
+  const addAddrPcBtn =
+    document.querySelector('#setAddAddrPcBtn');
+  if (addAddrPcBtn) addAddrPcBtn.onclick = () =>
+    addDeviceByAddr('pc', addAddrPcBtn);
+  paintAddDeviceLabels();
+
   // v4.26 (rn): Privacy & Security click = Mac unlock
   // password ek baar Keychain mein save/remove. Password
   // save ke baad input saaf, kabhi wapas nahi dikhta.

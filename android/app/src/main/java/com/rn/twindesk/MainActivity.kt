@@ -1152,7 +1152,8 @@ open class MainActivity : Activity() {
         connectPanel.addView(connectTitle)
         connectSub = label(
             "Keep MyDesk Plus open on your MacBook on " +
-                "the same Wi-Fi, tap Connect below, then " +
+                "the same Wi-Fi (or this phone's " +
+                "hotspot), tap Connect below, then " +
                 "tap Allow on your MacBook. Or scan its " +
                 "QR code.", 12f, MUTED).apply {
             gravity = Gravity.CENTER
@@ -1466,11 +1467,13 @@ open class MainActivity : Activity() {
             if (mac) "Connect MacBook" else "Connect Windows PC"
         connectSub.text = if (mac)
             "Keep MyDesk Plus open on your MacBook on " +
-                "the same Wi-Fi, tap Connect below, then " +
+                "the same Wi-Fi (or this phone's " +
+                "hotspot), tap Connect below, then " +
                 "tap Allow on your MacBook. Or scan its " +
                 "QR code."
         else "Keep MyDesk Plus open on your Windows PC " +
-            "on the same Wi-Fi, tap Connect below, then " +
+            "on the same Wi-Fi (or this phone's " +
+            "hotspot), tap Connect below, then " +
             "tap Allow on your Windows PC. Or scan its " +
             "QR code."
         // Windows panel: "Tap to connect" nahi, "Connect".
@@ -2222,6 +2225,179 @@ open class MainActivity : Activity() {
             "   Battery: ${phoneBatteryText()}"
     }
 
+    // Add Device (v1.0.9 rn): pehle device chuno
+    // (MacBook / Windows PC), phir network. Same Wi-Fi
+    // aur phone hotspot dono ek hi local network hain
+    // — wahi purana discovery + Connect + Allow flow
+    // chalta hai, aur Connected tabhi dikhta hai jab
+    // Allow ke baad ping se verify ho jaye (connectTap).
+    // Other network par relay chahiye jo abhi hai hi
+    // nahi: saaf message, koi connect koshish nahi,
+    // koi jhootha Connected nahi. Data har haalat me
+    // AES-256-GCM encrypted (Allow pairing token).
+    private fun showAddDeviceDialog() {
+        val macState = if (AppState.connected)
+            " · Connected" else ""
+        val pcState = if (AppState.pcConnected)
+            " · Connected" else ""
+        AlertDialog.Builder(
+            this, AppTheme.dialogTheme(this))
+            .setTitle("Add Device")
+            .setItems(arrayOf(
+                "💻 MacBook$macState",
+                "🖥️ Windows PC$pcState")) { _, which ->
+                addDeviceNetworkChoice(pc = which == 1)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun addDeviceNetworkChoice(pc: Boolean) {
+        val devName = if (pc) "Windows PC" else "MacBook"
+        val already = if (pc) AppState.pcConnected
+            else AppState.connected
+        if (already) {
+            // Pehle se connected hai — dobara jhootha
+            // connect flow nahi, saaf batao.
+            AlertDialog.Builder(
+                this, AppTheme.dialogTheme(this))
+                .setTitle("Add Device")
+                .setMessage("Your $devName is already " +
+                    "connected. To connect a different " +
+                    "$devName, disconnect this one " +
+                    "first from the Dashboard.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(
+            this, AppTheme.dialogTheme(this))
+            .setTitle("Add $devName")
+            .setMessage("How is your $devName connected " +
+                "to this phone? Your data stays " +
+                "end-to-end encrypted (AES-256-GCM) " +
+                "either way.")
+            .setItems(arrayOf(
+                "Same Wi-Fi",
+                "This phone's hotspot",
+                "Other network (different Wi-Fi / " +
+                    "mobile data)")) { _, which ->
+                val network = when (which) {
+                    0 -> AddDevice.Network.SAME_WIFI
+                    1 -> AddDevice.Network.PHONE_HOTSPOT
+                    else -> AddDevice.Network.OTHER_NETWORK
+                }
+                val plan = AddDevice.plan(network, devName)
+                if (!plan.attemptLocalConnect) {
+                    // Other network: Mac/PC dono ke liye
+                    // saved address par asal direct try;
+                    // relay na hone ki limit saaf, aur
+                    // verify hue bina Connected kabhi nahi.
+                    if (plan.attemptDirectConnect)
+                        tryOtherNetwork(pc, devName, plan)
+                    return@setItems
+                }
+                // Device Dashboard par dikhe (Settings
+                // on/off off ho to on kar do), wahi slot
+                // select, phir asal Connect + Allow flow.
+                AppState.setBool(this,
+                    if (pc) "show_pc" else "show_mac", true)
+                selectedDevice = if (pc) "pc" else "mac"
+                connectPanelOpen = true
+                meshSignature = ""
+                showPage(0)
+                paintMesh(); paintConnectPanel()
+                if (::macNameTv.isInitialized)
+                    paintSelectedPanel()
+                live(plan.message)
+                connectTap()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // Other network direct try (v1.0.9 rn): Mac aur
+    // Windows PC dono slot ke liye usi slot ke saved
+    // address par seedha Allow request. VPN/routed
+    // network par address reachable ho to Allow + ping
+    // verify ke baad hi save/Connected; warna relay
+    // na hone ki limit saaf message me, kuch connected
+    // nahi dikhta. Doosre slot ka address kabhi nahi.
+    private fun tryOtherNetwork(pc: Boolean,
+                                devName: String,
+                                plan: AddDevice.Plan) {
+        val savedIp = if (pc) Hub.pcIp(this) else Hub.ip(this)
+        val otherIp = if (pc) Hub.ip(this) else Hub.pcIp(this)
+        val savedPort = if (pc) Hub.pcPort(this)
+            else Hub.port(this)
+        fun failDialog(message: String) {
+            AlertDialog.Builder(
+                this, AppTheme.dialogTheme(this))
+                .setTitle("Add $devName")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+        if (savedIp.isBlank() || savedIp == otherIp) {
+            failDialog(
+                AddDevice.noSavedAddressMessage(devName))
+            return
+        }
+        live(plan.message)
+        toast("Trying your $devName on this network…")
+        thread {
+            val outcome = Hub.requestConnect(
+                this, savedIp, savedPort,
+                timeoutMs = 45_000L,
+                targetPlatform =
+                    ConnectTarget.wantedPlatform(pc))
+            val verified = outcome.status == "allowed" &&
+                (outcome.platform.isBlank() ||
+                    outcome.platform ==
+                        ConnectTarget.wantedPlatform(pc))
+            val ping = if (verified) Hub.pingAt(
+                savedIp, savedPort, outcome.token,
+                timeoutMs = 2500) else false to ""
+            runOnUiThread {
+                if (verified && ping.first) {
+                    AppState.setBool(this,
+                        if (pc) "show_pc" else "show_mac",
+                        true)
+                    selectedDevice = if (pc) "pc" else "mac"
+                    val name = outcome.name
+                        .ifBlank { ping.second }
+                        .ifBlank { devName }
+                        .let { if (it == "Computer")
+                            devName else it }
+                    saveConnection(pc, savedIp,
+                        outcome.token, savedPort, name,
+                        outcome.deviceId)
+                    showPage(0)
+                    live("Connected to $name ✓")
+                    refreshUi()
+                } else {
+                    val detail = when (outcome.status) {
+                        "denied" -> "Connection was " +
+                            "denied on your $devName."
+                        "timeout" -> "No Allow answer " +
+                            "came from your $devName."
+                        "allowed" -> "Allow was tapped, " +
+                            "but the connection could " +
+                            "not be verified."
+                        else -> outcome.message
+                    }
+                    live(AddDevice
+                        .otherNetworkFailedMessage(
+                            devName, detail))
+                    failDialog(AddDevice
+                        .otherNetworkFailedMessage(
+                            devName, detail))
+                    refreshUi()
+                }
+            }
+        }
+    }
+
     private fun showConnectedDevicesDialog() {
         val tv = label(connectedDevicesText(), 14f, INK).apply {
             setPadding(dp(20), dp(16), dp(20), dp(8))
@@ -2379,6 +2555,16 @@ open class MainActivity : Activity() {
             subRef = { connDevicesSub = it }) {
             showConnectedDevicesDialog()
         })
+        // Add Device sirf Settings me (v1.0.9 rn) —
+        // Dashboard par plus button nahi hai. Same
+        // Wi-Fi / phone hotspot par asal Connect +
+        // Allow flow; other network par relay na hone
+        // ka saaf message, jhootha connect nahi.
+        head.addView(settingRow("➕", "Add Device",
+            "MacBook or Windows PC · same Wi-Fi or " +
+                "this phone's hotspot") {
+            showAddDeviceDialog()
+        })
         // rn (27 Dec 2026, 1.0.8): Mac / Windows PC
         // dashboard par dikhe ya nahi — do alag on/off.
         head.addView(settingRow("💻", "Show MacBook",
@@ -2390,7 +2576,8 @@ open class MainActivity : Activity() {
             trailing = settingSwitch("show_pc", true,
                 "Show Windows PC")))
         head.addView(settingRow("📶", "Network · Auto-connect",
-            "Local Wi-Fi first, remote fallback",
+            "Same Wi-Fi or phone hotspot · other " +
+                "networks need a relay (not available yet)",
             trailing = settingSwitch("auto_connect", true,
                 "Auto-connect")))
         // File Transfer (v6.05 rn correction): on/off
