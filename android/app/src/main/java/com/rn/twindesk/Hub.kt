@@ -120,9 +120,9 @@ object Hub {
     fun cleanCode(code: String): String =
         code.trim().replace("-", "").replace(" ", "")
 
-    /** Legacy QR secret: exactly 6 digits. Kept only so
-     *  old QR pairings keep working; there is no code
-     *  entry/display UI any more (v6.09). */
+    /** 6-digit pairing secret: the desktop QR code and
+     *  the typed pairing code both carry it (rn
+     *  v1.0.9), and old QR pairings keep working. */
     fun isValidCode(code: String): Boolean {
         val cleaned = cleanCode(code)
         return cleaned.length == 6 && cleaned.all { it.isDigit() }
@@ -183,7 +183,8 @@ object Hub {
     }
 
     // ---- Allow-based pairing (v6.09) ----
-    // No pairing code is shown or typed anywhere.
+    // Connect + Allow ke saath QR scan aur 6-digit
+    // pairing code entry bhi hai (rn v1.0.9).
     // Connect = same-Wi-Fi discovery, tap Connect, the
     // other device shows Allow/Deny; Allow issues a
     // long random token which becomes the stored
@@ -330,7 +331,9 @@ object Hub {
             if (code == 404 || code == 405) return ConnectOutcome(
                 "error", message = "Allow-connect is not " +
                     "available on that device yet. Update " +
-                    "MyDesk Plus there, or scan its QR code.")
+                    "MyDesk Plus there, scan its QR " +
+                    "code, or enter its 6-digit " +
+                    "pairing code.")
             if (code !in 200..299) return ConnectOutcome(
                 "error", message = "Connect request failed " +
                     "(HTTP $code). Please try again.")
@@ -609,7 +612,8 @@ object Hub {
         if (host.isEmpty()) {
             throw HubException(
                 "Computer is not paired yet. Tap Connect and tap " +
-                    "Allow on the computer, or scan its QR code."
+                    "Allow on the computer, scan its QR code, " +
+                    "or enter its 6-digit pairing code."
             )
         }
         if (!hasValidPin(ctx)) {
@@ -743,6 +747,21 @@ object Hub {
                 msg.startsWith("Computer is not paired")
             if (!networkFail) throw e
             wifiFailAt = System.currentTimeMillis()
+            // Notification duplicate guard (rn): Wi-Fi
+            // timeout/network error par ho sakta hai Mac
+            // ko notification mil chuki ho, sirf jawab
+            // na aaya ho — Bluetooth se wahi POST dobara
+            // bhejne se Mac par duplicate aayega. Aise
+            // ambiguous fail par doosra route nahi;
+            // pending queue wahi stable notifId ke saath
+            // baad mein bhejegi (desktop dedupe karega).
+            // Connect-refused/address fail par delivery
+            // hui hi nahi, wahan BT fallback waisa hi.
+            val ambiguousDelivery =
+                msg.startsWith("Computer did not respond") ||
+                    msg.startsWith("Network error")
+            if (path == "/api/notifications" &&
+                ambiguousDelivery) throw e
             BtLink.ensureStarted(ctx)
             if (BtLink.connected && BtLink.enabled(ctx)) {
                 // Screen/second-monitor bhi offline Bluetooth
@@ -1467,6 +1486,65 @@ object Hub {
         JSONArray(prefs(ctx).getString(PENDING_NOTIFS_KEY, "[]")).length()
     } catch (_: Exception) { 0 }
 
+    // Ek notification, ek hi logical send (rn duplicate
+    // bug): har notification ka stable notifId payload
+    // mein jaata hai (queue/flush par bhi wahi), aur
+    // delivered/in-flight registry doosra route
+    // (active sweep, pending flush, listener rebind)
+    // usi notification ko dobara bhejne se rokta hai.
+    // Desktop bhi notifId se dedupe kar sakta hai.
+    private const val DELIVERED_NOTIFS_KEY =
+        "notif_delivered_ids"
+    private val notifInFlight = mutableSetOf<String>()
+
+    private fun notificationId(obj: JSONObject): String {
+        val existing = obj.optString("notifId")
+        if (existing.isNotBlank()) return existing
+        val id = obj.optString("key") + "|" +
+            obj.optLong("ts") + "|" +
+            (obj.optString("title") + "|" +
+                obj.optString("text")).hashCode()
+        obj.put("notifId", id)
+        return id
+    }
+
+    /** False = ye notification pehle ja chuki hai ya
+     *  abhi ja rahi hai; dobara mat bhejo. */
+    @Synchronized
+    private fun claimNotification(
+        ctx: Context, id: String
+    ): Boolean {
+        if (id in notifInFlight) return false
+        val delivered = try {
+            JSONArray(prefs(ctx)
+                .getString(DELIVERED_NOTIFS_KEY, "[]"))
+        } catch (_: Exception) { JSONArray() }
+        for (i in 0 until delivered.length())
+            if (delivered.optString(i) == id) return false
+        notifInFlight.add(id)
+        return true
+    }
+
+    @Synchronized
+    private fun finishNotification(
+        ctx: Context, id: String, delivered: Boolean
+    ) {
+        notifInFlight.remove(id)
+        if (!delivered) return
+        val arr = try {
+            JSONArray(prefs(ctx)
+                .getString(DELIVERED_NOTIFS_KEY, "[]"))
+        } catch (_: Exception) { JSONArray() }
+        arr.put(id)
+        val trimmed = JSONArray()
+        for (i in maxOf(0, arr.length() - 80)
+                until arr.length())
+            trimmed.put(arr.get(i))
+        prefs(ctx).edit()
+            .putString(DELIVERED_NOTIFS_KEY,
+                trimmed.toString()).apply()
+    }
+
     fun postNotification(
         ctx: Context,
         app: String,
@@ -1493,11 +1571,21 @@ object Hub {
             .put("canReply", canReply)
             .put("ts", if (tsSeconds > 0) tsSeconds
                 else nowSeconds())
+        val notifId = notificationId(obj)
+        if (!claimNotification(ctx, notifId)) {
+            // Pehle ja chuki / ja rahi hai: doosra
+            // route dobara nahi bhejega.
+            Log.i(TAG, "Duplicate notification " +
+                "suppressed ($notifId)")
+            return true
+        }
         return try {
             postEnc(ctx, "/api/notifications", obj)
+            finishNotification(ctx, notifId, true)
             noteNotificationSent(ctx)
             true
         } catch (e: Exception) {
+            finishNotification(ctx, notifId, false)
             noteNotificationError(ctx, e.message ?: "Could not reach the Mac")
             // Mac band / hotspot IP badla / Wi-Fi kata: notification
             // girne na do — pending queue mein rakho, SyncService
@@ -1517,6 +1605,13 @@ object Hub {
             val arr = try {
                 JSONArray(prefs(ctx).getString(PENDING_NOTIFS_KEY, "[]"))
             } catch (_: Exception) { JSONArray() }
+            // Wahi notification queue mein dobara nahi.
+            val id = notificationId(obj)
+            for (i in 0 until arr.length()) {
+                val queued = arr.optJSONObject(i)
+                if (queued != null &&
+                    notificationId(queued) == id) return
+            }
             arr.put(obj)
             // Sirf aakhri 20 rakho, purane apne aap gir jayein.
             val trimmed = JSONArray()
@@ -1549,9 +1644,17 @@ object Hub {
         val left = JSONArray()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
+            val notifId = notificationId(obj)
+            if (!claimNotification(ctx, notifId)) {
+                // Pehle ja chuki hai (doosra route bhej
+                // chuka) — queue se hatao, dobara nahi.
+                continue
+            }
             try {
                 postEnc(ctx, "/api/notifications", obj)
+                finishNotification(ctx, notifId, true)
             } catch (e: Exception) {
+                finishNotification(ctx, notifId, false)
                 left.put(obj)
             }
         }

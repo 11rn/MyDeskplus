@@ -96,6 +96,12 @@ open class MainActivity : Activity() {
     private lateinit var connectSub: TextView
     private lateinit var connectHint: TextView
     private lateinit var connectBtn: Button
+    private lateinit var pairCodeInput: EditText
+    private lateinit var pairCodeBtn: Button
+    // Code verify chalte waqt dobara tap / slot badal
+    // kar purana code doosre slot par na jaye.
+    private var pairCodeBusy = false
+    private var pairCodeSlot = "mac"
     private var headerLogo: ImageView? = null
     private var connectPanelOpen = false
     private var macLocked = false
@@ -171,10 +177,33 @@ open class MainActivity : Activity() {
     private var dndSub: TextView? = null
     private var connDevicesSub: TextView? = null
     private var bottomNavView: View? = null
+    // Live Activity bar (rn v1.0.9): tab bar ke seedha
+    // upar bottom-attached, compact original size;
+    // badi activity par automatic bada, khatam hote
+    // hi wapas original size (LiveActivityBar).
+    private var liveBarView: LinearLayout? = null
+    private var liveBarTitleTv: TextView? = null
+    private var liveBarTextTv: TextView? = null
+    private var liveBarExpanded = false
+    private var liveBarLastText: String? = null
+    private var liveBarAnimator:
+        android.animation.ValueAnimator? = null
+    // Universal Search live typing (rn v1.0.9):
+    // header me type karte hi debounce par results.
+    private var universalSearchDebounce: Runnable? = null
+    private var lastLiveSearchQuery = ""
+    private var lastLiveSearchAt = 0L
+    // Settings search result -> usi option tak scroll
+    // + highlight (rn v1.0.9).
+    private val settingsRows =
+        mutableMapOf<String, LinearLayout>()
+    private var settingsScroll: ScrollView? = null
+    private var highlightedSettingRow: LinearLayout? = null
     private var headerView: View? = null
     private var encryptedSearchRow: View? = null
     private var bottomNavHost: LinearLayout? = null
     private var speechVoice: SpeechVoice? = null
+    private var wakeListener: WakeListener? = null
     private var browserSection: BrowserSection? = null
     private var browserHost: FrameLayout? = null
     private var aboutDlg: AlertDialog? = null
@@ -424,6 +453,34 @@ open class MainActivity : Activity() {
                 } else false
             }
         }
+        // Live typing (rn v1.0.9): type karte hi,
+        // debounce ke baad, bina Enter/search button
+        // ke results khul jaate hain aur focus results
+        // screen ke box me chala jaata hai taaki
+        // typing live jaari rahe. Enter/button turant
+        // search ke liye waisi hi hai, required nahi.
+        universalSearchBox.addTextChangedListener(
+            object : android.text.TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, a: Int,
+                    b: Int, c: Int) {}
+                override fun onTextChanged(
+                    s: CharSequence?, a: Int,
+                    b: Int, c: Int) {}
+                override fun afterTextChanged(
+                    s: android.text.Editable?) {
+                    val q = s?.toString().orEmpty()
+                    universalSearchDebounce?.let {
+                        handler.removeCallbacks(it) }
+                    if (!LiveSearch.shouldSearch(q))
+                        return
+                    val runnable = Runnable {
+                        openUniversalSearchLive(q) }
+                    universalSearchDebounce = runnable
+                    handler.postDelayed(runnable,
+                        LiveSearch.DEBOUNCE_MS)
+                }
+            })
         val universalSearchBtn = Button(this).apply {
             text = "\uD83D\uDD0D"; isAllCaps = false
             textSize = 14f; setTextColor(INK)
@@ -471,8 +528,48 @@ open class MainActivity : Activity() {
         val pageHost = FrameLayout(this)
         pages.forEach { pageHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
-        // Main tab bar (rn v1.0.9): Dashboard, Devices,
-        // AI, Social, Files, Tools, Browser, Settings —
+        // Live Activity bar: page ke neeche, tab bar ke
+        // seedha upar attach. Asal liveStatus yahin
+        // dikhta hai (pehle set hota tha, dikhta kahin
+        // nahi tha). Badi activity (transfer/connect/
+        // call jaisi) par automatic bada hokar poora
+        // text dikhata hai, khatam hote hi wapas
+        // compact original size — paintLiveActivity.
+        val liveBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(
+                AppTheme.panelBg(this@MainActivity), 16,
+                AppTheme.stroke(this@MainActivity))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            contentDescription = "Live Activity"
+            layoutParams = LinearLayout.LayoutParams(
+                -1, dp(LiveActivityBar.COMPACT_HEIGHT_DP))
+                .apply {
+                    leftMargin = dp(12)
+                    rightMargin = dp(12)
+                    topMargin = dp(4)
+                }
+        }
+        liveBarTitleTv = label("● Live Activity",
+            10.5f, MUTED, true).apply {
+            maxLines = 1; includeFontPadding = false
+        }
+        liveBar.addView(liveBarTitleTv)
+        liveBarTextTv = label("No recent activity",
+            12f, INK).apply {
+            maxLines = 1
+            ellipsize =
+                android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(2) }
+        }
+        liveBar.addView(liveBarTextTv)
+        liveBarView = liveBar
+        root.addView(liveBar)
+        // Main tab bar (rn v1.0.9): Dashboard, Tools,
+        // Browser, AI, Devices, Social, Files, Settings —
         // 8 tab ek hi bar mein (scroll ho sakti hai),
         // category ke andar alag tab nahi. Upar alag
         // Settings gear nahi hai.
@@ -501,12 +598,19 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        // Voice Wake sirf app foreground mein sunta
+        // hai (Android background mic band kar sakta
+        // hai; battery bhi bachegi). Off par bhi yahi
+        // stop pakka karta hai ki mic na sune.
+        wakeListener?.stop()
         browserSection?.onPause()
         AppState.uiVisible = false
         AppState.uiHiddenAt = System.currentTimeMillis()
         super.onPause()
     }
     override fun onDestroy() {
+        liveBarAnimator?.cancel(); liveBarAnimator = null
+        wakeListener?.stop(); wakeListener = null
         speechVoice?.destroy(); speechVoice = null
         browserSection?.destroy()
         browserSection = null
@@ -529,6 +633,7 @@ open class MainActivity : Activity() {
         // App khulte hi listener juda hai ya nahi pakdo — access
         // on ho par listener mara ho to dobara bind karwao.
         thread { NotifListener.ensureBound(this) }
+        startWakeIfEnabled()
         refreshUi()
     }
 
@@ -558,6 +663,68 @@ open class MainActivity : Activity() {
     // Devices/AI/Social/Files/Tools tab, ya dashboard
     // par right-se-left swipe = Tools (v1.0.9 rn).
     // Category content right se slide hokar aata hai.
+    /**
+     * Live Activity bar paint (rn v1.0.9): asal
+     * liveStatus dikhao; badi activity par bar
+     * automatic bada (poora text, 3 line tak), activity
+     * khatam / status purana hote hi wapas compact
+     * original size. refreshUi ke 250 ms poll se ye
+     * khud shrink bhi ho jaata hai, tap nahi chahiye.
+     * Size ka faisla LiveActivityBar (testable) karta
+     * hai; yahan sirf animation/render hai.
+     */
+    private fun paintLiveActivity() {
+        val bar = liveBarView ?: return
+        val textTv = liveBarTextTv ?: return
+        val status = AppState.liveStatus.trim()
+        val expanded = LiveActivityBar.isExpanded(
+            status, AppState.liveStatusHold,
+            AppState.transferActive,
+            AppState.liveStatusAt,
+            System.currentTimeMillis())
+        val shown = status.ifBlank { "No recent activity" }
+        // Voice Wake indicator (rn): on hokar asal
+        // mein sun raha ho tabhi dikhta hai.
+        val wakeTitle = if (AppState.wakeListening)
+            "🎤 Wake listening — say \"" +
+                wakePhrase() + "\""
+        else "● Live Activity"
+        if (liveBarTitleTv?.text?.toString() != wakeTitle)
+            liveBarTitleTv?.text = wakeTitle
+        if (shown != liveBarLastText ||
+            expanded != liveBarExpanded) {
+            liveBarLastText = shown
+            textTv.text = shown
+            textTv.maxLines =
+                LiveActivityBar.maxLines(expanded)
+            textTv.textSize = if (expanded) 13f else 12f
+            liveBarTitleTv?.setTextColor(
+                if (expanded || AppState.wakeListening)
+                    GREEN else MUTED)
+        }
+        if (expanded == liveBarExpanded) return
+        liveBarExpanded = expanded
+        val target = dp(LiveActivityBar.heightDp(expanded))
+        val start = bar.layoutParams?.height
+            ?.takeIf { it > 0 }
+            ?: dp(LiveActivityBar.COMPACT_HEIGHT_DP)
+        liveBarAnimator?.cancel()
+        if (start == target) return
+        liveBarAnimator =
+            android.animation.ValueAnimator
+                .ofInt(start, target).apply {
+                    duration = 220
+                    addUpdateListener { anim ->
+                        val lp = bar.layoutParams
+                            ?: return@addUpdateListener
+                        lp.height =
+                            anim.animatedValue as Int
+                        bar.layoutParams = lp
+                    }
+                    start()
+                }
+    }
+
     /** Tab bar dobara banao taaki active tab sahi dikhe. */
     private fun paintBottomNav() {
         val host = bottomNavHost ?: return
@@ -684,35 +851,130 @@ open class MainActivity : Activity() {
             toast("Type a file name to search")
             return
         }
+        universalSearchDebounce?.let {
+            handler.removeCallbacks(it) }
+        lastLiveSearchQuery = q
+        lastLiveSearchAt = System.currentTimeMillis()
         startActivity(Intent(this,
             RemoteToolsActivity::class.java)
             .putExtra("mode", "search")
             .putExtra("query", q))
     }
 
+    /** Type karte hi live results (debounce ke baad);
+     *  ek hi query par dobara screen nahi khulti. */
+    private fun openUniversalSearchLive(raw: String) {
+        val q = raw.trim()
+        if (!LiveSearch.shouldSearch(q)) return
+        val now = System.currentTimeMillis()
+        if (q == lastLiveSearchQuery &&
+            now - lastLiveSearchAt < 2_000L) return
+        openUniversalSearch(q)
+    }
+
     // ---- Voice control (v1.0.9): mic -> SpeechRecognizer
     // -> command yahin execute. Na pehchane to suna hua
     // text ke saath saaf message, kuch aur nahi chalta.
+    private fun handleHeardVoice(heard: List<String>) {
+        val cmd = heard.firstNotNullOfOrNull {
+            parseVoiceCommand(it) }
+        if (cmd == null) {
+            AlertDialog.Builder(this)
+                .setTitle("Voice control")
+                .setMessage(
+                    voiceUnknownMessage(
+                        heard.firstOrNull().orEmpty()))
+                .setPositiveButton("OK", null)
+                .show()
+        } else executeVoice(cmd)
+    }
+
     private fun startVoice() {
         if (speechVoice == null) {
             speechVoice = SpeechVoice(this,
                 onHeard = { heard ->
-                    val cmd = heard.firstNotNullOfOrNull {
-                        parseVoiceCommand(it) }
-                    if (cmd == null) {
-                        AlertDialog.Builder(this)
-                            .setTitle("Voice control")
-                            .setMessage(
-                                voiceUnknownMessage(
-                                    heard.firstOrNull()
-                                        .orEmpty()))
-                            .setPositiveButton("OK", null)
-                            .show()
-                    } else executeVoice(cmd)
-                },
+                    handleHeardVoice(heard) },
                 onMessage = { toast(it) })
         }
         speechVoice?.start()
+    }
+
+    // ---- Voice Wake (rn v1.0.9): default phrase
+    // "Hey Desk", Settings se badalta hai, toggle
+    // saved. Default OFF — on karne par hi mic
+    // sunta hai, indicator Live Activity bar par.
+    private fun wakePhrase(): String =
+        Hub.prefs(this).getString(
+            WakePhrase.PREF_PHRASE,
+            WakePhrase.DEFAULT_PHRASE)
+            ?: WakePhrase.DEFAULT_PHRASE
+
+    private fun wakeEnabled(): Boolean =
+        Hub.prefs(this).getBoolean(
+            WakePhrase.PREF_ENABLED, false)
+
+    private fun ensureWakeListener(): WakeListener {
+        if (wakeListener == null) {
+            wakeListener = WakeListener(this,
+                onCommand = { heard ->
+                    runOnUiThread {
+                        handleHeardVoice(heard) } },
+                onState = { on ->
+                    AppState.setWakeListening(on)
+                    runOnUiThread { paintLiveActivity() }
+                },
+                onMessage = { msg ->
+                    runOnUiThread { toast(msg) } })
+        }
+        return wakeListener!!
+    }
+
+    private fun startWakeIfEnabled() {
+        if (!wakeEnabled()) {
+            wakeListener?.stop()
+            AppState.setWakeListening(false)
+            return
+        }
+        if (checkSelfPermission(
+                android.Manifest.permission
+                    .RECORD_AUDIO) !=
+            android.content.pm.PackageManager
+                .PERMISSION_GRANTED) {
+            // Permission bina wake chalu nahi hoga;
+            // Settings toggle se Allow karwana hoga.
+            AppState.setWakeListening(false)
+            return
+        }
+        ensureWakeListener().start()
+    }
+
+    private fun setWakeEnabled(on: Boolean) {
+        Hub.prefs(this).edit().putBoolean(
+            WakePhrase.PREF_ENABLED, on).apply()
+        if (!on) {
+            wakeListener?.stop()
+            AppState.setWakeListening(false)
+            toast("Voice Wake off — mic nahi " +
+                "sun raha.")
+            return
+        }
+        if (checkSelfPermission(
+                android.Manifest.permission
+                    .RECORD_AUDIO) !=
+            android.content.pm.PackageManager
+                .PERMISSION_GRANTED) {
+            toast("Voice Wake ke liye microphone " +
+                "permission chahiye — Allow karo.")
+            requestPermissions(arrayOf(
+                android.Manifest.permission
+                    .RECORD_AUDIO),
+                WakeListener.REQ_WAKE_MIC)
+            return
+        }
+        ensureWakeListener().start()
+        toast("Voice Wake on — \"" + wakePhrase() +
+            "\" bolo, phir command. App khula " +
+            "rehne par hi sunega.")
     }
 
     override fun onRequestPermissionsResult(
@@ -724,6 +986,21 @@ open class MainActivity : Activity() {
         // Mic permission Allow hote hi sunna shuru.
         speechVoice?.handlePermissionResult(
             requestCode, grantResults)
+        if (requestCode == WakeListener.REQ_WAKE_MIC) {
+            if (grantResults.firstOrNull() ==
+                android.content.pm.PackageManager
+                    .PERMISSION_GRANTED)
+                startWakeIfEnabled()
+            else {
+                Hub.prefs(this).edit().putBoolean(
+                    WakePhrase.PREF_ENABLED, false)
+                    .apply()
+                AppState.setWakeListening(false)
+                toast("Microphone permission nahi " +
+                    "mili — Voice Wake off raha.")
+                refreshUi()
+            }
+        }
         if (requestCode == SocialLinks.REQ_CONTACTS)
             toast(if (grantResults.firstOrNull() ==
                     android.content.pm.PackageManager
@@ -866,6 +1143,9 @@ open class MainActivity : Activity() {
         headerView?.visibility = chromeVis
         encryptedSearchRow?.visibility = chromeVis
         bottomNavHost?.visibility = chromeVis
+        // Browser full-screen par Live Activity bar bhi
+        // hide; Dashboard/Settings par wapas.
+        liveBarView?.visibility = chromeVis
         if (target != prevIdx) {
             val page = pages[pageIdx]
             val dir = if (target > prevIdx) 1f else -1f
@@ -1142,14 +1422,17 @@ open class MainActivity : Activity() {
                 "the same Wi-Fi (or this phone's " +
                 "hotspot), tap Connect below, then " +
                 "tap Allow on your MacBook. Or scan its " +
-                "QR code.", 12f, MUTED).apply {
+                "QR code, or enter the 6-digit pairing " +
+                "code shown there.", 12f, MUTED).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(2) }
         }
         connectPanel.addView(connectSub)
-        // Allow pairing only (v6.09): QR scan + Connect.
-        // No code is shown or typed anywhere.
+        // Teen raaste (rn v1.0.9): QR scan, desktop par
+        // dikha 6-digit pairing code type karke, ya
+        // Connect + Allow. Teeno selected slot par hi
+        // verify karke save karte hain.
         connectActions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -1165,6 +1448,46 @@ open class MainActivity : Activity() {
                     LinearLayout.LayoutParams(dp(180), dp(42))
                         .apply { topMargin = dp(10) }
             })
+        // Pairing code entry: desktop par dikha 6-digit
+        // code (123-456 bhi chalega). Numeric keyboard,
+        // zyada se zyada 7 character (6 digit + hyphen).
+        pairCodeSlot = selectedDevice
+        pairCodeInput = EditText(this).apply {
+            hint = "6-digit pairing code"
+            contentDescription = "6-digit pairing code"
+            setTextColor(INK); setHintTextColor(MUTED)
+            textSize = 16f; maxLines = 1
+            gravity = Gravity.CENTER
+            background = rounded(
+                AppTheme.fieldBg(this@MainActivity), 12,
+                AppTheme.fieldStroke(this@MainActivity))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            inputType = InputType.TYPE_CLASS_NUMBER
+            keyListener =
+                android.text.method.DigitsKeyListener
+                    .getInstance("0123456789- ")
+            filters = arrayOf(
+                android.text.InputFilter.LengthFilter(7))
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId ==
+                        EditorInfo.IME_ACTION_DONE) {
+                    connectWithCode(); true
+                } else false
+            }
+            layoutParams =
+                LinearLayout.LayoutParams(dp(180), dp(48))
+                    .apply { topMargin = dp(8) }
+        }
+        connectActions.addView(pairCodeInput)
+        pairCodeBtn = btn("Connect with code") {
+            connectWithCode() }.apply {
+            maxLines = 1
+            layoutParams =
+                LinearLayout.LayoutParams(dp(180), dp(48))
+                    .apply { topMargin = dp(8) }
+        }
+        connectActions.addView(pairCodeBtn)
         connectBtn = btn("Tap to connect", true) {
             connectTap() }.apply {
             layoutParams =
@@ -1457,15 +1780,37 @@ open class MainActivity : Activity() {
                 "the same Wi-Fi (or this phone's " +
                 "hotspot), tap Connect below, then " +
                 "tap Allow on your MacBook. Or scan its " +
-                "QR code."
+                "QR code, or enter the 6-digit pairing " +
+                "code shown there."
         else "Keep MyDesk Plus open on your Windows PC " +
             "on the same Wi-Fi (or this phone's " +
             "hotspot), tap Connect below, then " +
             "tap Allow on your Windows PC. Or scan its " +
-            "QR code."
+            "QR code, or enter the 6-digit pairing " +
+            "code shown there."
         // Windows panel: "Tap to connect" nahi, "Connect".
         connectBtn.text = if (mac) "Tap to connect"
             else "Connect"
+        // Slot badla to purana typed code saaf: ek
+        // device ka code doosre slot par na jaye.
+        // Verify chalte waqt input/button band rahein.
+        if (::pairCodeInput.isInitialized) {
+            if (pairCodeSlot != selectedDevice &&
+                !pairCodeBusy) {
+                pairCodeSlot = selectedDevice
+                pairCodeInput.setText("")
+            }
+            pairCodeInput.isEnabled = !pairCodeBusy
+            pairCodeInput.alpha =
+                if (pairCodeBusy) 0.5f else 1f
+        }
+        if (::pairCodeBtn.isInitialized) {
+            pairCodeBtn.isEnabled = !pairCodeBusy
+            pairCodeBtn.alpha =
+                if (pairCodeBusy) 0.5f else 1f
+            pairCodeBtn.text = if (pairCodeBusy)
+                "Connecting…" else "Connect with code"
+        }
         connectActions.visibility = View.VISIBLE
     }
 
@@ -2113,7 +2458,48 @@ open class MainActivity : Activity() {
         if (trailing != null) r.addView(trailing)
         else if (click != null) r.addView(
             label("›", 18f, MUTED))
+        // Universal Search ke Settings result se yahi
+        // row scroll + highlight hoti hai (title hi
+        // index ki key hai, SettingsIndex).
+        r.tag = title
+        settingsRows[title] = r
         return r
+    }
+
+    /**
+     * Settings kholkar usi option tak scroll +
+     * highlight (Universal Search Settings result,
+     * rn v1.0.9). Option na mile to sirf Settings
+     * khulti hai, galat jagah highlight nahi hota.
+     */
+    private fun highlightSetting(title: String) {
+        showPage(1)
+        val row = settingsRows[title] ?: return
+        val scroll = settingsScroll ?: return
+        highlightedSettingRow?.background =
+            rounded(CARD2, 16, AppTheme.stroke(this))
+        highlightedSettingRow = row
+        row.background = rounded(
+            AppTheme.greenBg(this), 16, GREEN, 2)
+        scroll.post {
+            // Row ki asal jagah: head card + row offset.
+            var y = row.top
+            var parent = row.parent as? View
+            while (parent != null &&
+                parent != scroll.getChildAt(0)) {
+                y += parent.top
+                parent = parent.parent as? View
+            }
+            scroll.smoothScrollTo(0,
+                (y - dp(16)).coerceAtLeast(0))
+        }
+        handler.postDelayed({
+            if (highlightedSettingRow == row) {
+                row.background = rounded(CARD2, 16,
+                    AppTheme.stroke(this))
+                highlightedSettingRow = null
+            }
+        }, 2_500L)
     }
 
     private fun settingSwitch(key: String, def: Boolean,
@@ -2710,6 +3096,76 @@ open class MainActivity : Activity() {
                 toast(DndSync.statusText(this))
             }
         })
+        // Voice Wake (rn v1.0.9): default phrase
+        // "Hey Desk", default OFF. On ho to app khula
+        // rehne par phrase sunta hai, indicator Live
+        // Activity bar par. Battery zyada lagti hai
+        // (lagatar recognizer), background/screen-off
+        // mein Android mic band kar sakta hai — ye
+        // row ke neeche saaf likha hai.
+        var wakeSub: TextView? = null
+        fun wakeSubText(): String =
+            (if (wakeEnabled())
+                "On · say \"" + wakePhrase() +
+                    "\" then command"
+            else "Off · mic does not listen") +
+                " · app open only · uses more battery"
+        val wakeSwitch = Switch(this).apply {
+            isChecked = wakeEnabled()
+            contentDescription = "Voice Wake"
+            setOnCheckedChangeListener { _, on ->
+                if (suppressSwitch)
+                    return@setOnCheckedChangeListener
+                setWakeEnabled(on)
+                wakeSub?.text = wakeSubText()
+            }
+        }
+        head.addView(settingRow("🎤", "Voice Wake",
+            wakeSubText(),
+            trailing = wakeSwitch,
+            subRef = { wakeSub = it }) {
+            toast(wakeSubText())
+        })
+        head.addView(settingRow("🗣️", "Wake Phrase",
+            "\"" + wakePhrase() +
+                "\" · tap to change") {
+            val input = EditText(this).apply {
+                setText(wakePhrase())
+                setSelection(text.length)
+                hint = WakePhrase.DEFAULT_PHRASE
+                contentDescription = "Wake phrase"
+            }
+            AlertDialog.Builder(
+                this, AppTheme.dialogTheme(this))
+                .setTitle("Wake Phrase")
+                .setMessage("Say this phrase, then " +
+                    "your command. Default: " +
+                    WakePhrase.DEFAULT_PHRASE)
+                .setView(input)
+                .setPositiveButton("Save") { _, _ ->
+                    val entered = input.text
+                        .toString().trim()
+                    if (!WakePhrase
+                            .isValidPhrase(entered)) {
+                        toast("Phrase too short — " +
+                            "not saved.")
+                    } else {
+                        Hub.prefs(this).edit()
+                            .putString(
+                                WakePhrase.PREF_PHRASE,
+                                entered).apply()
+                        wakeSub?.text = wakeSubText()
+                        wakeListener
+                            ?.restartIfRunning()
+                        paintLiveActivity()
+                        toast("Wake phrase: \"" +
+                            entered + "\"")
+                        refreshUi()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
         head.addView(settingRow("🔒", "Privacy & Security",
             "End-to-end encrypted · Allow pairing",
             trailing = label("E2EE ON", 9f,
@@ -2759,7 +3215,9 @@ open class MainActivity : Activity() {
         // Updates aur Previous Version About ke andar
         // hain; permission
         // maangne wale feature apni jagah prompt karte hain.
-        return pageScroll(col)
+        val scroll = pageScroll(col)
+        settingsScroll = scroll
+        return scroll
     }
 
     // ---------------------------------------------------------- Actions
@@ -3009,7 +3467,8 @@ open class MainActivity : Activity() {
         AppState.macRam = -1
         AppState.notifyChanged()
         live("Disconnected — new pairing needed. Tap Connect " +
-            "and tap Allow on the MacBook, or scan its QR code.")
+            "and tap Allow on the MacBook, scan its QR " +
+            "code, or enter its 6-digit pairing code.")
         refreshUi()
     }
     // Sirf diya gaya ek text Mac ko (rn Change 22: latest
@@ -4160,13 +4619,19 @@ open class MainActivity : Activity() {
                         live("Your $devName could not be " +
                             "identified on this Wi-Fi. Keep " +
                             "MyDesk Plus open on your " +
-                            "$devName, or scan its QR code.")
+                            "$devName, scan its QR code, " +
+                            "or enter its 6-digit " +
+                            "pairing code.")
                         toast("Could not identify your " +
-                            "$devName — scan its QR code")
+                            "$devName — scan its QR code " +
+                            "or enter its pairing code")
                     } else {
                         live("No computer found. Keep " +
                             "MyDesk Plus open on your " +
-                            "$devName on the same Wi-Fi.")
+                            "$devName on the same Wi-Fi, " +
+                            "then scan its QR code or " +
+                            "enter its 6-digit pairing " +
+                            "code.")
                         toast("No computer found on this Wi-Fi")
                     }
                     refreshUi()
@@ -4198,8 +4663,9 @@ open class MainActivity : Activity() {
                                     "was connected. Keep " +
                                     "MyDesk Plus open on " +
                                     "your $devName and tap " +
-                                    "Connect again, or scan " +
-                                    "its QR code.")
+                                    "Connect again, scan its " +
+                                    "QR code, or enter its " +
+                                    "6-digit pairing code.")
                                 toast("Wrong device — " +
                                     "nothing connected")
                                 refreshUi()
@@ -4264,6 +4730,141 @@ open class MainActivity : Activity() {
         }
     }
 
+    // Pairing code se connect (rn v1.0.9): desktop par
+    // dikha 6-digit code type karo. Candidate sirf
+    // selected slot ke (ConnectTarget; saved-IP
+    // fallback bhi sirf usi slot ka), code se ping
+    // verify ho tabhi save — galat code / device na
+    // mile to purani pairing bilkul nahi badalti, aur
+    // code galat device ko bheja hi nahi jaata.
+    private fun connectWithCode() {
+        if (pairCodeBusy) return
+        val pc = selectedDevice == "pc"
+        val devName = if (pc) "Windows PC" else "MacBook"
+        val code = PairingCode.normalize(
+            pairCodeInput.text?.toString().orEmpty())
+        if (code == null) {
+            live("Enter the 6-digit pairing code shown " +
+                "on your $devName (for example 123-456), " +
+                "or scan its QR code.")
+            toast("Enter the 6-digit pairing code shown " +
+                "on your $devName")
+            return
+        }
+        pairCodeBusy = true
+        pairCodeSlot = selectedDevice
+        paintConnectPanel()
+        live("Searching for your $devName on Wi-Fi…")
+        thread {
+            try {
+                val found = Hub.discover(this)
+                val macIp = Hub.ip(this)
+                val pcIp = Hub.pcIp(this)
+                val macDevId = Hub.prefs(this)
+                    .getString("mac_device_id", "") ?: ""
+                val pcDevId = Hub.prefs(this)
+                    .getString("pc_device_id", "") ?: ""
+                val candidates =
+                    PairingCode.candidatesForCode(
+                        pc, found.map {
+                            ConnectTarget.Candidate(
+                                it.name, it.ip, it.port,
+                                it.platform, it.deviceId)
+                        }, macIp, pcIp, macDevId, pcDevId,
+                        savedPort = if (pc) Hub.pcPort(this)
+                            else Hub.port(this),
+                        devName = devName)
+                if (candidates.isEmpty()) {
+                    runOnUiThread {
+                        if (found.isNotEmpty()) {
+                            live("Your $devName could not " +
+                                "be identified on this " +
+                                "Wi-Fi, so the code was " +
+                                "not sent to any other " +
+                                "device. Keep MyDesk Plus " +
+                                "open on your $devName on " +
+                                "the same Wi-Fi, scan its " +
+                                "QR code, or check the " +
+                                "code and try again.")
+                            toast("Could not identify " +
+                                "your $devName — scan its " +
+                                "QR code")
+                        } else {
+                            live("No $devName found on " +
+                                "this Wi-Fi. Keep MyDesk " +
+                                "Plus open on your " +
+                                "$devName on the same " +
+                                "Wi-Fi (or this phone's " +
+                                "hotspot), then enter the " +
+                                "code again or scan its " +
+                                "QR code.")
+                            toast("No $devName found on " +
+                                "this Wi-Fi")
+                        }
+                        refreshUi()
+                    }
+                    return@thread
+                }
+                val (hit, wrongCode) = Hub.pingCandidates(
+                    candidates.map { it.ip to it.port },
+                    code)
+                runOnUiThread {
+                    if (hit != null) {
+                        val hitCandidate =
+                            candidates.firstOrNull {
+                                it.ip == hit.first }
+                        val name = hitCandidate?.name
+                            ?.takeIf {
+                                it.isNotBlank() &&
+                                    it != "Computer" }
+                            ?: hit.third.takeIf {
+                                it.isNotBlank() &&
+                                    it != "Computer" }
+                            ?: devName
+                        // Saved-IP fallback par deviceId
+                        // khaali hota hai — purana slot
+                        // deviceId mitao mat.
+                        val deviceId = hitCandidate
+                            ?.deviceId?.ifBlank {
+                                if (pc) pcDevId
+                                else macDevId }
+                            ?: if (pc) pcDevId else macDevId
+                        pairCodeInput.setText("")
+                        saveConnection(pc, hit.first, code,
+                            hit.second, name, deviceId)
+                        live("Connected to $name ✓")
+                    } else if (wrongCode) {
+                        live("That pairing code does not " +
+                            "match your $devName. Check " +
+                            "the 6-digit code shown " +
+                            "there and try again, or " +
+                            "scan its QR code. Nothing " +
+                            "was changed.")
+                        toast("Wrong pairing code — " +
+                            "check the code on your " +
+                            "$devName")
+                    } else {
+                        live("Your $devName did not " +
+                            "respond. Keep this phone " +
+                            "and your $devName on the " +
+                            "same Wi-Fi, keep MyDesk " +
+                            "Plus open there, then try " +
+                            "the code again or scan its " +
+                            "QR code.")
+                        toast("Connection failed — check " +
+                            "both are on the same Wi-Fi")
+                    }
+                    refreshUi()
+                }
+            } finally {
+                runOnUiThread {
+                    pairCodeBusy = false
+                    paintConnectPanel()
+                }
+            }
+        }
+    }
+
     private fun saveConnection(pc: Boolean, ip: String,
                                code: String, port: Int,
                                name: String,
@@ -4312,29 +4913,33 @@ open class MainActivity : Activity() {
                 .addOnFailureListener { e ->
                     toast("QR scan failed: ${e.message}. " +
                         "Tap Connect and tap Allow on " +
-                        "the computer instead.")
+                        "the computer, or enter its " +
+                        "6-digit pairing code instead.")
                 }
         } catch (e: Exception) {
             toast("QR scanner unavailable: ${e.message}. " +
                 "Tap Connect and tap Allow on the " +
-                "computer instead.")
+                "computer, or enter its 6-digit " +
+                "pairing code instead.")
         }
     }
 
     private fun applyPairUri(raw: String) {
         val payload = PairPayloadParser.parse(raw)
-        // QR platform routing (v6.07, v6.10 sakht):
-        // Windows QR (platform=windows) hamesha PC slot
-        // mein, Mac QR Mac slot mein — chahe us waqt
-        // doosra device selected ho. Platform na ho to
-        // wo Mac QR hai (Windows QR hamesha platform
-        // bhejta hai), isliye selected tab par bharosa
-        // karke Mac QR PC slot mein kabhi nahi jayega.
-        val pc = payload.platform == "windows"
+        // QR platform routing (v6.07, v6.10 sakht;
+        // v1.0.9 desktop QR platform=mac|windows bhejta
+        // hai): QR ka apna platform slot tay karta hai,
+        // phone par selected slot nahi — Windows QR
+        // hamesha PC slot mein, Mac QR Mac slot mein,
+        // chahe us waqt doosra device selected ho.
+        // Platform na ho to wo purana Mac QR hai
+        // (Windows QR hamesha platform bhejta hai).
+        val pc = PairingCode.qrSlotIsPc(payload.platform)
         val devName = if (pc) "Windows PC" else "MacBook"
         if (!Hub.isValidSecret(payload.code)) {
             toast("This QR code could not be read. Scan " +
-                "the fresh QR on your $devName, or tap " +
+                "the fresh QR on your $devName, enter " +
+                "its 6-digit pairing code, or tap " +
                 "Connect and tap Allow there.")
             return
         }
@@ -4359,12 +4964,21 @@ open class MainActivity : Activity() {
             wrongCode = qrWrong
             // 2) QR address stale/unreachable ho to Wi-Fi
             //    discovery fallback, wahi QR code, saare
-            //    discovered candidate bhi parallel.
+            //    discovered candidate bhi parallel — par
+            //    doosre slot ka address / doosri platform
+            //    wala device kabhi nahi (galat slot mein
+            //    save na ho, chahe code mil bhi jaye).
             if (hitIp.isEmpty()) {
                 val otherIp =
                     if (pc) Hub.ip(this) else Hub.pcIp(this)
+                val wanted =
+                    ConnectTarget.wantedPlatform(pc)
                 val found = Hub.discover(this)
-                    .filter { it.ip != otherIp }
+                    .filter {
+                        it.ip != otherIp &&
+                            (it.platform.isBlank() ||
+                                it.platform == wanted)
+                    }
                 val (dHit, dWrong) = Hub.pingCandidates(
                     found.map { it.ip to it.port },
                     payload.code)
@@ -4387,15 +5001,19 @@ open class MainActivity : Activity() {
                 } else if (wrongCode) {
                     live("This QR code is old or does not " +
                         "match. Scan the fresh QR on your " +
-                        "$devName, or tap Connect and tap " +
-                        "Allow there.")
+                        "$devName, enter its 6-digit " +
+                        "pairing code, or tap Connect " +
+                        "and tap Allow there.")
                     toast("QR code does not match \u2014 scan " +
-                        "the fresh QR or tap Connect")
+                        "the fresh QR or enter its " +
+                        "pairing code")
                 } else {
                     live("QR code found but your $devName " +
                         "did not respond. Keep phone and " +
                         "$devName on the same Wi-Fi, keep " +
-                        "MyDesk Plus open there, and try again.")
+                        "MyDesk Plus open there, and try " +
+                        "again or enter its 6-digit " +
+                        "pairing code.")
                     toast("Connection failed \u2014 check both " +
                         "are on the same Wi-Fi")
                 }
@@ -4434,7 +5052,16 @@ open class MainActivity : Activity() {
         }
         if (intent.getBooleanExtra("open_settings", false)) {
             intent.removeExtra("open_settings")
-            handler.post { showPage(1) }
+            // Universal Search Settings result: Settings
+            // khulkar usi option tak scroll + highlight.
+            val highlight = intent
+                .getStringExtra("settings_highlight")
+            intent.removeExtra("settings_highlight")
+            handler.post {
+                if (highlight.isNullOrBlank())
+                    showPage(1)
+                else highlightSetting(highlight)
+            }
             return
         }
         // Shake toggle (rn): Shelf khula ho to dobara shake
@@ -7631,6 +8258,7 @@ open class MainActivity : Activity() {
                 else -> AppTheme.stroke(this@MainActivity)
             })
         paintConnectPanel()
+        paintLiveActivity()
         if (devicesDlg?.isShowing == true)
             devicesDetailTv?.text = connectedDevicesText()
         if (aboutDlg?.isShowing == true)

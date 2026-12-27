@@ -49,7 +49,7 @@ def check(name, cond):
 
 
 # Version nahi badla
-check("versionName 1.0.9", "versionName '1.0.9'" in gradle)
+check("versionName 1.0.9", "versionName '1.0.10'" in gradle)
 
 # Manifest XML valid + permissions/classes
 ET.parse(ROOT / "app/src/main/AndroidManifest.xml")
@@ -126,8 +126,9 @@ check("search device+folder",
       "deviceName" in search and "folder" in remote)
 check("search disconnected clear",
       "not connected — not searched" in remote)
-check("save to device options",
-      '"Save to "' in remote and "saveCopy" in search)
+check("send to device options (rn naya)",
+      '"Send File"' in remote and "saveCopy" in search
+      and "SendDestinations.forSource(" in remote)
 check("copy relay contract",
       '"file_search_send"' in search
       and '"file_search_copy"' in search)
@@ -222,10 +223,10 @@ check("AI third-party cookies off",
 
 # 13. Main tab bar: 8 tab ek hi bar mein, andar alag
 # category tab nahi (rn badlav)
-tab_keys = ("dashboard", "devices", "ai", "social",
-            "files", "tools", "browser", "settings")
-tab_names = ("Dashboard", "Devices", "AI", "Social",
-             "Files", "Tools", "Browser", "Settings")
+tab_keys = ("dashboard", "tools", "browser", "ai",
+            "devices", "social", "files", "settings")
+tab_names = ("Dashboard", "Tools", "Browser", "AI",
+             "Devices", "Social", "Files", "Settings")
 positions = [bottomnav.index(f'"{k}" to "{n}"')
              for k, n in zip(tab_keys, tab_names)]
 check("main tab bar 8 tabs order",
@@ -312,8 +313,9 @@ for name, src in (("PDF", pdftool), ("Image", imgtool)):
           "AppState.addListener(saveConnListener)" in src
           and "AppState.removeListener(saveConnListener)"
           in src)
-check("Universal Search save connected only",
-      "dests.addAll(connectedDesktops())" in remote)
+check("Universal Search send connected only",
+      "SendDestinations.forSource(" in remote
+      and "AppState.pcConnected" in remote)
 check("Shelf send connected only",
       "if (mac) View.VISIBLE else View.GONE" in main
       and "if (pc) View.VISIBLE else View.GONE" in main)
@@ -337,8 +339,14 @@ check("main search query results ko jaati hai",
 check("Files category me duplicate search nahi",
       '"Universal Search"' not in tools
       and 'remote("search")' not in tools)
-check("results screen me dusra search bar nahi",
-      "queryBox" not in remote)
+# Live typing (rn naya): results screen par wahi
+# query wala live search box hai, type karte hi
+# debounce se results badalte hain, Enter required
+# nahi. Dashboard main search ek hi hai (upar).
+check("results screen live search box (rn naya)",
+      "onSearchTextChanged(" in remote
+      and "LiveSearch.DEBOUNCE_MS" in remote
+      and 'hint = "Universal Search"' in remote)
 check("encrypted pill compact, text saaf",
       "LinearLayout.LayoutParams(-2, dp(20))" in main
       and "setPadding(dp(8), dp(1), dp(8), dp(1))"

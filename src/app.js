@@ -12,6 +12,12 @@ let state = null;
 let lastBrowserTabSeq = 0;
 let browserListKind = '';
 const $ = (s) => document.querySelector(s);
+// rn (27 Dec 2026): Windows par traffic-light dots nahi hote,
+// isliye title bar ka naam left kinare se shuru ho; Mac par
+// dots ke bagal (CSS left:84px). Class yahin sabse upar lagti
+// hai taaki pehle paint se hi sahi jagah dikhe.
+document.body.classList.toggle('is-windows',
+  /windows/i.test(navigator.userAgent || ''));
 // Jad (rn photo 25 Dec 02:35): escHtml define hi nahi tha —
 // storage/contacts/notification/log sab "Can't find
 // variable: escHtml" par girte the. Sabse upar define karo.
@@ -108,11 +114,11 @@ function moveBrowserBar(toTitlebar) {
   document.body.classList.toggle('browser-open',
     !!toTitlebar);
   if (toTitlebar) {
-    // Mac par left traffic lights ki jagah chhodo;
-    // Windows par native title bar upar hai, web row
-    // me traffic lights nahi, isliye left se shuru.
+    // Naam left me hai (Mac: dots ke bagal 84px se,
+    // Windows: 14px se; naam ~122px chauda) — browser
+    // bar naam ke right se shuru ho, naam dikhta rahe.
     slot.style.left = /windows/i.test(
-      navigator.userAgent || '') ? '10px' : '84px';
+      navigator.userAgent || '') ? '156px' : '226px';
     parts.forEach((p) => slot.appendChild(p));
     slot.classList.remove('hidden');
   } else {
@@ -1537,7 +1543,14 @@ let activeTransferXhr = null, transferCancelled = false;
 // v4.27 (rn): Live section deleted.
 // Event feedback ab chhote toast mein, aur chalti transfer
 // ka progress + Cancel transfer bar mein dikhta hai.
-function paintLive(title, sub, ok, filePath) {
+let notifLiveSeen = new Map();
+function paintLive(title, sub, ok, filePath, kind) {
+  // Phone notification sirf Live Activity me (rn) —
+  // toast/banner/pop-up duplicate bilkul nahi.
+  // Notification History page alag hai, wahan history
+  // rehti hai.
+  const isNotification = kind === 'notification' ||
+    String(title || '').startsWith('🔔');
   const bar = document.querySelector('#transferBar');
   const isTransfer =
     /^(Sending|Receiving|Copying)/.test(String(title || ''));
@@ -1551,12 +1564,28 @@ function paintLive(title, sub, ok, filePath) {
   }
   const la = document.querySelector('#dashLiveActivity');
   if (la) la.textContent = title + (sub ? ' — ' + sub : '');
+  // Badi/long activity par bar khud bada ho jaye taaki
+  // poori activity dikhe; chhoti par wapas chhota
+  // (dashboard IIFE ka dashLiveAutoExpand).
+  if (typeof window.__mydeskLiveAutoExpand === 'function')
+    window.__mydeskLiveAutoExpand(
+      title + (sub ? ' — ' + sub : ''));
   // v1.0.9 (rn): bottom Live Activity bar khulne par
   // pichhli activity bhi dikhe. Ek jaisi lagatar entry
   // dobara nahi (transfer progress spam na bane).
   const liveList = document.querySelector('#dashLiveList');
   if (liveList && title) {
     const line = title + (sub ? ' — ' + sub : '');
+    // Dedupe: wahi notification dobara aaye to Live
+    // Activity me duplicate entry nahi (10 minute).
+    if (isNotification) {
+      const seenAt = notifLiveSeen.get(line) || 0;
+      if (Date.now() - seenAt < 600000) return;
+      notifLiveSeen.set(line, Date.now());
+      for (const [k, at] of notifLiveSeen)
+        if (Date.now() - at >= 600000)
+          notifLiveSeen.delete(k);
+    }
     if (liveList.firstElementChild?.dataset.line !== line) {
       const row = document.createElement('div');
       row.className = 'dash-live-row' + (ok ? '' : ' is-off');
@@ -1571,7 +1600,7 @@ function paintLive(title, sub, ok, filePath) {
         liveList.lastElementChild.remove();
     }
   }
-  if (isTransfer) return;
+  if (isTransfer || isNotification) return;
   const toast = document.querySelector('#dashToast');
   if (toast) {
     const msg = (ok ? '' : '! ') + title + (sub ? ' — ' + sub : '');
@@ -1630,7 +1659,8 @@ function updateLiveStatus(st) {
   if (ev && ev.at && ev.at !== liveEventAt &&
       (ev.hold || Date.now() - ev.at < liveMs)) {
     liveEventAt = ev.at;
-    paintLive(ev.text, ev.sub || '', ev.ok !== false, ev.filePath || '');
+    paintLive(ev.text, ev.sub || '', ev.ok !== false,
+      ev.filePath || '', ev.kind || '');
     clearTimeout(liveTimer); liveTimer = null;
     if (!ev.hold) liveTimer = setTimeout(defaultLive,
       Math.max(0, liveMs - (Date.now() - ev.at)));
@@ -2003,6 +2033,8 @@ async function pollState() {
     : { volumePercent: p?.volumePercent });
   paintSecondMonitor(state.secondMonitor);
   updateLiveStatus(state);
+  handleVoiceState(state && state.voice);
+  voiceWakeSync();
   const payload = state.update.phonePayload || {};
   // v5.0.7 (rn): update ka message/error poll se mite nahi.
   // v5.0.8 (rn): "Phone update ready: no APK" jhoothi line
@@ -3778,17 +3810,154 @@ const VOICE_UNAVAILABLE_MSG = 'On-device voice ' +
   'the cloud for recognition.';
 let voiceRec = null;
 let voiceListening = false;
+// Wake mode (rn): 'off' | 'wake' (phrase ka intezaar)
+// | 'command' (phrase ke baad kaam sun raha hai).
+let voiceMode = 'off';
+let voiceSeqSeen = -1;
+let voiceCommandUntil = 0;
+let voiceWakeRetryAt = 0;
+function voiceWakePhrase() {
+  const p = settings && settings.voiceWakePhrase;
+  return (p && String(p).trim()) || 'Hey Desk';
+}
 function paintVoiceBtn() {
   const b = $('#voiceCmdBtn');
   if (!b) return;
-  b.classList.toggle('listening', voiceListening);
-  b.setAttribute('aria-pressed', String(voiceListening));
-  b.title = voiceListening
+  b.classList.toggle('listening',
+    voiceListening || voiceMode === 'command');
+  b.classList.toggle('wake-listening',
+    voiceMode === 'wake');
+  b.setAttribute('aria-pressed',
+    String(voiceListening || voiceMode !== 'off'));
+  b.title = voiceMode === 'command'
+    ? 'Listening… speak a command'
+    : voiceMode === 'wake'
+    ? 'Voice wake on — say "' + voiceWakePhrase() +
+      '" (mic is listening for the wake phrase)'
+    : voiceListening
     ? 'Listening… tap to stop'
     : 'Voice control — tap and speak a command';
 }
+async function voiceNativeStart(wake) {
+  const r = await post('/api/local/voice/start',
+    { wake: !!wake, phrase: voiceWakePhrase() });
+  voiceMode = wake ? 'wake' : 'command';
+  if (!wake) voiceCommandUntil = Date.now() + 15000;
+  paintVoiceBtn();
+  return r;
+}
+async function voiceNativeStop() {
+  voiceMode = 'off';
+  paintVoiceBtn();
+  try { await post('/api/local/voice/stop', {}); }
+  catch { /* helper pehle se band */ }
+}
+// Wake toggle ON ho to helper wake mode me chale;
+// OFF ho to mic bilkul band (privacy, rn).
+async function voiceWakeSync() {
+  const on = !!(settings && settings.voiceWakeOn);
+  if (on && voiceMode === 'off' &&
+      Date.now() >= voiceWakeRetryAt) {
+    try {
+      await voiceNativeStart(true);
+      voiceStatus('Voice wake on — say "' +
+        voiceWakePhrase() + '" then a command.', 5000);
+    } catch (e) {
+      voiceWakeRetryAt = Date.now() + 60000;
+      voiceStatus('Voice wake could not start: ' +
+        e.message, 7000);
+    }
+  } else if (!on && voiceMode === 'wake') {
+    await voiceNativeStop();
+  }
+}
+function voiceHeard(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return;
+  const phrase = voiceWakePhrase().toLowerCase();
+  const low = text.toLowerCase();
+  const at = low.indexOf(phrase);
+  if (voiceMode === 'wake') {
+    if (at < 0) return; // wake phrase nahi, ignore
+    const rest = text.slice(at + phrase.length)
+      .replace(/^[\s,.:-]+/, '').trim();
+    voiceMode = 'command';
+    voiceCommandUntil = Date.now() + 8000;
+    paintVoiceBtn();
+    if (rest) { voiceHeard(rest); return; }
+    voiceStatus('Listening… speak a command: ' +
+      '"open Tools", "open Browser", "Settings".', 8000);
+    return;
+  }
+  if (voiceMode === 'command') {
+    const cmdText = at >= 0
+      ? text.slice(at + phrase.length)
+          .replace(/^[\s,.:-]+/, '').trim() || text
+      : text;
+    const cmd = voiceCommandFor(cmdText);
+    runVoiceCommand(cmd || { action: 'unknown' },
+      cmdText);
+    // Kaam ho gaya: wake ON ho to wake mode, warna band.
+    if (settings && settings.voiceWakeOn) {
+      voiceMode = 'wake'; paintVoiceBtn();
+    } else {
+      voiceNativeStop();
+    }
+  }
+}
+function handleVoiceState(v) {
+  if (!v) return;
+  if (voiceSeqSeen < 0) voiceSeqSeen = v.seq || 0;
+  if ((v.seq || 0) !== voiceSeqSeen) {
+    voiceSeqSeen = v.seq || 0;
+    if (voiceMode !== 'off') voiceHeard(v.text);
+  }
+  if (voiceMode === 'command' &&
+      Date.now() > voiceCommandUntil &&
+      !(settings && settings.voiceWakeOn)) {
+    voiceNativeStop();
+    voiceStatus('Voice control stopped — nothing ' +
+      'heard. Tap the mic to try again.');
+  } else if (voiceMode === 'command' &&
+      Date.now() > voiceCommandUntil &&
+      settings && settings.voiceWakeOn) {
+    voiceMode = 'wake'; paintVoiceBtn();
+  }
+  if (!v.listening && voiceMode !== 'off' &&
+      Date.now() > voiceCommandUntil) {
+    voiceMode = 'off'; paintVoiceBtn();
+    // Helper gir gaya to turant restart loop nahi —
+    // 15 second baad wake dobara try hoga.
+    if (settings && settings.voiceWakeOn)
+      voiceWakeRetryAt = Date.now() + 15000;
+  }
+}
 const voiceCmdBtn = $('#voiceCmdBtn');
-if (voiceCmdBtn) voiceCmdBtn.onclick = () => {
+if (voiceCmdBtn) voiceCmdBtn.onclick = async () => {
+  // Native bridge (Mac NSSpeechRecognizer / Windows
+  // System.Speech) — WebView me Web Speech nahi hai,
+  // yahi asal rasta hai. Band karne par ruk jata hai.
+  if (voiceMode === 'command') {
+    if (settings && settings.voiceWakeOn) {
+      voiceMode = 'wake'; paintVoiceBtn();
+      voiceStatus('Voice wake on — say "' +
+        voiceWakePhrase() + '".');
+    } else {
+      await voiceNativeStop();
+      voiceStatus('Voice control stopped.');
+    }
+    return;
+  }
+  try {
+    await voiceNativeStart(false);
+    voiceStatus('Listening… speak a command: ' +
+      '"open Tools", "open Browser", "Settings", ' +
+      '"WhatsApp kholo". Tap the mic to stop.', 9000);
+    return;
+  } catch (e) {
+    voiceMode = 'off'; paintVoiceBtn();
+    // Native na chale to Web Speech on-device try karo.
+  }
   const Rec = window.SpeechRecognition ||
     window.webkitSpeechRecognition;
   if (!Rec) { voiceStatus(VOICE_UNAVAILABLE_MSG, 7000);
@@ -5811,7 +5980,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   }
   function dashShowTab(tab) {
     dashTab = DASH_TAB_IDS[tab] ? tab : 'dash';
-    dashCat = DASH_CATS[dashTab] || '';
+    // dashCat hamesha lowercase category key hai
+    // ('devices'/'ai'/...) — controls ke cat se match
+    // yahi karta hai. Capital label (DASH_CATS value)
+    // sirf title ke liye hai; use dashCat me rakhne se
+    // filter khaali ho jata tha aur Devices/AI/Social/
+    // Files/Tools blank dikhte the.
+    dashCat = DASH_CATS[dashTab] ? dashTab : '';
     dashPaintTabOn();
     // Category grid Dashboard wale view me hi (left
     // panel + right window area); Tools me PDF/Image
@@ -5822,11 +5997,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     $('#dashFmtHead')?.classList.add('hidden');
     const title = $('#dashCatTitle');
     if (title) {
-      title.textContent = DASH_CATS[dashTab] || '';
-      title.classList.toggle('hidden', !dashCat);
+      // Dashboard par bhi selected device ke shortcuts
+      // device cards ke neeche hamesha dikhen (rn) —
+      // category tab usi grid ko filter karta hai.
+      title.textContent = DASH_CATS[dashTab] || 'Shortcuts';
+      title.classList.remove('hidden');
     }
-    $('#dashControls')?.classList.toggle('hidden',
-      !dashCat);
+    $('#dashControls')?.classList.remove('hidden');
     dashSig = ''; dashPaint();
   }
   for (const [tab, sel] of Object.entries(DASH_TAB_IDS)) {
@@ -5940,6 +6117,47 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       : 'Notifications OFF');
     dashSig = ''; dashPaint();
   };
+
+  // ---- Voice Wake toggle + phrase (Settings, rn):
+  // default phrase "Hey Desk", toggle default OFF.
+  // OFF = mic bilkul nahi sunta; ON = wake listening
+  // + mic button par indicator. ----
+  const voiceWakeEl = $('#setVoiceWakeToggle');
+  if (voiceWakeEl) voiceWakeEl.onclick = async () => {
+    const on = !(settings && settings.voiceWakeOn);
+    await saveSettings({ voiceWakeOn: on });
+    voiceWakeRetryAt = 0;
+    if (on) await voiceWakeSync();
+    else if (voiceMode === 'wake')
+      await voiceNativeStop();
+    dashToast(on
+      ? 'Voice Wake ON — say "' + voiceWakePhrase() + '"'
+      : 'Voice Wake OFF — microphone is not listening');
+    dashSig = ''; dashPaint();
+  };
+  const voicePhraseEl = $('#setVoiceWakePhrase');
+  if (voicePhraseEl) {
+    const savePhrase = async () => {
+      const phrase = voicePhraseEl.value.trim() ||
+        'Hey Desk';
+      voicePhraseEl.value = phrase;
+      if (settings &&
+          settings.voiceWakePhrase === phrase) return;
+      await saveSettings({ voiceWakePhrase: phrase });
+      dashToast('Wake phrase: "' + phrase + '"');
+      // Helper naye phrase ke saath restart.
+      if (settings && settings.voiceWakeOn) {
+        await voiceNativeStop();
+        voiceWakeRetryAt = 0;
+        await voiceWakeSync();
+      }
+      paintVoiceBtn();
+    };
+    voicePhraseEl.onchange = savePhrase;
+    voicePhraseEl.onkeydown = (e) => {
+      if (e.key === 'Enter') voicePhraseEl.blur();
+    };
+  }
 
   // ---- Desktop Widget toggle (Settings, rn 1.0.9):
   // default OFF; on = widget window bane, off = band.
@@ -6619,71 +6837,263 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   $('#dashPhoneCamRetry').onclick = dashPhoneCamStart;
 
   // Universal Search + result se Save to Mac/PC/Phone.
-  let dashSearchBusy = false;
+  // Scope (rn): teeno devices ki files (this computer +
+  // connected phone + connected peer; offline device ka
+  // saaf note, jhootha result nahi) AUR is desktop ki
+  // app Settings. Type karte hi live search (debounce
+  // 300ms), Enter zaroori nahi; purani query ka late
+  // jawab nayi query ko overwrite nahi karega (seq).
+  let dashSearchSeq = 0;
+  let dashSearchTimer = null;
   function dashSearchStatus(m) {
     const el = $('#dashSearchStatus');
     if (el) el.textContent = m;
   }
-  // Main Universal Search bar upar E2EE pill ke bagal
-  // hai (rn); Files category me duplicate search bar /
-  // tile nahi. Enter = Files tab + results sheet.
+  // Settings index: sirf asal UI options (index.html ke
+  // wahi rows/toggles), nakli option nahi. Click par
+  // Settings/Browser Settings khule, option tak scroll
+  // + highlight ho.
+  function dashSettingsIndex() {
+    const peer = dashPeerName();
+    const S = (label, target, keywords, expand) =>
+      ({ label, target, keywords, expand,
+         kind: 'settings', sub: 'Settings' });
+    const B = (label, target, keywords) =>
+      ({ label, target, keywords,
+         kind: 'browser', sub: 'Browser Settings' });
+    return [
+      S('Dark mode', '#setThemeToggle',
+        'dark light theme appearance settings'),
+      S('Connected Devices', '#setConnDevicesSummary',
+        'connected devices phone pc mac settings'),
+      S('Add Device', '#setAddDeviceRow',
+        'add device connect phone computer wifi hotspot ' +
+        'pair settings', '#setAddDeviceDetail'),
+      S('Show Phone', '#setShowPhoneToggle',
+        'show phone left panel settings'),
+      S('Show ' + peer, '#setShowPcToggle',
+        'show pc mac windows left panel settings'),
+      S('File Transfer', '#setFileTransferRow',
+        'file transfer access permission folder settings'),
+      S('Auto Clipboard Sync', '#setClipToggle',
+        'auto clipboard sync copy paste settings'),
+      S('Notifications', '#setNotifToggle',
+        'notifications history settings'),
+      S('Voice Wake', '#setVoiceWakeRow',
+        'voice wake phrase hey desk mic listening ' +
+        'voice control'),
+      S('Desktop Widget', '#setWidgetToggle',
+        'desktop widget wallpaper settings'),
+      S('Shelf', '#setShelfToggle',
+        'shelf drag files settings'),
+      S('Privacy & Security', '#setPrivacyRow',
+        'privacy security unlock password keychain ' +
+        'encryption settings', '#setPrivacyDetail'),
+      S('Open MyDesk Plus shortcut', '#openShortcutBtn',
+        'open shortcut keyboard hotkey settings'),
+      S('Storage', '#setStorageRow',
+        'storage cache space settings',
+        '#setStorageDetail'),
+      S('Clean Cache', '#setCleanCacheBtn',
+        'clean cache storage settings',
+        '#setStorageDetail'),
+      S('About', '#setAboutRow',
+        'about version settings', '#setAboutDetail'),
+      S('Check and Install Updates', '#openActionsBtn',
+        'check install updates update version settings',
+        '#setAboutDetail'),
+      S('Previous Version', '#previousVersionBtn',
+        'previous version rollback update settings',
+        '#setAboutDetail'),
+      B('Search engine', '#browserSettingsEngine',
+        'browser search engine google settings'),
+      B('Browser mode', '#browserModeSelect',
+        'browser mode dark light settings'),
+      B('Bookmark bar', '#browserBookmarkBarToggle',
+        'browser bookmark bar settings'),
+      B('Downloads folder', '#browserDownloadFolder',
+        'browser downloads folder settings'),
+      B('History', '#browserClearHistoryBtn',
+        'browser history clear settings'),
+      B('Ad block', '[data-plugin-key="browserAdBlock"]',
+        'browser ad block plugin settings'),
+      B('Password manager',
+        '[data-plugin-key="pluginPasswordManager"]',
+        'browser password manager plugin settings'),
+      B('Dark mode (pages)',
+        '[data-plugin-key="pluginDarkMode"]',
+        'browser dark mode pages plugin settings'),
+      B('Video download',
+        '[data-plugin-key="pluginVideoDownload"]',
+        'browser video download plugin settings'),
+      B('Screenshot',
+        '[data-plugin-key="pluginScreenshot"]',
+        'browser screenshot plugin settings'),
+      B('Translate',
+        '[data-plugin-key="pluginTranslate"]',
+        'browser translate plugin settings'),
+      B('PDF', '[data-plugin-key="pluginPdf"]',
+        'browser pdf plugin settings'),
+      B('Extensions', '#extensionFileBtn',
+        'browser extensions plugin settings'),
+      B('AI Chat — DeepSeek', '#deepseekExtToggle',
+        'ai chat deepseek extension browser settings'),
+    ];
+  }
+  function dashSettingsMatches(query) {
+    const words = query.toLowerCase().split(/\s+/)
+      .filter(Boolean);
+    if (!words.length) return [];
+    return dashSettingsIndex()
+      .filter((e) => {
+        const hay = (e.label + ' ' + e.keywords)
+          .toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+      .slice(0, 8);
+  }
+  function dashOpenSettingResult(entry) {
+    if (entry.kind === 'browser') {
+      showPage('browser');
+      const panel = $('#browserSettingsPanel');
+      if (panel) panel.classList.remove('hidden');
+      if (typeof paintBrowserSettings === 'function')
+        paintBrowserSettings();
+    } else {
+      showPage('settings');
+      if (entry.expand)
+        $(entry.expand)?.classList.remove('hidden');
+    }
+    setTimeout(() => {
+      const el = document.querySelector(entry.target);
+      if (!el) return;
+      const row = el.closest(
+        '.dash-srow,.setrow,.browser-settings-row') || el;
+      row.scrollIntoView({ block: 'center',
+        behavior: 'smooth' });
+      row.classList.add('search-highlight');
+      setTimeout(() =>
+        row.classList.remove('search-highlight'), 2400);
+    }, 80);
+  }
+  function dashPaintSettingsResults(query) {
+    const list = $('#dashSearchResults');
+    if (!list) return 0;
+    let box = $('#dashSearchSettings');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'dashSearchSettings';
+      list.prepend(box);
+    }
+    const matches = dashSettingsMatches(query);
+    box.innerHTML = '';
+    if (!matches.length) return 0;
+    const head = document.createElement('div');
+    head.className = 'dash-search-device';
+    head.textContent = 'Settings on this computer';
+    box.appendChild(head);
+    for (const entry of matches) {
+      const row = document.createElement('div');
+      row.className = 'dash-srow dash-search-result';
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.innerHTML = '<span style="font-size:16px">⚙️' +
+        '</span><div style="min-width:0"><div>' +
+        escHtml(entry.label) + '</div><div class="mt">' +
+        escHtml(entry.sub) + '</div></div>';
+      row.onclick = () => dashOpenSettingResult(entry);
+      row.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          dashOpenSettingResult(entry);
+        }
+      };
+      box.appendChild(row);
+    }
+    return matches.length;
+  }
+  // Main Universal Search bar upar wali line me naam +
+  // E2E pill ke bagal hai (rn); duplicate search nahi.
   function dashOpenSearch() {
     if (currentPage !== 'home') showPage('home');
     dashShowTab('files');
     $('#dashSearchOverlay').classList.remove('hidden');
-    setTimeout(() =>
-      $('#titlebarSearchInput')?.focus(), 50);
   }
   async function dashRunSearch() {
-    if (dashSearchBusy) return;
     const query =
       ($('#titlebarSearchInput')?.value || '').trim();
-    dashOpenSearch();
+    const seq = ++dashSearchSeq;
     if (!query) {
-      dashSearchStatus('Type a file name in the search ' +
-        'bar at the top, then press Enter.');
+      // Khaali text: results saaf, purana jawab bhi
+      // seq badhne se overwrite nahi karega.
+      const list = $('#dashSearchResults');
+      if (list) list.innerHTML = '';
+      dashSearchStatus('Type a file name or a setting ' +
+        'in the search bar at the top — results ' +
+        'appear as you type.');
       return;
     }
-    dashSearchBusy = true;
+    dashOpenSearch();
+    // Settings results turant (local), files live aayenge.
+    const list = $('#dashSearchResults');
+    if (list) list.innerHTML = '';
+    const settingCount = dashPaintSettingsResults(query);
     dashSearchStatus('Searching this computer, phone ' +
       'and the other computer…');
-    $('#dashSearchResults').innerHTML = '';
     try {
       const r = await post('/api/local/universal-search',
         { query });
+      if (seq !== dashSearchSeq) return;
       if (!r.ok) {
         dashSearchStatus(r.error || 'Search did not work.');
         return;
       }
-      dashPaintSearch(r);
+      dashPaintSearch(r, settingCount);
     } catch (e) {
+      if (seq !== dashSearchSeq) return;
       dashSearchStatus(e.message);
-    } finally {
-      dashSearchBusy = false;
     }
   }
-  function dashPaintSearch(r) {
+  function dashPaintSearch(r, settingCount) {
     const list = $('#dashSearchResults');
     const total = (r.devices || []).reduce(
       (n, d) => n + (d.results || []).length, 0);
-    dashSearchStatus(total
-      ? total + ' result(s). Tap a file to save/copy it ' +
-        'to another connected device. ' + (r.limitNote || '')
-      : 'No file found on the searched devices. ' +
-        (r.limitNote || ''));
-    list.innerHTML = '';
+    const offline = (r.devices || [])
+      .filter((d) => !d.connected)
+      .map((d) => d.device);
+    const offlineNote = offline.length
+      ? offline.join(' and ') +
+        ' offline — its files were not searched. '
+      : '';
+    dashSearchStatus(
+      (total || settingCount
+        ? (total + (settingCount || 0)) +
+          ' result(s). Tap a file for Send options, ' +
+          'or tap a setting to open it. '
+        : 'No file or setting found. ') +
+      offlineNote + (r.limitNote || ''));
+    // Settings section upar rahe, file results uske
+    // neeche naye box me (purane file results saaf).
+    let filesBox = $('#dashSearchFiles');
+    if (!filesBox) {
+      filesBox = document.createElement('div');
+      filesBox.id = 'dashSearchFiles';
+      list.appendChild(filesBox);
+    }
+    filesBox.innerHTML = '';
+    const list2 = filesBox;
     for (const dev of r.devices || []) {
       const head = document.createElement('div');
       head.className = 'dash-search-device';
       head.textContent = dev.device +
         (dev.connected ? '' : ' — not connected');
-      list.appendChild(head);
+      list2.appendChild(head);
       if (dev.error) {
         const err = document.createElement('div');
         err.className = 'dash-srow';
         err.innerHTML = '<div><div class="mt">' +
           escHtml(dev.error) + '</div></div>';
-        list.appendChild(err);
+        list2.appendChild(err);
       }
       if (dev.searched && !(dev.results || []).length &&
           !dev.error) {
@@ -6691,7 +7101,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         none.className = 'dash-srow';
         none.innerHTML = '<div><div class="mt">' +
           'No match here.</div></div>';
-        list.appendChild(none);
+        list2.appendChild(none);
       }
       for (const f of dev.results || []) {
         const row = document.createElement('div');
@@ -6706,37 +7116,81 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
           escHtml(f.folder || '') +
           (f.size ? ' · ' + fmtBytes(f.size) : '') +
           '</div></div>';
+        // Ek tap par file ke side me Send button(s)
+        // (rn, sabse naya): sirf CONNECTED destination
+        // ka button dikhega — Mac par Send to Windows
+        // PC / Send to Phone, Windows par Send to Mac /
+        // Send to Phone. Dono connected = do button, ek
+        // = ek, koi na ho = koi Send button nahi (sirf
+        // chhota note). Disconnected ka disabled/offline
+        // button bhi nahi. Source device ka button
+        // nahi. Setting result par ye nahi aata.
         const actions = document.createElement('div');
         actions.className = 'dash-search-actions hidden';
         row.onclick = () => {
           const open = !actions.classList
             .contains('hidden');
-          list.querySelectorAll('.dash-search-actions')
+          list2.querySelectorAll('.dash-search-actions')
             .forEach((a) => a.classList.add('hidden'));
           if (!open) actions.classList.remove('hidden');
         };
-        // Sirf connected target; jahan file hai wahan nahi.
         const targets = [
-          ['local', 'Save to ' +
-            (dashIsWindows() ? 'This PC' : 'This Mac'), true],
-          ['phone', 'Save to Phone',
-            !!(state && state.connected)],
-          ['peer', 'Save to ' + dashPeerName(),
+          ['peer', 'Send to ' + dashPeerName(),
             !!(state && state.pcConnected)],
-        ].filter(([kind, , ok]) => ok && kind !== dev.kind);
+          ['phone', 'Send to Phone',
+            !!(state && state.connected)],
+          ['local', 'Send to ' +
+            (dashIsWindows() ? 'This PC' : 'This Mac'), true],
+        ].filter(([kind, , connected]) =>
+          connected && kind !== dev.kind);
         if (!targets.length) {
           const span = document.createElement('span');
           span.className = 'mt';
-          span.textContent = 'No other connected device ' +
-            'to copy to — connect the phone or ' +
-            dashPeerName() + ' first.';
+          span.textContent = 'No other device connected ' +
+            'to send to.';
           actions.appendChild(span);
         }
+        // Find (rn): Send button(s) ke bagal hamesha —
+        // jis device par file hai usi par uski asli
+        // jagah/folder khule, highlight ke saath.
+        // Success tabhi jab woh device confirm kare.
+        const findBtn = document.createElement('button');
+        findBtn.type = 'button';
+        findBtn.className = 'dash-end';
+        findBtn.textContent = 'Find';
+        findBtn.title = 'Show this file on ' + dev.device;
+        findBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          findBtn.disabled = true;
+          dashSearchStatus('Showing ' + f.name +
+            ' on ' + dev.device + '…');
+          try {
+            const res = await post(
+              '/api/local/universal-search/find', {
+                source: dev.kind,
+                name: f.name, path: f.path,
+                dir: !!f.dir,
+              });
+            dashSearchStatus(res.ok
+              ? (res.message || 'Shown ✓')
+              : (res.error || 'Find did not work.'));
+            dashToast(res.ok
+              ? (res.message || 'Shown ✓')
+              : (res.error || 'Find did not work.'));
+          } catch (e) {
+            dashSearchStatus(e.message);
+            dashToast(e.message);
+          } finally {
+            findBtn.disabled = false;
+          }
+        };
+        actions.appendChild(findBtn);
         for (const [kind, label] of targets) {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'dash-end';
           b.textContent = label;
+          b.title = label;
           b.onclick = async (ev) => {
             ev.stopPropagation();
             actions.querySelectorAll('button')
@@ -6765,14 +7219,23 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
           };
           actions.appendChild(b);
         }
-        list.appendChild(row);
-        list.appendChild(actions);
+        row.appendChild(actions);
+        list2.appendChild(row);
       }
     }
   }
   $('#titlebarSearchInput')
     ?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') dashRunSearch();
+      if (e.key === 'Enter') {
+        clearTimeout(dashSearchTimer);
+        dashRunSearch();
+      }
+    });
+  // Live search: type karte hi, debounce 300ms.
+  $('#titlebarSearchInput')
+    ?.addEventListener('input', () => {
+      clearTimeout(dashSearchTimer);
+      dashSearchTimer = setTimeout(dashRunSearch, 300);
     });
 
   // Notes sync section.
@@ -7255,7 +7718,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   }
 
   // ---- controls grid: har feature sirf ek category me.
-  // Dashboard tab par grid hi nahi (duplicate nahi). ----
+  // Dashboard tab par selected device ke saare shortcuts
+  // (Browser tile duplicate nahi — woh upar tab hai);
+  // category tab usi grid ko filter karta hai. ----
   function dashControls() {
     // Sab category me common entry: AI + Tools ke
     // PDF/Image + Devices ke phone-wale feature.
@@ -7324,7 +7789,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         pcList.push({ cat: 'files', i: '📸',
           l: 'Screenshot', fn: dashOpenScreenshot });
       return [...pcList, ...common]
-        .filter((c) => c.cat === dashCat);
+        .filter((c) => !dashCat || c.cat === dashCat);
     }
     const off = !(state && state.connected);
     const phoneList = [
@@ -7383,7 +7848,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // Lock Phone gaya (rn).
     ];
     return [...phoneList, ...common]
-      .filter((c) => c.cat === dashCat);
+      .filter((c) => !dashCat || c.cat === dashCat);
   }
 
 
@@ -7495,7 +7960,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     handle.addEventListener('pointercancel', end);
   })();
 
-  // ---- Live Activity bottom bar: arrow toggle + drag ----
+  // ---- Live Activity bottom bar: arrow toggle + drag
+  // + long activity par auto expand (rn). Bar right
+  // section ke flow me hai — bada hone par window area
+  // chhota hota hai, left panel cover nahi hota.
+  // Manual arrow/drag hamesha jeetega: manual open ko
+  // auto band nahi karega. ----
   (() => {
     const bar = $('#dashLiveBar');
     const toggle = $('#dashLiveToggle');
@@ -7503,6 +7973,8 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (!bar || !toggle) return;
     const COLLAPSED = 46;
     let openHeight = 240;
+    let manualOpen = false;
+    let autoTimer = null;
     const paint = (targetH) => {
       const h = targetH != null ? targetH
         : bar.getBoundingClientRect().height;
@@ -7514,12 +7986,44 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         : 'Open Live Activity';
       toggle.setAttribute('aria-label', toggle.title);
     };
+    const setHeight = (h) => {
+      bar.style.height = h + 'px';
+      paint(h);
+    };
+    const autoCollapse = () => {
+      autoTimer = null;
+      if (manualOpen) return;
+      bar.classList.remove('auto-open');
+      setHeight(COLLAPSED);
+    };
+    // Long activity: poori dikhe itna bada, phir kuch
+    // der baad original size. Chhoti activity aaye to
+    // jaldi wapas chhota.
+    window.__mydeskLiveAutoExpand = (text) => {
+      const line = String(text || '');
+      const latest = $('#dashLiveActivity');
+      const clipped = latest &&
+        latest.scrollWidth > latest.clientWidth + 4;
+      const long = line.length > 90 || clipped;
+      if (manualOpen) return;
+      clearTimeout(autoTimer);
+      if (long) {
+        const lines = Math.ceil(line.length / 52);
+        const h = Math.min(240,
+          Math.max(120, COLLAPSED + 44 + lines * 20));
+        bar.classList.add('auto-open');
+        setHeight(h);
+        autoTimer = setTimeout(autoCollapse, 6000);
+      } else if (bar.classList.contains('auto-open')) {
+        autoTimer = setTimeout(autoCollapse, 1500);
+      }
+    };
     toggle.onclick = () => {
+      clearTimeout(autoTimer);
+      bar.classList.remove('auto-open');
       const h = bar.getBoundingClientRect().height;
-      const next = h > COLLAPSED + 20
-        ? COLLAPSED : openHeight;
-      bar.style.height = next + 'px';
-      paint(next);
+      manualOpen = !(h > COLLAPSED + 20);
+      setHeight(manualOpen ? openHeight : COLLAPSED);
     };
     if (dragStrip) {
       let drag = null;
@@ -7532,10 +8036,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       });
       dragStrip.addEventListener('pointermove', (e) => {
         if (!drag) return;
+        clearTimeout(autoTimer);
+        bar.classList.remove('auto-open');
         const h = Math.min(340, Math.max(COLLAPSED,
           Math.round(drag.h + drag.y - e.clientY)));
         bar.style.height = h + 'px';
-        if (h > COLLAPSED + 20) openHeight = h;
+        manualOpen = h > COLLAPSED + 20;
+        if (manualOpen) openHeight = h;
         paint();
       });
       const end = () => {
@@ -7692,6 +8199,123 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault(); goHome(); } };
   }
+
+
+  // ---- Pairing panel (rn): disconnected selected
+  // device par right section me QR/code; connected par
+  // hide. Codes local backend se aate hain
+  // (/api/local/pairing-info, loopback only). ----
+  let dashPairInfo = null;
+  let dashPairInfoAt = 0;
+  let dashPairFetching = false;
+  const dashFmtCode = (code) => {
+    const d = String(code || '').replace(/\D/g, '');
+    return d.length === 6
+      ? d.slice(0, 3) + ' ' + d.slice(3) : '------';
+  };
+  function dashPaintPairInfo() {
+    if (!dashPairInfo) return;
+    const qr = $('#dashPairQr');
+    if (qr && dashPairInfo.qrSvg &&
+        qr.dataset.payload !== dashPairInfo.qrPayload) {
+      qr.innerHTML = dashPairInfo.qrSvg;
+      qr.dataset.payload = dashPairInfo.qrPayload || '';
+    }
+    const pc = $('#dashPairPhoneCode');
+    if (pc) pc.textContent =
+      dashFmtCode(dashPairInfo.phoneCode);
+    const cc = $('#dashPairComputerCode');
+    if (cc) cc.textContent =
+      dashFmtCode(dashPairInfo.computerCode);
+  }
+  function dashLoadPairInfo(force) {
+    if (dashPairFetching) return;
+    if (!force && dashPairInfo &&
+        Date.now() - dashPairInfoAt < 10000) {
+      dashPaintPairInfo();
+      return;
+    }
+    dashPairFetching = true;
+    fetch('/api/local/pairing-info')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.ok) {
+          dashPairInfo = d;
+          dashPairInfoAt = Date.now();
+          dashPaintPairInfo();
+        }
+      })
+      .catch(() => {})
+      .finally(() => { dashPairFetching = false; });
+  }
+  function dashPaintPairPanel(noDevice, homeConn) {
+    const panel = $('#dashPairPanel');
+    if (!panel) return;
+    const show = !noDevice && !homeConn;
+    panel.classList.toggle('hidden', !show);
+    if (!show) return;
+    const isPc = dashDevice === 'pc';
+    $('#dashPairPhone')?.classList.toggle('hidden', isPc);
+    $('#dashPairPc')?.classList.toggle('hidden', !isPc);
+    if (isPc) {
+      const title = $('#dashPairPcTitle');
+      if (title) title.textContent =
+        'Connect ' + dashPeerName();
+      const own = $('#dashPairOwnLabel');
+      if (own) own.textContent =
+        "This computer's code — enter it on your " +
+        dashPeerName();
+      const text = $('#dashPairPcText');
+      if (text) text.textContent =
+        'Or tap the link symbol beside ' +
+        dashPeerName() + ' and Allow on it. ' +
+        'Keep both on the same Wi-Fi.';
+      const input = $('#dashPairCodeInput');
+      if (input) input.placeholder =
+        'Enter 6-digit code from your ' + dashPeerName();
+    }
+    dashLoadPairInfo(false);
+    dashPaintPairInfo();
+  }
+  async function dashConnectWithCode() {
+    const input = $('#dashPairCodeInput');
+    const btn = $('#dashPairConnectBtn');
+    const status = $('#dashPairStatus');
+    const code = (input?.value || '').replace(/\D/g, '');
+    const say = (m) => { if (status) status.textContent = m; };
+    if (code.length !== 6) {
+      say('Enter the 6-digit computer code shown on your ' +
+        dashPeerName() + '.');
+      input?.focus();
+      return;
+    }
+    if (btn) btn.disabled = true;
+    say('Connecting to ' + dashPeerName() + '…');
+    try {
+      const r = await post('/api/local/connect-device',
+        { device: 'pc', pairingCode: code });
+      if (r && r.ok) {
+        say(r.message || (dashPeerName() + ' connected ✓'));
+        dashToast(r.message ||
+          (dashPeerName() + ' connected ✓'));
+        if (input) input.value = '';
+        dashSig = '';
+        if (typeof pollState === 'function') pollState();
+      } else {
+        say((r && r.error) ||
+          'That code did not connect — check it and ' +
+          'try again.');
+      }
+    } catch (e) {
+      say(e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  $('#dashPairConnectBtn')?.addEventListener('click',
+    dashConnectWithCode);
+  $('#dashPairCodeInput')?.addEventListener('keydown',
+    (e) => { if (e.key === 'Enter') dashConnectWithCode(); });
 
   // ---- paint (state poll ke saath, sig badle tabhi) ----
   function dashPaint() {
@@ -7991,6 +8615,23 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       notifTgl.classList.toggle('off', !notifOn);
       notifTgl.setAttribute('aria-checked', String(notifOn));
     }
+    const voiceWakeTgl = $('#setVoiceWakeToggle');
+    if (voiceWakeTgl) {
+      const wakeOn = !!(settings &&
+        settings.voiceWakeOn);
+      voiceWakeTgl.classList.toggle('off', !wakeOn);
+      voiceWakeTgl.setAttribute('aria-checked',
+        String(wakeOn));
+      const sub = $('#setVoiceWakeSub');
+      if (sub) sub.textContent = 'Say "' +
+        ((settings && settings.voiceWakePhrase) ||
+          'Hey Desk') + '"';
+      const phraseEl = $('#setVoiceWakePhrase');
+      if (phraseEl &&
+          document.activeElement !== phraseEl)
+        phraseEl.value = (settings &&
+          settings.voiceWakePhrase) || 'Hey Desk';
+    }
     const widgetTgl = $('#setWidgetToggle');
     if (widgetTgl) {
       const widgetOn = !!(settings && settings.widgetOn);
@@ -8029,10 +8670,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (noDevEl) noDevEl.classList.toggle('hidden', !noDevice);
     const controlsEl = $('#dashControls');
     if (controlsEl) controlsEl.classList.toggle('hidden',
-      noDevice || !dashCat);
+      noDevice);
     const catTitleEl = $('#dashCatTitle');
-    if (catTitleEl) catTitleEl.classList.toggle('hidden',
-      noDevice || !dashCat);
+    if (catTitleEl) {
+      catTitleEl.classList.toggle('hidden', noDevice);
+      catTitleEl.textContent =
+        DASH_CATS[dashCat] || 'Shortcuts';
+    }
     // v1.0.9 (rn): right section default home state —
     // selected device summary + shortcut hint. OPPO bar /
     // Disconnect button wala purana active-head gaya.
@@ -8063,8 +8707,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       : dashCat
         ? 'Select a ' + (DASH_CATS[dashCat] || '') +
           ' shortcut on the left — it will open here.'
-        : 'Pick a tab above — Devices, AI, Social, ' +
-          'Files or Tools.';
+        : 'Select a shortcut on the left — it will ' +
+          'open here.';
+    dashPaintPairPanel(noDevice, homeConn);
     dashSyncWindowArea(null);
 
     const grid = $('#dashControls');

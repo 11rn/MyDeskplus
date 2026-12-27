@@ -1382,12 +1382,15 @@ pub fn run() {
     server::start(state());
     let app = tauri::Builder::default()
         .setup(|app| {
-            // rn (27 Dec, 1.0.8): Mac par yellow (minimize)
-            // button se bhi sirf window hide ho, app close
-            // na ho. Tauri minimize ka alag event nahi deta,
-            // isliye macOS par minimized state poll karke
-            // window ko unminimize + hide kar dete hain.
-            // Dock icon click par Reopen handler (neeche)
+            // rn (27 Dec 2026): yellow minimize dot kaam
+            // nahi karega — tauri.conf.json me main window
+            // minimizable:false hai (Mac yellow disabled,
+            // Windows minimize button bhi disabled; red
+            // hide/close aur grey fullscreen/maximize
+            // behaviour waisa hi). Ye poll ab sirf safety
+            // net hai: kisi aur raaste se window minimize
+            // ho jaye to unminimize + hide, app close na
+            // ho. Dock click par Reopen handler (neeche)
             // window wapas dikhata hai.
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -1573,7 +1576,7 @@ pub fn run() {
         .expect("error while running MyDesk Plus");
     app.run(|app_handle, event| {
         // rn (27 Dec, 1.0.8): Dock icon click par hidden
-        // window wapas khule (red/yellow se hide hui thi).
+        // window wapas khule (red se hide hui thi).
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             if let Some(window) =

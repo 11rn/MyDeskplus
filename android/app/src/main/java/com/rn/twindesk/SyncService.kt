@@ -1793,6 +1793,8 @@ class SyncService : Service() {
                 "file_search_results", "file_search_request",
                 "file_search_copy_result",
                 "file_search_send_result",
+                "file_search_reveal_result",
+                "file_reveal",
                 "note_upsert", "note_delete",
                 "notes_list", "notes_request",
                 "camera_webcam_start", "camera_webcam_stop",

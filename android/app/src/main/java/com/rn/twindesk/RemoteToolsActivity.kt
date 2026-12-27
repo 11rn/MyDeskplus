@@ -64,6 +64,13 @@ object DesktopCommandDispatch {
             "file_search_copy_result",
             "file_search_send_result" ->
                 UniversalSearch.onCopyReply(source, data)
+            "file_search_reveal_result" ->
+                UniversalSearch.onRevealReply(source, data)
+            // Desktop Universal Search Find: phone par
+            // folder kholo, file_reveal_result confirm.
+            "file_reveal" ->
+                UniversalSearch.handleDesktopFileReveal(
+                    ctx, source, data)
             "file_ready" -> return UniversalSearch
                 .onFileReady(ctx, source, data)
             "note_upsert", "note_delete",
@@ -247,7 +254,10 @@ class RemoteToolsActivity : Activity() {
         AppTheme.applyWindow(this)
         when (intent?.getStringExtra("mode")) {
             "camera" -> showCamera()
-            "search" -> showSearch()
+            "search" -> {
+                showSearch()
+                revealFromDesktopIfAsked()
+            }
             "notes" -> showNotes()
             "screenshot" -> showScreenshot()
             "ocr" -> showOcr()
@@ -586,34 +596,92 @@ class RemoteToolsActivity : Activity() {
 
     private var searchStatus: TextView? = null
     private var searchResultsCol: LinearLayout? = null
+    private var settingsResultsCol: LinearLayout? = null
     private var copyStatusView: TextView? = null
     private var copyProgressBar: ProgressBar? = null
     private var searchListener: (() -> Unit)? = null
+    // Live typing (rn v1.0.9): debounce + stale guard.
+    private val searchHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private var searchDebounce: Runnable? = null
+    @Volatile private var searchSeq = 0
 
     private fun showSearch() {
-        // Yahan dusra search bar nahi (rn): main
-        // Universal Search bar Dashboard par
-        // End-to-End Encrypted bar ke bagal hai,
-        // query wahin se aati hai, results yahan.
+        // Live search (rn v1.0.9): Dashboard ke main
+        // Universal Search bar me type karte hi ye
+        // screen khulti hai aur focus yahin ke box me
+        // aa jaata hai, taaki typing jaari rahe aur
+        // results bina Enter/button ke live badlein.
+        // Scope: phone files + connected Mac/PC files
+        // + phone app ki Settings options.
         val query = intent?.getStringExtra("query")
             ?.trim().orEmpty()
         val col = column()
         col.addView(label("Universal Search", 26f, ink, true))
         col.addView(label(
-            if (query.isBlank())
-                "Use the Universal Search bar beside " +
-                    "End-to-End Encrypted on the " +
-                    "Dashboard."
-            else "Results for \u201C$query\u201D on this " +
-                "phone and your connected Mac/PC. " +
-                "Every result shows which device " +
-                "and folder it is in. Tap a result " +
-                "to save a copy to the Phone, Mac " +
-                "or PC.",
+            "Files on this phone and your connected " +
+                "Mac/PC, plus this app's Settings. " +
+                "Results update as you type. Every " +
+                "file result shows which device and " +
+                "folder it is in; tap Send File to " +
+                "choose Send to Mac or Send to " +
+                "Windows PC. Tap a Settings result " +
+                "to open that option.",
             13f, muted).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(4) }
         })
+        val searchBox = EditText(this).apply {
+            hint = "Universal Search"
+            contentDescription = "Universal Search"
+            setText(query)
+            setSelection(text.length)
+            setTextColor(ink); setHintTextColor(muted)
+            textSize = 16f; maxLines = 1
+            background = rounded(card, 16,
+                AppTheme.stroke(this@RemoteToolsActivity))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions =
+                android.view.inputmethod.EditorInfo
+                    .IME_ACTION_SEARCH
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(12) }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId ==
+                        android.view.inputmethod.EditorInfo
+                            .IME_ACTION_SEARCH) {
+                    // Enter = turant search (debounce
+                    // ka intezaar nahi), par required
+                    // bilkul nahi hai.
+                    searchDebounce?.let {
+                        searchHandler.removeCallbacks(it) }
+                    runSearch(text.toString())
+                    true
+                } else false
+            }
+            addTextChangedListener(
+                object : android.text.TextWatcher {
+                    override fun beforeTextChanged(
+                        s: CharSequence?, a: Int,
+                        b: Int, c: Int) {}
+                    override fun onTextChanged(
+                        s: CharSequence?, a: Int,
+                        b: Int, c: Int) {}
+                    override fun afterTextChanged(
+                        s: android.text.Editable?) {
+                        onSearchTextChanged(
+                            s?.toString().orEmpty())
+                    }
+                })
+        }
+        col.addView(searchBox)
+        val settingsCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        settingsResultsCol = settingsCol
+        col.addView(settingsCol)
         val status = statusLabel()
         searchStatus = status
         col.addView(status)
@@ -648,7 +716,101 @@ class RemoteToolsActivity : Activity() {
         searchListener = listener
         UniversalSearch.addListener(listener)
         setContentView(scrollOf(col))
+        // Focus yahin: Dashboard se live type karke aaye
+        // ho to typing bina ruke jaari rahe.
+        searchBox.requestFocus()
+        searchBox.post {
+            try {
+                (getSystemService(
+                    android.content.Context
+                        .INPUT_METHOD_SERVICE) as
+                    android.view.inputmethod
+                        .InputMethodManager)
+                    .showSoftInput(searchBox,
+                        android.view.inputmethod
+                            .InputMethodManager
+                            .SHOW_IMPLICIT)
+            } catch (_: Exception) {}
+        }
+        paintSettingsResults(query)
         if (query.isNotBlank()) runSearch(query)
+    }
+
+    /**
+     * Type karte hi live search (rn): Settings results
+     * turant (local index), file search debounce ke
+     * baad. Query chhoti/khaali ho jaye to purane
+     * results saaf — stale result kabhi na dikhe.
+     */
+    private fun onSearchTextChanged(raw: String) {
+        paintSettingsResults(raw)
+        searchDebounce?.let {
+            searchHandler.removeCallbacks(it) }
+        if (!LiveSearch.shouldSearch(raw)) {
+            searchSeq++
+            UniversalSearch.begin(
+                UniversalSearch.newId(), raw.trim())
+            searchStatus?.text = if (raw.isBlank())
+                "Type to search files on this phone " +
+                    "and your connected Mac/PC, plus " +
+                    "this app's Settings."
+            else "Keep typing to search…"
+            paintSearch()
+            return
+        }
+        val runnable = Runnable { runSearch(raw) }
+        searchDebounce = runnable
+        searchHandler.postDelayed(
+            runnable, LiveSearch.DEBOUNCE_MS)
+    }
+
+    /** Asal Settings options ke results; tap = Settings
+     *  khulkar usi option tak scroll + highlight. */
+    private fun paintSettingsResults(raw: String) {
+        val col = settingsResultsCol ?: return
+        col.removeAllViews()
+        val entries = SettingsIndex.search(raw)
+        if (entries.isEmpty()) return
+        col.addView(label("Settings", 13f, muted, true)
+            .apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(14) }
+            })
+        for (entry in entries) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(card, 14,
+                    AppTheme.strokeSoft(
+                        this@RemoteToolsActivity))
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                isClickable = true
+                contentDescription =
+                    "${entry.title} in Settings"
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(8) }
+                setOnClickListener {
+                    openSetting(entry.title) }
+            }
+            row.addView(label("⚙️ " + entry.title,
+                15f, ink, true))
+            row.addView(label(
+                entry.sub + "  ·  Settings",
+                12.5f, muted))
+            col.addView(row)
+        }
+    }
+
+    private fun openSetting(title: String) {
+        startActivity(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("open_settings", true)
+            .putExtra("settings_highlight", title))
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
     }
 
     private fun runSearch(raw: String) {
@@ -657,6 +819,10 @@ class RemoteToolsActivity : Activity() {
             searchStatus?.text = "Type a file name first."
             return
         }
+        // Stale guard: har nayi query ka apna seq +
+        // requestId; purani query ke phone/desktop
+        // jawab naye results ko overwrite nahi karte.
+        val seq = ++searchSeq
         val requestId = UniversalSearch.newId()
         UniversalSearch.begin(requestId, q)
         UniversalSearch.setStatus("phone", "Phone: searching…")
@@ -673,6 +839,10 @@ class RemoteToolsActivity : Activity() {
         thread(name = "mydesk-search-phone") {
             val (list, note) = UniversalSearch.searchPhone(
                 this, q, 100)
+            if (seq != searchSeq ||
+                LiveSearch.isStale(requestId,
+                    UniversalSearch.requestId))
+                return@thread
             UniversalSearch.addHits("phone", list)
             UniversalSearch.setStatus("phone",
                 "Phone: " + (if (list.isEmpty())
@@ -691,10 +861,13 @@ class RemoteToolsActivity : Activity() {
                         .put("query", q)
                         .put("limit", 100))
                 if (r is Hub.Result.Err) {
-                    UniversalSearch.setStatus(device,
-                        "${UniversalSearch.deviceLabel(device)}: " +
-                            "search could not start — " +
-                            r.message)
+                    if (seq == searchSeq &&
+                        !LiveSearch.isStale(requestId,
+                            UniversalSearch.requestId))
+                        UniversalSearch.setStatus(device,
+                            "${UniversalSearch.deviceLabel(device)}: " +
+                                "search could not start — " +
+                                r.message)
                     return@thread
                 }
                 if (device == "pc") pollPcSearchReplies(requestId)
@@ -740,7 +913,11 @@ class RemoteToolsActivity : Activity() {
             .joinToString("\n")
         if (statusText.isNotBlank())
             searchStatus?.text = statusText
-        copyStatusView?.text = UniversalSearch.copyStatus
+        copyStatusView?.text = listOf(
+            UniversalSearch.copyStatus,
+            UniversalSearch.revealStatus)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
         val pct = UniversalSearch.copyProgress
         copyProgressBar?.visibility =
             if (UniversalSearch.copyBusy && pct in 0..100)
@@ -749,11 +926,17 @@ class RemoteToolsActivity : Activity() {
         val results = searchResultsCol ?: return
         results.removeAllViews()
         for (hit in UniversalSearch.allHits()) {
+            // File row ke side me Send File option
+            // (rn v1.0.9): ek tap par Send to Mac /
+            // Send to Windows PC button — sirf
+            // connected device ke, disconnected hide,
+            // source duplicate nahi. Row tap bhi wahi.
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 background = rounded(card, 14,
                     AppTheme.strokeSoft(this@RemoteToolsActivity))
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(14), dp(10), dp(10), dp(10))
                 isClickable = true
                 contentDescription =
                     "${hit.name} on ${hit.deviceName}"
@@ -761,9 +944,18 @@ class RemoteToolsActivity : Activity() {
                     .apply { topMargin = dp(8) }
                 setOnClickListener { showHitActions(hit) }
             }
-            row.addView(label(
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams =
+                    LinearLayout.LayoutParams(0, -2, 1f)
+            }
+            texts.addView(label(
                 (if (hit.isDir) "📁 " else "📄 ") + hit.name,
-                15f, ink, true))
+                15f, ink, true).apply {
+                maxLines = 2
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
+            })
             val where = buildString {
                 append(hit.deviceName)
                 append("  ·  ")
@@ -777,7 +969,43 @@ class RemoteToolsActivity : Activity() {
                 if (hit.size >= 0 && !hit.isDir)
                     append("  ·  " + formatSize(hit.size))
             }
-            row.addView(label(where, 12.5f, muted))
+            texts.addView(label(where, 12.5f, muted).apply {
+                maxLines = 2
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
+            })
+            row.addView(texts)
+            // Find button Send ke bagal (rn v1.0.9):
+            // file jis device par hai wahi uski asal
+            // jagah/folder par le jaye. Settings result
+            // par Find nahi hota (wo Settings kholta hai).
+            row.addView(plainButton("Find") {
+                findHit(hit)
+            }.apply {
+                contentDescription = "Find ${hit.name}"
+                maxLines = 1
+                layoutParams =
+                    LinearLayout.LayoutParams(-2, -2)
+                        .apply { leftMargin = dp(8) }
+            })
+            // Send File button tabhi, jab koi connected
+            // destination ho (rn correction): koi
+            // connected nahi to koi Send button nahi.
+            val hasDestination =
+                SendDestinations.forSource(
+                    hit.device, AppState.connected,
+                    AppState.pcConnected).isNotEmpty()
+            if (hasDestination) row.addView(
+                plainButton("Send File") {
+                    showHitActions(hit)
+                }.apply {
+                    contentDescription =
+                        "Send File ${hit.name}"
+                    maxLines = 1
+                    layoutParams =
+                        LinearLayout.LayoutParams(-2, -2)
+                            .apply { leftMargin = dp(8) }
+                })
             results.addView(row)
         }
     }
@@ -791,31 +1019,208 @@ class RemoteToolsActivity : Activity() {
         else -> String.format("%.2f GB", bytes / 1073741824.0)
     }
 
-    private fun showHitActions(hit: UniversalSearch.Hit) {
-        // Sirf connected device par save ka option;
-        // Phone hamesha.
-        val dests = mutableListOf("phone")
-        dests.addAll(connectedDesktops())
-        val labels = dests.map { dest ->
-            "Save to " + when (dest) {
-                "phone" -> "Phone Downloads"
-                else -> UniversalSearch.deviceLabel(dest) +
-                    " Downloads"
-            } + if (dest == hit.device && dest != "phone")
-                " (copy on same device)" else ""
-        }.toTypedArray()
-        AlertDialog.Builder(this, AppTheme.dialogTheme(this))
-            .setTitle(hit.name)
-            .setMessage(
-                "On ${hit.deviceName}" +
-                    if (hit.folder.isNotBlank())
-                        "\nFolder: ${hit.folder}" else "")
-            .setItems(labels) { _, which ->
-                UniversalSearch.saveCopy(
-                    this, hit, dests[which])
+    /**
+     * Find (rn v1.0.9): file jis device par hai wahi
+     * uski asal jagah/folder par le jaye.
+     *  - Phone file: Files app me uska folder khule;
+     *    na khule to app ke apne storage view me
+     *    folder + file highlight.
+     *  - Mac/Windows file: authenticated reveal
+     *    command ("file_search_reveal") us computer
+     *    ko; success sirf uske confirm
+     *    ("file_search_reveal_result" ok:true) par.
+     */
+    private fun findHit(hit: UniversalSearch.Hit) {
+        when (hit.device) {
+            "phone" -> findOnPhone(hit)
+            "mac", "pc" ->
+                UniversalSearch.revealOnDesktop(this, hit)
+            else -> UniversalSearch.setRevealStatus(
+                "\"${hit.name}\" is on an unknown device.")
+        }
+        paintSearch()
+    }
+
+    /**
+     * Desktop ne "file_reveal" bheja ho to wahi
+     * existing Find local logic chalao, aur asal
+     * result par desktop ko "file_reveal_result"
+     * {id, ok, message} confirm bhejo.
+     */
+    private fun revealFromDesktopIfAsked() {
+        val id = intent?.getStringExtra("revealId")
+            ?: return
+        val source = intent
+            ?.getStringExtra("revealSource").orEmpty()
+        val name = intent
+            ?.getStringExtra("revealName").orEmpty()
+        val path = intent
+            ?.getStringExtra("revealPath").orEmpty()
+        val isDir = intent
+            ?.getBooleanExtra("revealDir", false)
+            ?: false
+        val folder = if (isDir) path
+            else path.substringBeforeLast('/', "")
+        val hit = UniversalSearch.Hit(
+            "phone", "Phone", name, path, folder,
+            isDir, -1L)
+        val (ok, message) = findOnPhone(hit)
+        paintSearch()
+        UniversalSearch.sendFileRevealResult(
+            this, source, id, ok, message)
+    }
+
+    /** Return: (asal khula?, desktop/status message). */
+    private fun findOnPhone(
+        hit: UniversalSearch.Hit
+    ): Pair<Boolean, String> {
+        val file = UniversalSearch.phoneFile(hit.path)
+        if (file == null || !file.exists()) {
+            val message = "\"${hit.name}\" was not " +
+                "found on this phone any more. " +
+                "Search again."
+            UniversalSearch.setRevealStatus(message)
+            return false to message
+        }
+        val folderRel = if (hit.isDir) hit.path
+            else hit.folder
+        // Pehle Files app: file ke folder par le jao.
+        try {
+            val docId = "primary:" + folderRel.trim('/')
+            val uri = android.provider.DocumentsContract
+                .buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    docId)
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri,
+                    "vnd.android.document/directory")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+            val message = "Shown on phone ✓ — " +
+                "opened the folder of \"${hit.name}\" " +
+                "in Files: " +
+                folderRel.ifBlank { "Phone storage" }
+            UniversalSearch.setRevealStatus(message)
+            return true to message
+        } catch (_: Exception) {
+            // Files app na khule to app ka storage view.
+        }
+        return showPhoneFolder(hit, file)
+    }
+
+    /** App ka storage view: asal folder ki list,
+     *  dhoondhi gayi file highlight ke saath. */
+    private fun showPhoneFolder(
+        hit: UniversalSearch.Hit,
+        file: java.io.File
+    ): Pair<Boolean, String> {
+        val folder = if (file.isDirectory) file
+            else file.parentFile
+        val folderRel = if (hit.isDir) hit.path
+            else hit.folder
+        val children = try {
+            folder?.listFiles()?.toList().orEmpty()
+        } catch (_: Exception) { emptyList() }
+            .sortedWith(compareBy(
+                { !it.isDirectory },
+                { it.name.lowercase() }))
+        val host = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        if (children.isEmpty()) {
+            host.addView(label(
+                "Folder could not be listed here.\n" +
+                    "Location: " +
+                    folderRel.ifBlank { "Phone storage" } +
+                    "\nFile: ${hit.name}",
+                13.5f, ink))
+        } else {
+            for (child in children) {
+                val isHit = child.name == hit.name &&
+                    !hit.isDir
+                host.addView(label(
+                    (if (child.isDirectory) "📁 "
+                    else "📄 ") + child.name +
+                        if (isHit) "  ← your file" else "",
+                    14f, ink, isHit).apply {
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    if (isHit) background = rounded(
+                        AppTheme.greenBg(
+                            this@RemoteToolsActivity), 10,
+                        AppTheme.green(
+                            this@RemoteToolsActivity))
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2)
+                            .apply { topMargin = dp(4) }
+                })
             }
-            .setNegativeButton("Cancel", null)
+        }
+        AlertDialog.Builder(this, AppTheme.dialogTheme(this))
+            .setTitle(folderRel.ifBlank { "Phone storage" })
+            .setView(ScrollView(this).apply {
+                addView(host) })
+            .setPositiveButton("OK", null)
             .show()
+        val message = "Shown on phone ✓ — " +
+            "showing \"${hit.name}\" in its folder: " +
+            folderRel.ifBlank { "Phone storage" }
+        UniversalSearch.setRevealStatus(message)
+        return true to message
+    }
+
+    private fun showHitActions(hit: UniversalSearch.Hit) {
+        // Send destinations (rn v1.0.9, sabse naya):
+        // Send button tabhi dikhe jab wo device
+        // connected ho; disconnected bilkul hide
+        // (disabled bhi nahi). Phone ki file par dono
+        // connected hon to do button ("Send to Mac" +
+        // "Send to Windows PC"), ek to ek, koi nahi
+        // to koi Send button nahi. Source ka button
+        // kabhi nahi. Asal send
+        // UniversalSearch.saveCopy karta hai — success
+        // sirf asal upload/save/reply ke baad, warna
+        // saaf failure (jhootha success kabhi nahi).
+        val dests = SendDestinations.forSource(
+            hit.device, AppState.connected,
+            AppState.pcConnected)
+        val where = "On ${hit.deviceName}" +
+            if (hit.folder.isNotBlank())
+                "\nFolder: ${hit.folder}" else ""
+        lateinit var dialog: AlertDialog
+        val host = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(label(where, 13f, muted))
+            for (dest in dests) {
+                addView(bigButton(
+                    SendDestinations.label(dest)) {
+                    dialog.dismiss()
+                    UniversalSearch.saveCopy(
+                        this@RemoteToolsActivity,
+                        hit, dest.device)
+                }.apply {
+                    contentDescription =
+                        SendDestinations.label(dest)
+                })
+            }
+            if (dests.isEmpty()) addView(label(
+                "No device is connected right now. " +
+                    "Connect your Mac or Windows PC " +
+                    "first, then search again.",
+                12.5f, muted).apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(10) }
+            })
+        }
+        dialog = AlertDialog.Builder(
+            this, AppTheme.dialogTheme(this))
+            .setTitle(hit.name)
+            .setView(host)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.show()
     }
 
     // ------------------------------------------------ notes
@@ -1513,6 +1918,9 @@ class RemoteToolsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        searchDebounce?.let {
+            searchHandler.removeCallbacks(it) }
+        searchSeq++
         searchListener?.let { UniversalSearch.removeListener(it) }
         notesListener?.let { NotesSync.removeListener(it) }
         shotListener?.let { ScreenshotSend.removeListener(it) }

@@ -95,6 +95,13 @@ struct Inner {
     // the same file the Node app uses, so pairing survives)
     pairing_code: String,
     pc_pairing_code: String,
+    // Asal pairing hui hai ya nahi — sirf code ka hona
+    // pairing NAHI hai: computer pairing code dikhane ke
+    // liye pehle se ban sakta hai (rn: 6-digit code), tab
+    // bhi pcPaired jhootha true nahi hoga. Persisted
+    // "pcPaired" pairing file me; purani file me field na
+    // ho to migration: code tha = paired (purana matlab).
+    pc_paired: bool,
     device_id: String,
     allowed_devices: Map<String, Value>,
     crypto: CryptoBox,
@@ -112,6 +119,7 @@ struct Inner {
     pc_last_seen: u64,
     pc_last_ip: String,
     pc_name: String,
+    pc_platform: String,
     disconnect_suppress_until: u64,
     // hub payloads (encrypted tokens, like server.js Hub)
     clip_enc: Option<String>,
@@ -123,8 +131,9 @@ struct Inner {
     notification_history_enc: Vec<String>,
     dismissed_notifs: HashMap<String, u64>,
     active_notif_keys: Option<HashSet<String>>,
+    // Pop-up duplicate band (rn): hamesha None, state me
+    // notificationPopup null hi jayega.
     notification_popup: Option<Value>,
-    notification_popup_seq: u64,
     notif_reply_result: Option<Value>,
     devices_enc: HashMap<String, String>,
     device_at: u64,
@@ -147,6 +156,23 @@ struct Inner {
     // Universal Search: phone ke file_search_result jawab,
     // request id se (purane jawab prune hote hain).
     file_search_results: HashMap<String, Value>,
+    // Find (search result): phone ke file_reveal_result
+    // jawab request id se — success tabhi jab phone
+    // confirm kare.
+    file_reveal_results: HashMap<String, Value>,
+    // Voice control native bridge (rn): WebView me Web
+    // Speech nahi hai, isliye platform helper process
+    // (Windows System.Speech / Mac NSSpeechRecognizer)
+    // sunta hai; suna text yahan seq ke saath aata hai,
+    // UI poll karke command chalati hai. Wake mode me
+    // helper tabhi chalta hai jab Settings toggle ON ho.
+    voice_child: Option<std::process::Child>,
+    voice_listening: bool,
+    voice_wake: bool,
+    voice_phrase: String,
+    voice_seq: u64,
+    voice_text: String,
+    voice_error: String,
     // Hotspot live speed: phone ke cumulative rx/tx bytes ka
     // pichhla sample (at, rx, tx) + hisaab ki gayi rate
     // (down_bps, up_bps). Phone data na bheje to rate khaali.
@@ -294,6 +320,11 @@ fn default_settings() -> Map<String, Value> {
         // off = dusre device ke notification is device
         // par na aayein, na dikhein.
         "notificationsOn": true,
+        // Voice wake (rn): default phrase "Hey Desk",
+        // toggle default OFF — off ho to mic bilkul
+        // nahi sunta. Settings se badal sakte hain.
+        "voiceWakeOn": false,
+        "voiceWakePhrase": "Hey Desk",
         "notificationCount": 50,
         "mediaControlOnHome": true,
         "callControl": true,
@@ -388,6 +419,10 @@ impl Inner {
             })
             .map(|s| s.to_string())
             .unwrap_or_default();
+        let pc_paired = saved
+            .get("pcPaired")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(!pc_pairing_code.is_empty());
         let pairing_code = std::env::var("MYDESK_CODE").ok().filter(|s| !s.is_empty())
             .or_else(|| {
                 saved
@@ -474,6 +509,7 @@ impl Inner {
         let inner = Self {
             pairing_code,
             pc_pairing_code,
+            pc_paired,
             device_id,
             allowed_devices,
             crypto,
@@ -489,7 +525,8 @@ impl Inner {
             phone_long_polls: 0,
             pc_last_seen: 0,
             pc_last_ip: String::new(),
-            pc_name: "Windows PC".to_string(),
+            pc_name: peer_label().to_string(),
+            pc_platform: peer_platform().to_string(),
             disconnect_suppress_until: 0,
             clip_enc: None,
             clip_seq: 0,
@@ -501,7 +538,6 @@ impl Inner {
             dismissed_notifs: HashMap::new(),
             active_notif_keys: None,
             notification_popup: None,
-            notification_popup_seq: 0,
             notif_reply_result: None,
             devices_enc: HashMap::new(),
             device_at: 0,
@@ -522,6 +558,14 @@ impl Inner {
             find_phone_gen: 0,
             find_phone_result: Value::Null,
             file_search_results: HashMap::new(),
+            file_reveal_results: HashMap::new(),
+            voice_child: None,
+            voice_listening: false,
+            voice_wake: false,
+            voice_phrase: "Hey Desk".to_string(),
+            voice_seq: 0,
+            voice_text: String::new(),
+            voice_error: String::new(),
             hotspot_sample: (0, 0, 0),
             hotspot_rate: None,
             notes,
@@ -576,6 +620,7 @@ impl Inner {
             &json!({
                 "code": self.pairing_code,
                 "pcCode": self.pc_pairing_code,
+                "pcPaired": self.pc_paired,
                 "deviceId": self.device_id,
                 "allowedDevices": self.allowed_devices,
             }),
@@ -690,15 +735,34 @@ impl Inner {
 
     fn slot_token(&mut self, slot: &str) -> String {
         if slot == "pc" {
-            if self.pc_pairing_code.is_empty() {
-                self.pc_pairing_code = crate::crypto::new_token();
-                self.pc_crypto = Some(CryptoBox::new(&self.pc_pairing_code));
-                self.save_pairing();
-            }
+            // Allow par token dena asal pairing hai.
+            self.ensure_computer_code();
+            self.pc_paired = true;
+            self.save_pairing();
             normalize_code(&self.pc_pairing_code)
         } else {
             normalize_code(&self.pairing_code)
         }
+    }
+
+    /// Computer pairing code dikhane ke liye: na ho to
+    /// banao aur save karo, lekin pc_paired waisa hi
+    /// rahe — code dikhna pairing nahi hai. Code phone
+    /// code se alag rakho taaki auth slot kabhi uljhe nahi.
+    fn ensure_computer_code(&mut self) -> String {
+        if self.pc_pairing_code.is_empty() {
+            let mut next = crate::crypto::new_token();
+            while normalize_code(&next)
+                == normalize_code(&self.pairing_code)
+            {
+                next = crate::crypto::new_token();
+            }
+            self.pc_pairing_code = next;
+            self.pc_crypto =
+                Some(CryptoBox::new(&self.pc_pairing_code));
+            self.save_pairing();
+        }
+        normalize_code(&self.pc_pairing_code)
     }
 
     fn adopt_token(&mut self, slot: &str, raw: &str) -> Result<(), String> {
@@ -726,6 +790,9 @@ impl Inner {
                 self.pc_pairing_code = code;
                 self.pc_crypto = Some(CryptoBox::new(&self.pc_pairing_code));
             }
+            // Dusre computer ka code/token adopt karna
+            // asal pairing hai (Allow ya sahi code entry).
+            self.pc_paired = true;
         } else if code != self.pairing_code {
             self.pairing_code = code;
             self.crypto = CryptoBox::new(&self.pairing_code);
@@ -758,7 +825,10 @@ impl Inner {
 
     fn rotate_phone_token(&mut self, reason: &str) {
         let mut next = crate::crypto::new_token();
-        while next == self.pairing_code {
+        while next == self.pairing_code
+            || normalize_code(&next)
+                == normalize_code(&self.pc_pairing_code)
+        {
             next = crate::crypto::new_token();
         }
         self.pairing_code = next;
@@ -872,38 +942,109 @@ fn clean_field(v: Option<&Value>, max: usize) -> String {
         .collect()
 }
 
-fn identity_slot(app: &str, platform: &str) -> Option<&'static str> {
-    let phone_app = app == "MyDeskPhone";
-    let pc_app = ["MyDeskPC", "MyDeskWindows", "MyDeskPlusPC"].contains(&app);
-    let phone_pf = ["android", "phone"].contains(&platform.to_ascii_lowercase().as_str());
-    let pc_pf = ["pc", "windows", "win32"].contains(&platform.to_ascii_lowercase().as_str());
-    if (phone_app && pc_pf) || (pc_app && phone_pf) {
-        return None;
-    }
-    if phone_app || phone_pf {
-        Some("phone")
-    } else if pc_app || pc_pf {
-        Some("pc")
+/// Is machine ka platform: "mac" | "windows" | "linux".
+fn own_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(target_os = "windows") {
+        "windows"
     } else {
-        None
+        "linux"
     }
 }
 
-fn connect_slot(platform: &str) -> &'static str {
-    if ["pc", "windows", "win32"].contains(&platform.to_ascii_lowercase().as_str()) {
-        "pc"
+/// Dusra computer is machine ke hisaab se: Mac par
+/// Windows, Windows par Mac.
+fn peer_platform() -> &'static str {
+    if own_platform() == "windows" {
+        "mac"
     } else {
-        "phone"
+        "windows"
     }
+}
+
+/// Platform naam ek roop me: mac/macos/darwin -> "mac",
+/// windows/win32/pc -> "windows", android/phone ->
+/// "phone", baaki "" (anjaan).
+fn normalize_platform(platform: &str) -> &'static str {
+    match platform.trim().to_ascii_lowercase().as_str() {
+        "mac" | "macos" | "darwin" | "osx" => "mac",
+        "windows" | "win32" | "win" | "pc" => "windows",
+        "android" | "phone" => "phone",
+        "linux" => "linux",
+        _ => "",
+    }
+}
+
+/// Device kis slot ka hai — apne platform ke hisaab se.
+/// Root bug yahi tha: Mac platform ko phone/none mana
+/// jata tha, isliye Windows par Mac kabhi "pc" slot me
+/// aaya hi nahi aur Mac<->Windows connect nahi hua.
+/// Rule: phone = android; peer computer ("pc" slot) =
+/// dusra desktop platform (Windows par Mac, Mac par
+/// Windows); apna hi platform = None (self / same
+/// platform discovery ignore, phone kabhi nahi).
+fn identity_slot_for(
+    own: &str,
+    app: &str,
+    platform: &str,
+) -> Option<&'static str> {
+    let pf = normalize_platform(platform);
+    let phone_app = app == "MyDeskPhone";
+    let pc_app =
+        ["MyDeskPC", "MyDeskWindows", "MyDeskPlusPC"].contains(&app);
+    if phone_app && (pf == "mac" || pf == "windows") {
+        return None;
+    }
+    if pc_app && pf == "phone" {
+        return None;
+    }
+    if phone_app || pf == "phone" {
+        return Some("phone");
+    }
+    if pf == "mac" || pf == "windows" || pf == "linux" {
+        // Dusra desktop hi peer slot hai; apna platform
+        // (khud ki discovery / same platform) ignore.
+        return if pf != own { Some("pc") } else { None };
+    }
+    if pc_app {
+        return Some("pc");
+    }
+    None
+}
+
+fn identity_slot(app: &str, platform: &str) -> Option<&'static str> {
+    identity_slot_for(own_platform(), app, platform)
+}
+
+/// Connect request kis slot ke liye hai. Anjaan/apna
+/// platform None hai — use phone maan kar galat device
+/// connect kabhi nahi hoga.
+fn connect_slot_for(own: &str, platform: &str) -> Option<&'static str> {
+    identity_slot_for(own, "", platform)
+}
+
+fn connect_slot(platform: &str) -> Option<&'static str> {
+    connect_slot_for(own_platform(), platform)
+}
+
+/// Selected-device guard: jawab dene wala wahi device
+/// ho jo select kiya tha. Peer computer ke liye
+/// platform opposite desktop hona zaroori hai (khaali
+/// platform par pc kabhi adopt nahi hoga); phone ke
+/// purane jawab me platform na ho to chalega.
+fn peer_slot_ok_for(own: &str, device: &str, body: &Value) -> bool {
+    let platform =
+        body.get("platform").and_then(|p| p.as_str()).unwrap_or("");
+    if platform.is_empty() {
+        return device == "phone";
+    }
+    let app = body.get("app").and_then(|p| p.as_str()).unwrap_or("");
+    identity_slot_for(own, app, platform) == Some(device)
 }
 
 fn peer_slot_ok(device: &str, body: &Value) -> bool {
-    let platform = body.get("platform").and_then(|p| p.as_str()).unwrap_or("");
-    if platform.is_empty() {
-        return true;
-    }
-    let app = body.get("app").and_then(|p| p.as_str()).unwrap_or("");
-    identity_slot(app, platform) == Some(device)
+    peer_slot_ok_for(own_platform(), device, body)
 }
 
 /// Send Tab sirf asal http/https page ke liye hai — koi
@@ -1631,6 +1772,13 @@ fn authenticate(state: &ServerState, req: &Request) -> Auth {
     if pc_ok && !phone_ok {
         inner.pc_last_seen = now_ms();
         inner.pc_last_ip = req.peer.ip().to_string();
+        // Dusre computer ne sahi computer code se auth
+        // kiya (code entry) — pairing ab asal hai, sirf
+        // code dikhane par pcPaired true nahi hota tha.
+        if !inner.pc_paired {
+            inner.pc_paired = true;
+            inner.save_pairing();
+        }
         return Auth::Pc;
     }
     if phone_ok {
@@ -1686,6 +1834,11 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
     }
     if p == "/api/file-send" && method == "POST" {
         return handle_peer_file_send(state, req, body);
+    }
+    // Find peer side: dusra desktop is machine par file
+    // ki jagah khulwaye (Finder/Explorer reveal).
+    if p == "/api/file-reveal" && method == "POST" {
+        return handle_peer_file_reveal(state, req, body);
     }
     // Notes sync peer side: dusra desktop apne notes bheje,
     // yahan merge hokar merged list wapas jaye (two-way).
@@ -1753,7 +1906,16 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
         // nahi bhej sakta — {enc} zaroori. Phone ka purana
         // plain contract abhi chalta hai; phone enc bheje
         // to yahi rasta khol lega.
-        let d = match peer_payload(state, &d) {
+        let phone_dec = if auth == Auth::Phone {
+            d.get("enc")
+                .and_then(|e| e.as_str())
+                .and_then(|enc| {
+                    state.lock().crypto.dec_obj(enc)
+                })
+        } else {
+            None
+        };
+        let d = match peer_payload(state, &d).or(phone_dec) {
             Some(dec) => dec,
             None if auth == Auth::Pc => {
                 return err_json(400,
@@ -1889,9 +2051,7 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
 fn connect_base(state: &ServerState, inner: &Inner) -> Value {
     json!({
         "name": sysinfo::hostname(),
-        "platform": if cfg!(target_os = "macos") { "mac" }
-                    else if cfg!(target_os = "windows") { "windows" }
-                    else { "linux" },
+        "platform": own_platform(),
         "deviceId": inner.device_id,
         "port": state.port,
     })
@@ -1939,14 +2099,34 @@ fn handle_connect_request(state: &ServerState, body: &Value, ip: &str) -> Respon
     }
     let mut inner = state.lock();
     let mut base = connect_base(state, &inner);
-    if let Some((slot, token)) = allowed_entry(&inner, &device_id) {
-        if slot == connect_slot(&platform) {
+    // Apni hi request / apna platform / anjaan platform:
+    // phone maan kar pending kabhi nahi banega.
+    if device_id == inner.device_id {
+        base["status"] = json!("denied");
+        base["error"] = json!("This is the same computer.");
+        return ok_json(base);
+    }
+    let Some(slot) = connect_slot(&platform) else {
+        base["status"] = json!("denied");
+        base["error"] = json!(
+            "That device is not a phone or the other computer, \
+             so nothing was connected.");
+        inner.log_line(format!(
+            "Connect request from {name} ({platform}, {ip}) \
+             refused — not a phone or the other computer"
+        ));
+        return ok_json(base);
+    };
+    if let Some((allowed_slot, token)) =
+        allowed_entry(&inner, &device_id)
+    {
+        if allowed_slot == slot {
             base["status"] = json!("allowed");
             base["token"] = json!(normalize_code(&token));
             return ok_json(base);
         }
     }
-    let slot = connect_slot(&platform).to_string();
+    let slot = slot.to_string();
     inner.connect_requests.insert(
         device_id.clone(),
         ConnectRequest {
@@ -1961,14 +2141,14 @@ fn handle_connect_request(state: &ServerState, body: &Value, ip: &str) -> Respon
     );
     inner.set_live_status(
         &format!("{name} wants to connect"),
-        "Tap Allow or Deny on this Mac",
+        "Tap Allow or Deny on this computer",
         true,
         false,
         30_000,
         "",
     );
     inner.log_line(format!(
-        "Connect request from {name} ({platform}, {ip}) — waiting for Allow on this Mac"
+        "Connect request from {name} ({platform}, {ip}) — waiting for Allow on this computer"
     ));
     base["status"] = json!("pending");
     ok_json(base)
@@ -2028,10 +2208,23 @@ fn respond_connect_request(
             3000,
             "",
         );
-        inner.log_line(format!("Connect request from {} denied on this Mac", req.name));
+        inner.log_line(format!("Connect request from {} denied on this computer", req.name));
         return Ok(json!({"ok": true, "status": "denied", "device": req.name}));
     }
     let token = inner.slot_token(&req.slot);
+    if req.slot == "pc" {
+        // Allow dete hi peer live dikhe; presence
+        // telemetry use aage bhi live rakhegi.
+        inner.pc_last_seen = now_ms();
+        inner.pc_last_ip = req.ip.clone();
+        if !req.name.is_empty() {
+            inner.pc_name = req.name.clone();
+        }
+        let pf = normalize_platform(&req.platform);
+        if pf == "mac" || pf == "windows" {
+            inner.pc_platform = pf.to_string();
+        }
+    }
     inner.allowed_devices.insert(
         req.device_id.clone(),
         json!({
@@ -2050,7 +2243,7 @@ fn respond_connect_request(
         "",
     );
     inner.log_line(format!(
-        "Connect request from {} allowed on this Mac — device remembered \
+        "Connect request from {} allowed on this computer — device remembered \
          for auto-connect",
         req.name
     ));
@@ -2258,6 +2451,15 @@ fn poll_outgoing_connect(
                     if let Some(token) = body.get("token").and_then(|t| t.as_str()) {
                         let mut inner = state.lock();
                         if inner.adopt_token(&device, token).is_ok() {
+                            if device == "pc" {
+                                inner.pc_last_seen = now_ms();
+                                inner.pc_last_ip = ip.clone();
+                                if !name.is_empty() {
+                                    inner.pc_name = name.clone();
+                                }
+                                inner.pc_platform =
+                                    peer_platform().to_string();
+                            }
                             inner.outgoing_connect.insert(
                                 device.clone(),
                                 json!({"status": "allowed", "at": now_ms(), "name": name}),
@@ -2294,12 +2496,185 @@ fn poll_outgoing_connect(
     });
 }
 
+
+/// Voice command phrases jo native helper sunta hai.
+/// UI ka voiceCommandFor inhi ko parse karta hai; wake
+/// phrase alag se judta hai. Free dictation sirf
+/// Windows par (DictationGrammar) — Mac command-list
+/// recognizer hai, isliye search query/WhatsApp draft
+/// Mac par wake se nahi, mic ke Web Speech raste se
+/// hi hoga jahan available ho.
+const VOICE_PHRASES: &[&str] = &[
+    "dashboard", "open dashboard", "tools", "open tools",
+    "browser", "open browser", "settings", "open settings",
+    "devices", "open devices", "ai", "open ai", "social",
+    "open social", "files", "open files", "new tab",
+    "close tab", "back", "forward", "reload", "refresh",
+    "pdf tool", "image tool", "whatsapp", "open whatsapp",
+    "instagram", "open instagram", "facebook",
+    "open facebook", "ai chat", "home",
+];
+
+fn voice_sanitize_phrase(raw: &str) -> String {
+    let clean: String = raw.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    let clean = clean.split_whitespace()
+        .collect::<Vec<_>>().join(" ");
+    if clean.is_empty() || clean.len() > 40 {
+        "Hey Desk".to_string()
+    } else {
+        clean
+    }
+}
+
+fn voice_stop(state: &Arc<ServerState>) {
+    let child = {
+        let mut inner = state.lock();
+        inner.voice_listening = false;
+        inner.voice_wake = false;
+        inner.voice_child.take()
+    };
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn voice_helper_command(phrase: &str)
+    -> Option<std::process::Command>
+{
+    let mut phrases: Vec<String> =
+        vec![phrase.to_string()];
+    phrases.extend(VOICE_PHRASES.iter()
+        .map(|p| p.to_string()));
+    if cfg!(target_os = "windows") {
+        // Windows built-in System.Speech (SAPI), on-device.
+        let list = phrases.iter()
+            .map(|p| format!("'{}'", p.replace('\'', "")))
+            .collect::<Vec<_>>().join(",");
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; \
+             $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; \
+             $c = New-Object System.Speech.Recognition.Choices; \
+             $c.Add([string[]]@({list})); \
+             $g = New-Object System.Speech.Recognition.Grammar($c); \
+             $r.LoadGrammar($g); \
+             $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); \
+             $r.SetInputToDefaultAudioDevice(); \
+             Register-ObjectEvent -InputObject $r -EventName SpeechRecognized -Action {{ \
+               if ($EventArgs.Result.Confidence -ge 0.3) {{ \
+                 [Console]::Out.WriteLine($EventArgs.Result.Text); \
+                 [Console]::Out.Flush() }} }} | Out-Null; \
+             $r.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple); \
+             while ($true) {{ Start-Sleep -Seconds 60 }}");
+        let mut cmd =
+            std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy",
+            "Bypass", "-Command", &script]);
+        Some(cmd)
+    } else if cfg!(target_os = "macos") {
+        // Mac built-in NSSpeechRecognizer (on-device
+        // command list) JXA bridge se. Awaaz cloud par
+        // nahi jati.
+        let list = phrases.iter()
+            .map(|p| format!("\"{}\"",
+                p.replace('"', "").replace('\\', "")))
+            .collect::<Vec<_>>().join(",");
+        let script = format!(
+            "ObjC.import('AppKit'); ObjC.import('Foundation'); \
+             function out(s) {{ var d = $.NSString.alloc.\
+             initWithUTF8String(s + '\\n').\
+             dataUsingEncoding($.NSUTF8StringEncoding); \
+             $.NSFileHandle.fileHandleWithStandardOutput.\
+             writeData(d); }} \
+             ObjC.registerSubclass({{ name: 'MyDeskVoiceDelegate', \
+             methods: {{ 'speechRecognizer:didRecognizeCommand:': \
+             {{ types: ['void', ['id', 'id']], \
+             implementation: function (r, cmd) {{ \
+             out(ObjC.unwrap(cmd)); }} }} }} }}); \
+             var rec = $.NSSpeechRecognizer.alloc.init; \
+             rec.commands = [{list}]; \
+             rec.delegate = $.MyDeskVoiceDelegate.alloc.init; \
+             rec.blocksOtherRecognizers = true; \
+             rec.startListening; \
+             $.NSRunLoop.currentRunLoop.run;");
+        let mut cmd =
+            std::process::Command::new("osascript");
+        cmd.args(["-l", "JavaScript", "-e", &script]);
+        Some(cmd)
+    } else {
+        None
+    }
+}
+
+fn voice_start(state: &Arc<ServerState>, wake: bool,
+    phrase_raw: &str) -> Response
+{
+    let phrase = voice_sanitize_phrase(phrase_raw);
+    voice_stop(state);
+    let Some(mut cmd) = voice_helper_command(&phrase)
+    else {
+        let mut inner = state.lock();
+        inner.voice_error =
+            "Voice control is not available on this \
+             platform.".to_string();
+        return err_json(400, &inner.voice_error.clone());
+    };
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let mut inner = state.lock();
+            inner.voice_error = format!(
+                "Voice helper could not start: {e}");
+            return err_json(500,
+                &inner.voice_error.clone());
+        }
+    };
+    let stdout = child.stdout.take();
+    {
+        let mut inner = state.lock();
+        inner.voice_child = Some(child);
+        inner.voice_listening = true;
+        inner.voice_wake = wake;
+        inner.voice_phrase = phrase.clone();
+        inner.voice_error = String::new();
+    }
+    if let Some(out) = stdout {
+        let state2 = state.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let reader =
+                std::io::BufReader::new(out);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let text = line.trim().to_string();
+                if text.is_empty() { continue; }
+                let mut inner = state2.lock();
+                inner.voice_text = text;
+                inner.voice_seq += 1;
+            }
+            // Helper band = listening band, jhootha
+            // "sun raha hai" nahi.
+            let mut inner = state2.lock();
+            inner.voice_listening = false;
+            inner.voice_wake = false;
+            inner.voice_child = None;
+        });
+    }
+    ok_json(json!({"ok": true, "listening": true,
+        "wake": wake, "phrase": phrase}))
+}
+
 /// POST /api/local/connect-device — selected-device only. The request
 /// goes to exactly the chosen slot (phone XOR pc): a detected device
 /// of the other kind at that address, or a reply whose identity does
 /// not match the selected slot, connects nothing.
 fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Value {
     let device = if device == "pc" { "pc" } else { "phone" };
+    let peer_name = peer_label();
     {
         let inner = state.lock();
         if device == "phone" && inner.phone_connected() {
@@ -2308,13 +2683,13 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         }
         if device == "pc" && inner.pc_connected() {
             return json!({"ok": true, "status": "allowed", "connected": true,
-                          "message": "Windows PC is already connected"});
+                          "message": format!("{peer_name} is already connected")});
         }
     }
     let mut ip = clean_field(opts.get("ip"), 64);
     let mut port = opts.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
     let mut name = if device == "pc" {
-        "Windows PC".to_string()
+        peer_name.to_string()
     } else {
         "Phone".to_string()
     };
@@ -2330,13 +2705,13 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
             if other.ip == ip && now_ms() - other.at < 9000 {
                 return json!({"ok": false, "status": "denied", "detected": false,
                     "error": if device == "pc" {
-                        "That address is your phone, not a Windows PC. Keep \
-                         MyDesk Plus open on the PC on the same Wi-Fi, then \
-                         tap Connect again."
+                        format!("That address is your phone, not a {peer_name}. \
+                         Keep MyDesk Plus open on the {peer_name} on the \
+                         same Wi-Fi, then tap Connect again.")
                     } else {
-                        "That address is your Windows PC, not a phone. Keep \
-                         MyDesk Plus open on your phone on the same Wi-Fi, \
-                         then tap Connect again."
+                        format!("That address is your {peer_name}, not a phone. \
+                         Keep MyDesk Plus open on your phone on the same \
+                         Wi-Fi, then tap Connect again.")
                     }});
             }
         }
@@ -2362,12 +2737,13 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
     let my_id = state.lock().device_id.clone();
     let request_body = json!({
         "name": sysinfo::hostname(),
-        "platform": if cfg!(target_os = "macos") { "mac" } else { "windows" },
+        "platform": own_platform(),
         "deviceId": my_id,
     });
     let mut reply: Option<Value> = None;
     let mut used_ip = ip.clone();
     let mut last_err = String::new();
+    let mut saw_wrong_device = false;
     for candidate in connect_candidates(state, device, &ip) {
         match peer_http_json(
             "POST",
@@ -2378,6 +2754,16 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
             Duration::from_secs(3),
         ) {
             Ok((_, body)) => {
+                // Selected-device guard: galat device ka
+                // jawab adopt nahi hoga; agla candidate
+                // try karo (gateway par phone ho sakta hai
+                // jab PC select hai, aur ulta bhi).
+                if !peer_slot_ok(device, &body) {
+                    saw_wrong_device = true;
+                    last_err =
+                        "another device answered".to_string();
+                    continue;
+                }
                 used_ip = candidate;
                 reply = Some(body);
                 break;
@@ -2386,6 +2772,34 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         }
     }
     let Some(body) = reply else {
+        if device == "pc" {
+            // Peer computer ko UDP par token kabhi nahi
+            // bhejte — HTTP Allow ya 6-digit code hi rasta
+            // hai, warna token galat device tak ja sakta hai.
+            let mut inner = state.lock();
+            inner.outgoing_connect.insert(
+                device.to_string(),
+                json!({"status": "denied", "at": now_ms(), "name": name}),
+            );
+            inner.log_line(format!(
+                "Connect to {name} failed — no answer on this \
+                 Wi-Fi ({last_err})"
+            ));
+            return json!({"ok": false, "status": "denied",
+                "device": name, "detected": false,
+                "error": if saw_wrong_device {
+                    format!("The device that answered is not a \
+                     {peer_name}, so nothing was connected. Keep \
+                     MyDesk Plus open on the {peer_name} on the \
+                     same Wi-Fi, then tap Connect again — or enter \
+                     its 6-digit computer code.")
+                } else {
+                    format!("{peer_name} was not found on this \
+                     Wi-Fi. Keep MyDesk Plus open on it on the \
+                     same Wi-Fi, then tap Connect again — or enter \
+                     its 6-digit computer code.")
+                }});
+        }
         // Older phone app without the HTTP endpoint: UDP Allow
         // notification on 8767 (token inside, never shown/typed).
         let (token, my_ip) = {
@@ -2395,7 +2809,7 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         };
         let payload = json!({
             "app": "MyDesk", "name": sysinfo::hostname(),
-            "platform": "mac", "deviceId": my_id,
+            "platform": own_platform(), "deviceId": my_id,
             "ip": my_ip, "port": state.port, "code": token,
         })
         .to_string();
@@ -2410,10 +2824,7 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         );
         inner.set_live_status(
             "Connect request sent",
-            &format!(
-                "Tap Allow on your {} to connect",
-                if device == "pc" { "Windows PC" } else { "phone" }
-            ),
+            "Tap Allow on your phone to connect",
             true,
             false,
             3000,
@@ -2425,41 +2836,31 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
         ));
         return json!({"ok": true, "status": "pending", "device": name,
             "message": format!("Connect request sent to {name} — tap Allow \
-                                on your {}",
-                               if device == "pc" { "Windows PC" } else { "phone" })});
+                                on your phone")});
     };
-    if !peer_slot_ok(device, &body) {
-        let mut inner = state.lock();
-        inner.outgoing_connect.insert(
-            device.to_string(),
-            json!({"status": "denied", "at": now_ms(), "name": name}),
-        );
-        inner.log_line(format!(
-            "Connect reply identity mismatch for {device} from {name} \
-             ({used_ip}:{port}) — token not adopted"
-        ));
-        return json!({"ok": false, "status": "denied", "device": name,
-            "error": if device == "pc" {
-                "The device that answered is not a Windows PC, so nothing \
-                 was connected. Keep MyDesk Plus open on the PC and tap \
-                 Connect again."
-            } else {
-                "The device that answered is not a phone, so nothing was \
-                 connected. Keep MyDesk Plus open on your phone and tap \
-                 Connect again."
-            }});
-    }
     match body.get("status").and_then(|s| s.as_str()).unwrap_or("") {
         "allowed" => {
             let token = body.get("token").and_then(|t| t.as_str()).unwrap_or("");
+            let reply_name = clean_field(body.get("name"), 80);
+            if !reply_name.is_empty() {
+                name = reply_name;
+            }
             let mut inner = state.lock();
             match inner.adopt_token(device, token) {
                 Ok(()) => {
+                    if device == "pc" {
+                        inner.pc_last_seen = now_ms();
+                        inner.pc_last_ip = used_ip.clone();
+                        inner.pc_name = name.clone();
+                        inner.pc_platform =
+                            peer_platform().to_string();
+                    }
                     inner.outgoing_connect.insert(
                         device.to_string(),
                         json!({"status": "allowed", "at": now_ms(), "name": name}),
                     );
                     json!({"ok": true, "status": "allowed", "device": name,
+                           "connected": true,
                            "message": format!("{name} allowed — connecting automatically")})
                 }
                 Err(e) => json!({"ok": false, "status": "denied", "device": name,
@@ -2477,7 +2878,7 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
                     "Connect request sent",
                     &format!(
                         "Tap Allow on your {} to connect",
-                        if device == "pc" { "Windows PC" } else { "phone" }
+                        if device == "pc" { peer_name } else { "phone" }
                     ),
                     true,
                     false,
@@ -2498,7 +2899,7 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
             json!({"ok": true, "status": "pending", "device": name,
                 "message": format!("Connect request sent to {name} — tap \
                                     Allow on your {}",
-                                   if device == "pc" { "Windows PC" } else { "phone" })})
+                                   if device == "pc" { peer_name } else { "phone" })})
         }
         "denied" => {
             let mut inner = state.lock();
@@ -2516,6 +2917,258 @@ fn connect_to_device(state: &Arc<ServerState>, device: &str, opts: &Value) -> Va
     }
 }
 
+/// 6-digit computer code se peer connect (rn): code
+/// dusre computer par dikhta hai, yahan enter hota hai.
+/// Verify selected peer candidates par code-derived auth
+/// se /api/ping karke hota hai — platform opposite
+/// desktop aur authSlot "pc" dono zaroori. Galat code /
+/// galat device par token adopt bilkul nahi hota.
+fn connect_pc_with_code(
+    state: &Arc<ServerState>,
+    raw_code: &str,
+    opts: &Value,
+) -> Value {
+    let peer_name = peer_label();
+    let code = normalize_code(raw_code);
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return json!({"ok": false, "status": "denied",
+            "error": format!("Enter the 6-digit computer code \
+             shown on your {peer_name}.")});
+    }
+    {
+        let inner = state.lock();
+        if inner.pc_connected()
+            && normalize_code(&inner.pc_pairing_code) == code
+        {
+            return json!({"ok": true, "status": "allowed",
+                "connected": true,
+                "message": format!("{peer_name} is already connected")});
+        }
+    }
+    let mut ip = clean_field(opts.get("ip"), 64);
+    let mut port =
+        opts.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+    let mut detected_name = String::new();
+    if ip.is_empty() {
+        if let Some(d) = wait_for_detected(state, "pc", 2600) {
+            ip = d.ip.clone();
+            if port == 0 {
+                port = d.port;
+            }
+            detected_name = d.name.clone();
+        }
+    }
+    if port == 0 {
+        port = PORT;
+    }
+    // Phone wala address candidate kabhi nahi banega.
+    let phone_ip = {
+        let inner = state.lock();
+        inner
+            .detected_phone
+            .as_ref()
+            .filter(|d| now_ms() - d.at < 9000)
+            .map(|d| d.ip.clone())
+            .unwrap_or_default()
+    };
+    let auth = CryptoBox::new(&code).auth_token;
+    let my_id = state.lock().device_id.clone();
+    let mut saw_peer_refused = false;
+    let mut saw_wrong_device = false;
+    let mut last_err = String::new();
+    for candidate in connect_candidates(state, "pc", &ip) {
+        if !phone_ip.is_empty() && candidate == phone_ip {
+            continue;
+        }
+        match peer_http_json_auth(
+            "GET",
+            &candidate,
+            port,
+            "/api/ping",
+            None,
+            Duration::from_secs(3),
+            Some(&auth),
+        ) {
+            Ok((200, body)) => {
+                let platform = body
+                    .get("platform")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let auth_slot = body
+                    .get("authSlot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let their_id = body
+                    .get("deviceId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                // Opposite desktop + pc code hi chalega.
+                // Phone code / apna platform / purana peer
+                // (platform nahi) — adopt bilkul nahi.
+                if normalize_platform(platform) != peer_platform()
+                    || auth_slot != "pc"
+                    || their_id == my_id
+                {
+                    saw_wrong_device = true;
+                    continue;
+                }
+                let name = {
+                    let n = clean_field(body.get("name"), 80);
+                    if !n.is_empty() {
+                        n
+                    } else if !detected_name.is_empty() {
+                        detected_name.clone()
+                    } else {
+                        peer_name.to_string()
+                    }
+                };
+                let mut inner = state.lock();
+                if let Err(e) = inner.adopt_token("pc", &code) {
+                    return json!({"ok": false,
+                        "status": "denied", "error": e});
+                }
+                inner.pc_last_ip = candidate.clone();
+                inner.pc_name = name.clone();
+                inner.pc_platform = peer_platform().to_string();
+                inner.pc_last_seen = now_ms();
+                inner.outgoing_connect.insert(
+                    "pc".to_string(),
+                    json!({"status": "allowed", "at": now_ms(),
+                           "name": name}),
+                );
+                inner.set_live_status(
+                    &format!("{name} connected"),
+                    "Connected with the 6-digit computer code",
+                    true,
+                    false,
+                    3000,
+                    "",
+                );
+                inner.log_line(format!(
+                    "{name} connected with computer code \
+                     ({candidate}:{port})"
+                ));
+                drop(inner);
+                // Peer ko turant apni presence bhejo taaki
+                // us taraf bhi pcConnected live ho jaye.
+                send_peer_presence(state);
+                return json!({"ok": true, "status": "allowed",
+                    "connected": true, "device": name,
+                    "message": format!("{name} connected ✓")});
+            }
+            Ok((403, _)) => {
+                // Koi MyDesk device jawab de raha hai par
+                // code uska computer code nahi hai.
+                if candidate == ip && !ip.is_empty() {
+                    saw_peer_refused = true;
+                }
+                last_err = "code refused".to_string();
+            }
+            Ok((status, _)) => {
+                last_err = format!("answered {status}");
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let mut inner = state.lock();
+    inner.outgoing_connect.insert(
+        "pc".to_string(),
+        json!({"status": "denied", "at": now_ms(),
+               "name": peer_name}),
+    );
+    inner.log_line(format!(
+        "Computer-code connect to {peer_name} failed \
+         ({last_err}) — nothing was adopted"
+    ));
+    json!({"ok": false, "status": "denied", "device": peer_name,
+        "error": if saw_peer_refused {
+            format!("That code did not match your {peer_name}. \
+             Check the 6-digit computer code shown on it and \
+             try again — nothing was connected.")
+        } else if saw_wrong_device {
+            format!("The device that answered is not a \
+             {peer_name}, so nothing was connected. Keep \
+             MyDesk Plus open on the {peer_name} on the same \
+             Wi-Fi and try again.")
+        } else {
+            format!("{peer_name} was not found on this Wi-Fi. \
+             Keep MyDesk Plus open on it on the same Wi-Fi, \
+             then enter its 6-digit computer code again.")
+        }})
+}
+
+/// Local UI ke liye pairing jaankari (loopback only —
+/// /api/local/* rule). Phone ke liye QR + 6-digit code,
+/// dusre computer ke liye apna computer code. Computer
+/// code na ho to yahin banta hai, lekin pcPaired tab tak
+/// false rahega jab tak asal pairing na ho.
+fn pairing_info(state: &Arc<ServerState>) -> Value {
+    let (phone_code, computer_code, pc_paired, pc_connected,
+         connected) = {
+        let mut inner = state.lock();
+        let computer_code = inner.ensure_computer_code();
+        (
+            normalize_code(&inner.pairing_code),
+            computer_code,
+            inner.pc_paired,
+            inner.pc_connected(),
+            inner.phone_connected(),
+        )
+    };
+    let ips = sysinfo::lan_ips();
+    let name = sysinfo::hostname();
+    let qr_payload = format!(
+        "mydesk://pair?code={phone_code}&ips={}&port={}\
+         &platform={}&name={}",
+        ips.join(","),
+        state.port,
+        own_platform(),
+        url_encode(&name),
+    );
+    json!({
+        "ok": true,
+        "platform": own_platform(),
+        "name": name,
+        "ips": ips,
+        "port": state.port,
+        "phoneCode": phone_code,
+        "computerCode": computer_code,
+        "qrPayload": qr_payload,
+        "qrSvg": qr_svg(&qr_payload).unwrap_or_default(),
+        "pcPaired": pc_paired,
+        "pcConnected": pc_connected,
+        "connected": connected,
+    })
+}
+
+/// QR text ka SVG (pairing QR + QR tool dono yahi).
+fn qr_svg(text: &str) -> Option<String> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let w = code.width();
+    let quiet = 4usize;
+    let size = w + quiet * 2;
+    let mut path = String::new();
+    for y in 0..w {
+        for x in 0..w {
+            if code[(x, y)] == qrcode::Color::Dark {
+                path.push_str(&format!(
+                    "M{} {}h1v1h-1z",
+                    x + quiet,
+                    y + quiet
+                ));
+            }
+        }
+    }
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+         viewBox=\"0 0 {size} {size}\" \
+         shape-rendering=\"crispEdges\">\
+         <rect width=\"{size}\" height=\"{size}\" \
+         fill=\"#ffffff\"/><path d=\"{path}\" \
+         fill=\"#000000\"/></svg>"
+    ))
+}
+
 // --------------------------------------------------------- discovery
 
 fn discovery_payload(state: &ServerState) -> String {
@@ -2523,9 +3176,7 @@ fn discovery_payload(state: &ServerState) -> String {
     json!({
         "app": "MyDesk",
         "name": sysinfo::hostname(),
-        "platform": if cfg!(target_os = "macos") { "mac" }
-                    else if cfg!(target_os = "windows") { "windows" }
-                    else { "linux" },
+        "platform": own_platform(),
         "deviceId": inner.device_id,
         "ip": sysinfo::lan_ip(),
         "ips": sysinfo::lan_ips(),
@@ -2547,7 +3198,7 @@ fn broadcast_discovery(state: &ServerState) {
                 "type": "announce", "v": 1,
                 "id": state.lock().device_id,
                 "name": sysinfo::hostname(),
-                "platform": if cfg!(target_os = "macos") { "macos" } else { "windows" },
+                "platform": own_platform(),
                 "port": state.port,
             })
             .to_string();
@@ -2562,6 +3213,19 @@ fn note_detected(state: &ServerState, msg: &str, ip: &str) -> bool {
     };
     let app = o.get("app").and_then(|v| v.as_str()).unwrap_or("");
     let platform = o.get("platform").and_then(|v| v.as_str()).unwrap_or("");
+    // Apni hi discovery ignore: apna deviceId ya apna IP
+    // kabhi detected phone/PC nahi banega.
+    let their_id = o
+        .get("deviceId")
+        .or_else(|| o.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if (!their_id.is_empty()
+        && their_id == state.lock().device_id)
+        || sysinfo::lan_ips().iter().any(|own| own == ip)
+    {
+        return false;
+    }
     let Some(slot) = identity_slot(app, platform) else {
         return false;
     };
@@ -2576,7 +3240,7 @@ fn note_detected(state: &ServerState, msg: &str, ip: &str) -> bool {
                 .get("name")
                 .and_then(|v| v.as_str())
                 .or_else(|| o.get("model").and_then(|v| v.as_str()))
-                .unwrap_or(if slot == "pc" { "Windows PC" } else { "Android phone" });
+                .unwrap_or(if slot == "pc" { peer_label() } else { "Android phone" });
             n.chars().take(80).collect()
         },
         model: o
@@ -2594,7 +3258,7 @@ fn note_detected(state: &ServerState, msg: &str, ip: &str) -> bool {
             .take(128)
             .collect(),
         app: app.chars().take(40).collect(),
-        platform: platform.chars().take(32).collect(),
+        platform: normalize_platform(platform).to_string(),
         slot: slot.to_string(),
         port,
         ip: ip.to_string(),
@@ -3287,6 +3951,15 @@ fn hub_route(
                 return ok_json(json!({
                     "ok": true, "app": "MyDesk",
                     "name": sysinfo::hostname(),
+                    "platform": own_platform(),
+                    "deviceId": state.lock().device_id,
+                    // Code-connect verify: entered code pc
+                    // code tha ya phone code, yahi batata hai.
+                    "authSlot": match auth {
+                        Auth::Pc => "pc",
+                        Auth::Phone => "phone",
+                        Auth::None => "none",
+                    },
                     "version": app_version(),
                     "mac": sysinfo::mac_address(),
                     "port": state.port,
@@ -3566,10 +4239,20 @@ fn hub_route(
             return err_json(403, "Connection not allowed");
         };
         if p == "/api/device" || p == "/api/devices" {
-            obj["kind"] = json!("windows-pc");
-            if obj.get("platform").is_none() {
-                obj["platform"] = json!("windows");
-            }
+            // Peer Mac ho to use windows-pc label kabhi
+            // nahi: kind "peer", platform asal wala
+            // (na aaye to opposite desktop).
+            obj["kind"] = json!("peer");
+            let pf = obj
+                .get("platform")
+                .and_then(|v| v.as_str())
+                .map(normalize_platform)
+                .unwrap_or("");
+            obj["platform"] = json!(if pf == "mac" || pf == "windows" {
+                pf
+            } else {
+                peer_platform()
+            });
         }
         inner.crypto.enc_obj(&obj)
     } else {
@@ -3694,10 +4377,23 @@ fn hub_route(
             if auth == Auth::Pc {
                 if let Some(obj) = inner.dec_primary(&enc) {
                     if let Some(name) = obj.get("name").and_then(|n| n.as_str()) {
-                        inner.pc_name = name.chars().take(80).collect();
+                        if !name.trim().is_empty() {
+                            inner.pc_name =
+                                name.chars().take(80).collect();
+                        }
+                    }
+                    if let Some(pf) = obj
+                        .get("platform")
+                        .and_then(|n| n.as_str())
+                        .map(normalize_platform)
+                    {
+                        if pf == "mac" || pf == "windows" {
+                            inner.pc_platform = pf.to_string();
+                        }
                     }
                 }
                 inner.pc_last_seen = now_ms();
+                inner.pc_last_ip = req.peer.ip().to_string();
             }
             inner.device_at = now_ms();
             inner.devices_enc.insert(dev_id, enc);
@@ -3854,7 +4550,25 @@ fn add_notification(inner: &mut Inner, token: &str) {
         inner.notifications_enc[at] = crypto.enc_obj(&entry);
         inner.save_notifications();
         if updated {
-            set_notification_popup(inner, &entry);
+            // Live notification sirf Live Activity me
+            // (rn) — toast/pop-up duplicate nahi.
+            let app = entry.get("app")
+                .and_then(|v| v.as_str()).unwrap_or("Phone");
+            let sub = [
+                entry.get("title").and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                entry.get("text").and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            ]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" — ");
+            inner.set_live_status(
+                &format!("🔔 {app}"), &sub, true, false,
+                3000, "",
+            );
+            inner.live_status["kind"] = json!("notification");
         }
         return;
     }
@@ -3864,7 +4578,6 @@ fn add_notification(inner: &mut Inner, token: &str) {
         .insert(0, crypto.enc_obj(&entry));
     inner.notifications_enc.truncate(50);
     inner.save_notifications();
-    set_notification_popup(inner, &entry);
     let app = entry.get("app").and_then(|v| v.as_str()).unwrap_or("Phone");
     let sub = [
         entry.get("title").and_then(|v| v.as_str()).unwrap_or(""),
@@ -3875,22 +4588,11 @@ fn add_notification(inner: &mut Inner, token: &str) {
     .collect::<Vec<_>>()
     .join(" — ");
     inner.set_live_status(&format!("🔔 {app}"), &sub, true, false, 3000, "");
+    // UI is kind par toast nahi dikhayegi — ek hi
+    // notification ek baar, sirf Live Activity me.
+    inner.live_status["kind"] = json!("notification");
 }
 
-fn set_notification_popup(inner: &mut Inner, n: &Value) {
-    inner.notification_popup_seq += 1;
-    inner.notification_popup = Some(json!({
-        "id": inner.notification_popup_seq,
-        "at": now_ms(),
-        "durationMs": 3000,
-        "app": n.get("app").and_then(|v| v.as_str()).unwrap_or("Phone"),
-        "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-        "text": n.get("text").and_then(|v| v.as_str()).unwrap_or(""),
-        "sender": n.get("sender").and_then(|v| v.as_str()).unwrap_or(""),
-        "color": n.get("color").cloned().unwrap_or(json!(0)),
-        "key": n.get("key").and_then(|v| v.as_str()).unwrap_or(""),
-    }));
-}
 
 /// POST /upload — phone/PC sends an encrypted file blob (streamed,
 /// resumable via offset + /upload/status). Lands in Downloads.
@@ -4029,7 +4731,7 @@ fn peer_authorized(state: &ServerState, req: &Request) -> bool {
                     .map(|pc| pc.check_auth(Some(t)))
                     .unwrap_or(false)
                 || normalize_code(t) == normalize_code(&inner.pairing_code)
-                || (!inner.pc_pairing_code.is_empty()
+                || (inner.pc_paired
                     && normalize_code(t)
                         == normalize_code(&inner.pc_pairing_code))
         }
@@ -4053,10 +4755,10 @@ fn peer_authorized(state: &ServerState, req: &Request) -> bool {
 
 /// Privacy (1.0.9): peer desktop ke saath notes/search/
 /// file-send payload AES-256-GCM encrypted jata hai —
-/// wahi key jo Connect + Allow par bani (requester ka
-/// pc_crypto = receiver ka apna crypto). Plaintext
-/// fallback in naye endpoints par NAHI hai; purana peer
-/// ho to saaf "update karo" error, data khula nahi jayega.
+/// dono taraf shared pc_pairing_code ki key (pc_crypto).
+/// Plaintext fallback in endpoints par NAHI hai; purana
+/// peer ho to saaf "update karo" error, data khula nahi
+/// jayega.
 fn peer_encrypt(state: &ServerState, payload: &Value)
     -> Option<String>
 {
@@ -4071,12 +4773,17 @@ fn peer_decrypt_response(state: &ServerState, v: &Value)
     state.lock().pc_crypto.as_ref()?.dec_obj(enc)
 }
 
-/// Receiver side: {enc} kholo apne crypto se.
+/// Receiver side: {enc} pc_crypto se kholo. Dono taraf
+/// shared key wahi pc_pairing_code hai — bhejne wala
+/// peer_encrypt me pc_crypto use karta hai, isliye
+/// receiver ka phone-code crypto (inner.crypto) use
+/// karna galat tha: notes/search/file payload kabhi
+/// khulta hi nahi tha. Plaintext fallback nahi hai.
 fn peer_payload(state: &ServerState, d: &Value)
     -> Option<Value>
 {
     let enc = d.get("enc").and_then(|e| e.as_str())?;
-    state.lock().crypto.dec_obj(enc)
+    state.lock().pc_crypto.as_ref()?.dec_obj(enc)
 }
 
 /// Peer ko encrypted payload bhejo, encrypted jawab kholo.
@@ -4131,8 +4838,19 @@ fn peer_enc_call(
 fn peer_enc_response(state: &ServerState, payload: Value)
     -> Response
 {
-    let enc = state.lock().crypto.enc_obj(&payload);
-    ok_json(json!({"ok": true, "enc": enc}))
+    // Jawab bhi pc_crypto se — bhejne wala
+    // peer_decrypt_response me pc_crypto hi kholta hai.
+    // pc_crypto na ho to plaintext jawab kabhi nahi.
+    match state.lock().pc_crypto.as_ref() {
+        Some(pc) => {
+            let enc = pc.enc_obj(&payload);
+            ok_json(json!({"ok": true, "enc": enc}))
+        }
+        None => err_json(
+            403,
+            "Connection not allowed — pair the computers first.",
+        ),
+    }
 }
 
 /// POST /api/file-search {query} — dusra desktop is machine
@@ -4169,6 +4887,236 @@ fn handle_peer_file_search(
         "truncated": truncated,
         "limitNote": SEARCH_LIMIT_NOTE,
     }))
+}
+
+
+/// Local file ki asli jagah kholo, file highlight ke
+/// saath: Mac Finder reveal (open -R), Windows Explorer
+/// /select. Sirf search roots ke andar ki asal file —
+/// path traversal / shell injection nahi (Command args,
+/// shell kabhi nahi).
+fn reveal_local_path(path: &Path) -> Result<(), String> {
+    let canon = path.canonicalize().map_err(|_| {
+        "That file is no longer there — search again."
+            .to_string()
+    })?;
+    if !path_in_search_roots(&canon) {
+        return Err(
+            "Only files in Downloads, Documents or Desktop \
+             can be shown from search."
+                .to_string(),
+        );
+    }
+    let shown = canon.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        sysinfo::spawn_detached("open", &["-R", &shown])
+            .map_err(|e| format!("Finder could not open: {e}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let select = format!("/select,{shown}");
+        sysinfo::spawn_detached("explorer.exe", &[&select])
+            .map_err(|e| {
+                format!("Explorer could not open: {e}")
+            })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let parent = canon
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(shown);
+        sysinfo::spawn_detached("xdg-open", &[&parent])
+            .map_err(|e| {
+                format!("File manager could not open: {e}")
+            })
+    }
+}
+
+/// POST /api/file-reveal {path} — peer desktop is
+/// machine par file ki jagah khulwaye. Encrypted
+/// payload/jawab pc_crypto se, plaintext fallback nahi.
+fn handle_peer_file_reveal(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    if !peer_authorized(state, req) {
+        drain_body(body);
+        return err_json(403, "Connection not allowed");
+    }
+    let raw = match read_json_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(d) = peer_payload(state, &raw) else {
+        return err_json(403, "Encrypted request could not \
+            be read — reconnect the devices and update \
+            MyDesk Plus on both.");
+    };
+    let path = PathBuf::from(
+        d.get("path").and_then(|p| p.as_str()).unwrap_or(""),
+    );
+    match reveal_local_path(&path) {
+        Ok(()) => peer_enc_response(state, json!({
+            "ok": true,
+            "message": format!(
+                "Shown on {} ✓", this_device_label()),
+        })),
+        Err(e) => peer_enc_response(state, json!({
+            "ok": false, "error": e,
+        })),
+    }
+}
+
+/// Find (search result): jis device par file hai usi
+/// par uski jagah kholo. Local = OS reveal; peer =
+/// encrypted /api/file-reveal, success peer ke confirm
+/// par hi; phone = authenticated file_reveal command,
+/// success phone ke file_reveal_result par hi. Na ho
+/// sake to saaf error, jhootha success nahi.
+fn universal_search_find(
+    state: &Arc<ServerState>,
+    d: &Value,
+) -> Response {
+    let source = d.get("source").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let name = safe_file_name(
+        d.get("name").and_then(|n| n.as_str()).unwrap_or(""),
+    );
+    let path = d.get("path").and_then(|p| p.as_str())
+        .unwrap_or("").to_string();
+    let is_dir = d.get("dir").and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let fail = |msg: String| {
+        ok_json(json!({"ok": false, "error": msg}))
+    };
+    if name.is_empty()
+        || !["local", "phone", "peer"].contains(&source)
+    {
+        return fail("Choose a file to find.".to_string());
+    }
+    match source {
+        "local" => match reveal_local_path(Path::new(&path)) {
+            Ok(()) => ok_json(json!({"ok": true,
+                "message": format!(
+                    "Shown on {} ✓", this_device_label())})),
+            Err(e) => fail(e),
+        },
+        "peer" => {
+            if !state.lock().pc_connected() {
+                return fail(format!(
+                    "{} is not connected, so the file \
+                     cannot be shown there. Connect it on \
+                     the same Wi-Fi, then try again.",
+                    peer_label()
+                ));
+            }
+            let (token, mut candidates, port) =
+                peer_candidates(state);
+            if candidates.is_empty() {
+                candidates = connect_candidates(state, "pc", "");
+            }
+            let mut last_err = String::new();
+            for ip in &candidates {
+                match peer_enc_call(
+                    state, ip, port, "/api/file-reveal",
+                    &json!({"path": path}),
+                    Duration::from_secs(15), &token,
+                ) {
+                    Ok(v) => {
+                        if v.get("ok").and_then(|x| x.as_bool())
+                            .unwrap_or(false)
+                        {
+                            return ok_json(json!({"ok": true,
+                                "message": v.get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("Shown ✓")}));
+                        }
+                        last_err = v.get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("could not be shown")
+                            .to_string();
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            fail(format!(
+                "Could not show the file on {}: {last_err}",
+                peer_label()
+            ))
+        }
+        _ => {
+            if !state.lock().phone_connected() {
+                return fail(
+                    "Phone is not connected, so the file \
+                     cannot be shown there. Connect the \
+                     phone on the same Wi-Fi, then try \
+                     again."
+                        .to_string(),
+                );
+            }
+            let id = format!(
+                "reveal-{}-{}",
+                now_ms(),
+                crate::crypto::random_hex(6)
+            );
+            if let Err(e) = queue_command(
+                state,
+                "file_reveal",
+                json!({"id": id, "name": name,
+                       "path": path, "dir": is_dir}),
+                "phone",
+            ) {
+                return fail(e);
+            }
+            let deadline = now_ms() + 15_000;
+            loop {
+                {
+                    let inner = state.lock();
+                    if let Some(r) =
+                        inner.file_reveal_results.get(&id)
+                    {
+                        let ok = r.get("ok")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let message = r.get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        return if ok {
+                            ok_json(json!({"ok": true,
+                                "message": if message.is_empty() {
+                                    "Shown on phone ✓"
+                                        .to_string()
+                                } else {
+                                    message
+                                }}))
+                        } else {
+                            fail(if message.is_empty() {
+                                "Phone could not show that \
+                                 file location."
+                                    .to_string()
+                            } else {
+                                message
+                            })
+                        };
+                    }
+                }
+                if now_ms() >= deadline {
+                    return fail(
+                        "Phone did not confirm showing the \
+                         file — update MyDesk Plus on the \
+                         phone, keep it on the same Wi-Fi, \
+                         then try Find again."
+                            .to_string(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
 }
 
 /// POST /api/file-send {path, replyPort} — Universal Search
@@ -4252,7 +5200,15 @@ fn handle_save_to_pc(
     let raw_name = match req.header("x-mydesk-filename-enc") {
         Some(token) => {
             let inner = state.lock();
-            match inner.crypto.dec_obj(token.trim())
+            // Peer computer pc_crypto se bhejta hai, phone
+            // phone-code crypto se — dono encrypted hi
+            // khulenge, plaintext fallback nahi.
+            let opened = inner
+                .pc_crypto
+                .as_ref()
+                .and_then(|pc| pc.dec_obj(token.trim()))
+                .or_else(|| inner.crypto.dec_obj(token.trim()));
+            match opened
                 .and_then(|o| o.get("name")
                     .and_then(|n| n.as_str())
                     .map(|n| n.to_string()))
@@ -4299,7 +5255,19 @@ fn handle_save_to_pc(
         .map(|v| v.trim() == "1").unwrap_or(false);
     let received: Result<u64, String> = if encrypted {
         (|| -> Result<u64, String> {
-            let crypto = state.lock().crypto.clone();
+            // Peer file pc_crypto frames me aati hai,
+            // phone file phone-code crypto me. Pehla
+            // frame jis key se khule wahi aage chalegi.
+            let cryptos: Vec<CryptoBox> = {
+                let inner = state.lock();
+                let mut v = Vec::new();
+                if let Some(pc) = &inner.pc_crypto {
+                    v.push(pc.clone());
+                }
+                v.push(inner.crypto.clone());
+                v
+            };
+            let mut crypto: Option<CryptoBox> = None;
             let base_vec = body.read_exact_n(12)
                 .map_err(|e| e.to_string())?;
             if base_vec.len() != 12 {
@@ -4336,11 +5304,27 @@ fn handle_save_to_pc(
                     return Err("encrypted file was incomplete"
                         .to_string());
                 }
-                let plain = crypto
-                    .decrypt_frame(&base, index, &frame)
-                    .ok_or_else(|| {
-                        "encrypted file could not be opened                          — reconnect the devices and try                          again.".to_string()
-                    })?;
+                let plain = match &crypto {
+                    Some(c) => c.decrypt_frame(&base, index, &frame),
+                    None => {
+                        let mut found = None;
+                        for c in &cryptos {
+                            if let Some(p) =
+                                c.decrypt_frame(&base, index, &frame)
+                            {
+                                crypto = Some(c.clone());
+                                found = Some(p);
+                                break;
+                            }
+                        }
+                        found
+                    }
+                }
+                .ok_or_else(|| {
+                    "encrypted file could not be opened \
+                     — reconnect the devices and try \
+                     again.".to_string()
+                })?;
                 out.write_all(&plain)
                     .map_err(|e| e.to_string())?;
                 total += plain.len() as u64;
@@ -4438,6 +5422,9 @@ const PHONE_COMMANDS: &[&str] = &[
     // query dhundh kar desktop command file_search_result
     // se jawab de {id, results:[{name, folder, size}]}.
     "file_search_request",
+    // Find: phone par file ki jagah/folder kholo;
+    // phone file_reveal_result se confirm karega.
+    "file_reveal",
     // Notes sync: desktop apne notes phone ko bheje, ya
     // phone se maange (phone jawab me desktop command
     // notes_sync {notes:[...]} bhejega).
@@ -4663,6 +5650,7 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             "mac_shutdown",
             "app_quit",
             "open_link",
+            "file_search_reveal",
             "ring_computer",
             "presentation_next",
             "presentation_prev",
@@ -5049,6 +6037,113 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
                 drop(inner);
                 state.notify();
             }
+        }
+        // Find phone ack: {id, ok, message}.
+        "file_reveal_result" => {
+            let id = data.get("id").and_then(|v| v.as_str())
+                .unwrap_or("").chars().take(80)
+                .collect::<String>();
+            if !id.is_empty() {
+                let mut inner = state.lock();
+                let cut = now_ms().saturating_sub(120_000);
+                inner.file_reveal_results.retain(|_, v| {
+                    v.get("at").and_then(|a| a.as_u64())
+                        .unwrap_or(0) >= cut
+                });
+                inner.file_reveal_results.insert(id, json!({
+                    "ok": data.get("ok").and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    "message": data.get("message")
+                        .or_else(|| data.get("error"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("").chars().take(300)
+                        .collect::<String>(),
+                    "at": now_ms(),
+                }));
+                drop(inner);
+                state.notify();
+            }
+        }
+        // Universal Search Find phone se: phone desktop
+        // result par Find dabaye to encrypted command
+        // file_search_reveal {requestId, path, name, folder,
+        // device} bhejta hai. Path search roots
+        // (Downloads/Documents/Desktop) ke andar validate
+        // karke Finder/Explorer me reveal karo, phir phone
+        // ko file_search_reveal_result {requestId, ok,
+        // error?, path?} confirm bhejo — success asal
+        // reveal par hi, warna saaf error. (Desktop se
+        // phone jaane wala file_reveal/file_reveal_result
+        // rasta isse alag, waisa ka waisa hai.)
+        "file_search_reveal" => {
+            let request_id = data.get("requestId")
+                .and_then(|v| v.as_str()).unwrap_or("")
+                .chars().filter(|c| !c.is_control())
+                .take(200).collect::<String>();
+            let raw_path = data.get("path")
+                .and_then(|v| v.as_str()).unwrap_or("")
+                .trim().to_string();
+            let folder = data.get("folder")
+                .and_then(|v| v.as_str()).unwrap_or("")
+                .trim().to_string();
+            let name = data.get("name")
+                .and_then(|v| v.as_str()).unwrap_or("")
+                .trim().to_string();
+            // Path khaali ho to folder+name, relative path
+            // ho to folder ke hisaab se — asal seema
+            // reveal_local_path ki canonicalize +
+            // search-roots check hi hai, traversal nahi
+            // chalega.
+            let candidate = if raw_path.is_empty() {
+                if folder.is_empty() || name.is_empty() {
+                    PathBuf::new()
+                } else {
+                    Path::new(&folder).join(&name)
+                }
+            } else {
+                let p = PathBuf::from(&raw_path);
+                if p.is_absolute() || folder.is_empty() {
+                    p
+                } else {
+                    Path::new(&folder).join(p)
+                }
+            };
+            let result = if candidate.as_os_str().is_empty() {
+                Err("That file could not be shown — search \
+                     again and tap Find."
+                    .to_string())
+            } else {
+                reveal_local_path(&candidate)
+            };
+            let payload = match &result {
+                Ok(()) => json!({
+                    "requestId": request_id,
+                    "ok": true,
+                    "path": candidate.canonicalize()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or(raw_path.clone()),
+                }),
+                Err(e) => json!({
+                    "requestId": request_id,
+                    "ok": false,
+                    "error": e,
+                    "path": raw_path.clone(),
+                }),
+            };
+            let mut inner = state.lock();
+            inner.log_line(format!(
+                "Universal Search Find from phone ({}): {}",
+                if name.is_empty() { &raw_path } else { &name },
+                match &result {
+                    Ok(()) => "shown ✓".to_string(),
+                    Err(e) => e.clone(),
+                }
+            ));
+            inner.add_command(
+                "phone", "file_search_reveal_result", payload,
+            );
+            drop(inner);
+            state.notify();
         }
         // Notes sync phone se: merge (naya updatedAt jeete),
         // save, aur merged list phone ko wapas taaki teeno
@@ -7048,14 +8143,14 @@ fn local_state(state: &Arc<ServerState>) -> Value {
     let connected = inner.phone_connected();
     let devices = devices_plain(&inner);
     let is_pc = |d: &Value| {
-        d.get("kind").and_then(|k| k.as_str()) == Some("windows-pc")
-            || ["pc", "windows", "win32"].contains(
-                &d.get("platform")
-                    .and_then(|p| p.as_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str(),
-            )
+        let kind = d.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        let pf = normalize_platform(
+            d.get("platform").and_then(|p| p.as_str()).unwrap_or(""),
+        );
+        kind == "peer"
+            || kind == "windows-pc"
+            || ((pf == "mac" || pf == "windows")
+                && pf != own_platform())
     };
     let hostname = sysinfo::hostname();
     let mut phone = devices
@@ -7263,9 +8358,10 @@ fn local_state(state: &Arc<ServerState>) -> Value {
     };
     let pc_connected = inner.pc_connected();
     let pc = json!({
-        "paired": !inner.pc_pairing_code.is_empty(),
+        "paired": inner.pc_paired,
         "connected": pc_connected,
         "name": inner.pc_name,
+        "platform": inner.pc_platform,
         "lastSeen": inner.pc_last_seen,
         "cpu": if pc_connected { pc_raw.as_ref()
             .and_then(|d| d.get("cpu")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
@@ -7458,6 +8554,14 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "findPhone": find_phone,
         "localStats": local_stats,
         "liveStatus": inner.live_status,
+        "voice": {
+            "listening": inner.voice_listening,
+            "wake": inner.voice_wake,
+            "phrase": inner.voice_phrase,
+            "seq": inner.voice_seq,
+            "text": inner.voice_text,
+            "error": inner.voice_error,
+        },
         "secondMonitor": {"active": false, "state": "stopped",
                           "message": "", "error": ""},
         "detectedDevice": detected_phone,
@@ -7488,7 +8592,7 @@ fn local_state(state: &Arc<ServerState>) -> Value {
         "connectRequest": pending_connect_request(&inner),
         "outgoingConnect": inner.outgoing_connect,
         "detectedPc": detected_pc,
-        "pcPaired": !inner.pc_pairing_code.is_empty(),
+        "pcPaired": inner.pc_paired,
         "pcConnected": pc_connected,
         "pc": pc,
         "ip": lan_ip,
@@ -7957,13 +9061,28 @@ fn local_route(
                 "active": false, "name": clean, "bytes": bytes,
                 "message": "Extension file saved, but it is NOT installed or active: Chrome extensions cannot run in this app's WebView."}));
         }
+        ("GET", "/api/local/pairing-info") => {
+            return ok_json(pairing_info(state));
+        }
         ("POST", "/api/local/connect-device") => {
             let d = match read_json_body(body) {
                 Ok(v) => v,
                 Err(r) => return r,
             };
             let device = d.get("device").and_then(|v| v.as_str()).unwrap_or("phone");
-            let result = connect_to_device(state, device, &d);
+            // 6-digit computer code entry (peer selected):
+            // {device:"pc", pairingCode:"123456"}.
+            let pairing_code = d
+                .get("pairingCode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let result = if device == "pc" && !pairing_code.is_empty() {
+                connect_pc_with_code(state, &pairing_code, &d)
+            } else {
+                connect_to_device(state, device, &d)
+            };
             let status = if result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                 200
             } else {
@@ -7991,23 +9110,32 @@ fn local_route(
             *gen += 1;
             inner.pc_pairing_code = String::new();
             inner.pc_crypto = None;
+            inner.pc_paired = false;
             inner.pc_last_seen = 0;
+            inner.pc_last_ip = String::new();
+            inner.pc_name = peer_label().to_string();
+            inner.pc_platform = peer_platform().to_string();
             inner.save_pairing();
             inner.set_live_status(
-                "Windows PC disconnected",
-                "Tap Connect and Allow on the PC to reconnect",
+                &format!("{} disconnected", peer_label()),
+                &format!(
+                    "Tap Connect and Allow on the {} to reconnect, \
+                     or enter its 6-digit computer code",
+                    peer_label()
+                ),
                 false,
                 false,
                 3000,
                 "",
             );
-            inner.log_line(
-                "Windows PC disconnected from this Mac — reconnect needs \
-                 Connect + Allow on the PC"
-                    .to_string(),
-            );
+            inner.log_line(format!(
+                "{} disconnected from this computer — reconnect \
+                 needs Connect + Allow or its computer code",
+                peer_label()
+            ));
             return ok_json(json!({"ok": true,
-                                  "message": "Windows PC disconnected"}));
+                "message": format!("{} disconnected",
+                                   peer_label())}));
         }
         ("POST", "/api/local/find-phone") => {
             // {action:"ring"|"stop"} = Find Phone asal ring;
@@ -8124,6 +9252,27 @@ fn local_route(
                 Err(r) => return r,
             };
             return universal_search_save(state, &d);
+        }
+        ("POST", "/api/local/voice/start") => {
+            let d = read_json_body(body).unwrap_or(json!({}));
+            let wake = d.get("wake").and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let phrase = d.get("phrase")
+                .and_then(|v| v.as_str()).unwrap_or("")
+                .to_string();
+            return voice_start(state, wake, &phrase);
+        }
+        ("POST", "/api/local/voice/stop") => {
+            voice_stop(state);
+            return ok_json(json!({"ok": true,
+                "listening": false}));
+        }
+        ("POST", "/api/local/universal-search/find") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            return universal_search_find(state, &d);
         }
         // Notes (1.0.9): desktop section + local sync.
         ("GET", "/api/local/notes") => {
@@ -8330,34 +9479,10 @@ fn local_route(
                     "error": "Type text or a link first \
                               (up to 2000 characters)."}));
             }
-            return match qrcode::QrCode::new(text.as_bytes()) {
-                Ok(code) => {
-                    let w = code.width();
-                    let quiet = 4usize;
-                    let size = w + quiet * 2;
-                    let mut path = String::new();
-                    for y in 0..w {
-                        for x in 0..w {
-                            if code[(x, y)]
-                                == qrcode::Color::Dark
-                            {
-                                path.push_str(&format!(
-                                    "M{} {}h1v1h-1z",
-                                    x + quiet, y + quiet));
-                            }
-                        }
-                    }
-                    let svg = format!(
-                        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
-                         viewBox=\"0 0 {size} {size}\" \
-                         shape-rendering=\"crispEdges\">\
-                         <rect width=\"{size}\" height=\"{size}\" \
-                         fill=\"#ffffff\"/><path d=\"{path}\" \
-                         fill=\"#000000\"/></svg>");
-                    ok_json(json!({"ok": true, "svg": svg,
-                        "text": text}))
-                }
-                Err(_) => ok_json(json!({"ok": false,
+            return match qr_svg(&text) {
+                Some(svg) => ok_json(json!({"ok": true,
+                    "svg": svg, "text": text})),
+                None => ok_json(json!({"ok": false,
                     "error": "That text is too long for a \
                               QR code — shorten it and try \
                               again."})),
@@ -11034,7 +12159,7 @@ fn device_file_to_pc(state: &Arc<ServerState>, d: &Value) -> Response {
         (
             inner.phone_connected(),
             inner.pc_connected(),
-            !inner.pc_pairing_code.is_empty(),
+            inner.pc_paired,
         )
     };
     if !phone_connected {
@@ -11486,6 +12611,104 @@ fn save_to_pc_upload_enc(
     }
 }
 
+
+/// Paired peer ko apni live presence bhejo: authenticated
+/// POST /api/device, payload pc_crypto se encrypted.
+/// Receiver pc_last_seen/name/platform update karta hai,
+/// isliye pcConnected dono taraf live rehta hai — pehle
+/// koi periodic telemetry jaati hi nahi thi, isliye Allow
+/// ke baad bhi dusri taraf connected dikhta hi nahi tha.
+/// Jawab ok aaye to apni taraf bhi peer live mark karo.
+fn send_peer_presence(state: &Arc<ServerState>) -> bool {
+    let (crypto, device_id, mut candidates, mut port) = {
+        let inner = state.lock();
+        if !inner.pc_paired {
+            return false;
+        }
+        let Some(crypto) = inner.pc_crypto.clone() else {
+            return false;
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        if !inner.pc_last_ip.is_empty() {
+            candidates.push(inner.pc_last_ip.clone());
+        }
+        let mut port = PORT;
+        if let Some(d) = &inner.detected_pc {
+            if now_ms() - d.at < 60_000
+                && !candidates.contains(&d.ip)
+            {
+                candidates.push(d.ip.clone());
+            }
+            if d.port > 0 {
+                port = d.port;
+            }
+        }
+        (crypto, inner.device_id.clone(), candidates, port)
+    };
+    if candidates.is_empty() {
+        return false;
+    }
+    let stats = local_stats_cached(true);
+    let (battery, charging) = sysinfo::battery_info();
+    let (disk_used, disk_total, _disk_free) = sysinfo::disk_info();
+    let telemetry = json!({
+        "name": sysinfo::hostname(),
+        "platform": own_platform(),
+        "kind": "peer",
+        "appVersion": app_version(),
+        "ts": now_ms(),
+        "cpu": stats.get("cpu").cloned().unwrap_or(json!(-1)),
+        "gpu": stats.get("gpu").cloned().unwrap_or(json!(-1)),
+        "ram": stats.get("ram").cloned().unwrap_or(json!(-1)),
+        "disk": stats.get("disk").cloned().unwrap_or(json!(-1)),
+        "battery": battery,
+        "charging": charging,
+        "storage": if disk_total > 0 {
+            format!("{} of {}",
+                sysinfo::format_bytes(disk_used),
+                sysinfo::format_bytes(disk_total))
+        } else {
+            String::new()
+        },
+        "storage_used": disk_used,
+        "storage_total": disk_total,
+    });
+    let body = json!({
+        "id": device_id,
+        "enc": crypto.enc_obj(&telemetry),
+    });
+    for ip in candidates.drain(..) {
+        if let Ok((status, v)) = peer_http_json_auth(
+            "POST",
+            &ip,
+            port,
+            "/api/device",
+            Some(&body),
+            Duration::from_secs(3),
+            Some(&crypto.auth_token),
+        ) {
+            if (200..300).contains(&status)
+                && v.get("ok").and_then(|x| x.as_bool())
+                    .unwrap_or(false)
+            {
+                let mut inner = state.lock();
+                inner.pc_last_seen = now_ms();
+                inner.pc_last_ip = ip;
+                return true;
+            }
+        }
+    }
+    let _ = &mut port;
+    false
+}
+
+fn start_peer_presence(state: Arc<ServerState>) {
+    std::thread::spawn(move || loop {
+        send_peer_presence(&state);
+        std::thread::sleep(Duration::from_secs(5));
+    });
+}
+
 // --------------------------------------------------------------- startup
 
 /// Start the HTTP hub + UDP discovery. Safe to call once at app
@@ -11509,6 +12732,7 @@ pub fn start(state: Arc<ServerState>) {
         sysinfo::lan_ip()
     ));
     start_discovery(state.clone());
+    start_peer_presence(state.clone());
     start_clipboard_watcher(state.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -11733,4 +12957,98 @@ pub fn local_state_json(state: &Arc<ServerState>) -> Value {
 
 pub fn connect_device_json(state: &Arc<ServerState>, device: &str) -> Value {
     connect_to_device(state, device, &json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_peer_is_pc_slot_on_windows() {
+        assert_eq!(
+            identity_slot_for("windows", "MyDesk", "mac"),
+            Some("pc")
+        );
+        assert_eq!(
+            identity_slot_for("windows", "MyDesk", "macos"),
+            Some("pc")
+        );
+        assert_eq!(connect_slot_for("windows", "mac"), Some("pc"));
+    }
+
+    #[test]
+    fn windows_peer_is_pc_slot_on_mac() {
+        assert_eq!(
+            identity_slot_for("mac", "MyDesk", "windows"),
+            Some("pc")
+        );
+        assert_eq!(
+            identity_slot_for("mac", "MyDesk", "pc"),
+            Some("pc")
+        );
+        assert_eq!(connect_slot_for("mac", "windows"), Some("pc"));
+    }
+
+    #[test]
+    fn own_platform_and_unknown_are_never_phone() {
+        assert_eq!(identity_slot_for("mac", "MyDesk", "mac"), None);
+        assert_eq!(
+            identity_slot_for("windows", "MyDesk", "windows"),
+            None
+        );
+        assert_eq!(connect_slot_for("mac", "mac"), None);
+        assert_eq!(connect_slot_for("windows", "windows"), None);
+        assert_eq!(connect_slot_for("mac", "something"), None);
+        assert_eq!(identity_slot_for("mac", "", ""), None);
+    }
+
+    #[test]
+    fn phone_still_phone_slot() {
+        assert_eq!(
+            identity_slot_for("mac", "MyDeskPhone", "android"),
+            Some("phone")
+        );
+        assert_eq!(
+            identity_slot_for("windows", "", "android"),
+            Some("phone")
+        );
+        assert_eq!(connect_slot_for("mac", "android"), Some("phone"));
+        // Phone app desktop platform bole to uljhan — reject.
+        assert_eq!(
+            identity_slot_for("mac", "MyDeskPhone", "windows"),
+            None
+        );
+    }
+
+    #[test]
+    fn peer_slot_ok_selected_device_guard() {
+        let mac_body = json!({"platform": "mac", "app": "MyDesk"});
+        assert!(peer_slot_ok_for("windows", "pc", &mac_body));
+        assert!(!peer_slot_ok_for("windows", "phone", &mac_body));
+        assert!(!peer_slot_ok_for("mac", "pc", &mac_body));
+        let win_body = json!({"platform": "windows"});
+        assert!(peer_slot_ok_for("mac", "pc", &win_body));
+        assert!(!peer_slot_ok_for("mac", "phone", &win_body));
+        // Khaali platform: pc kabhi nahi, phone purana chalega.
+        let empty = json!({});
+        assert!(!peer_slot_ok_for("mac", "pc", &empty));
+        assert!(peer_slot_ok_for("mac", "phone", &empty));
+    }
+
+    #[test]
+    fn peer_crypto_round_trip_same_code() {
+        // Dono taraf pc_crypto = shared computer code.
+        let a = CryptoBox::new("123-456");
+        let b = CryptoBox::new("123456");
+        let enc = a.enc_obj(&json!({"notes": [1, 2]}));
+        assert_eq!(
+            b.dec_obj(&enc),
+            Some(json!({"notes": [1, 2]}))
+        );
+        // Phone code wali key se nahi khulega.
+        let phone = CryptoBox::new("999-888");
+        assert_eq!(phone.dec_obj(&enc), None);
+        assert_eq!(a.auth_token, b.auth_token);
+        assert!(b.check_auth(Some(&a.auth_token)));
+    }
 }

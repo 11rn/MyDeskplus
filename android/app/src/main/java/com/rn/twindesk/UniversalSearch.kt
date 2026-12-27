@@ -1,7 +1,9 @@
 package com.rn.twindesk
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -56,6 +58,10 @@ import kotlin.concurrent.thread
  *  - Desktop file na bhej sake to
  *    "file_search_send_result" {copyId, ok:false,
  *    error} — phone par saaf failure dikhta hai.
+ *  - Desktop -> phone Find: "file_reveal"
+ *    {id, name, path, dir}; phone folder khol/
+ *    highlight karke "file_reveal_result"
+ *    {id, ok, message} se confirm karta hai.
  */
 object UniversalSearch {
 
@@ -87,6 +93,18 @@ object UniversalSearch {
         private set
     @Volatile var copyBusy: Boolean = false
         private set
+
+    /** Find/reveal ka haal (search screen par dikhta
+     *  hai); success sirf desktop confirm ke baad. */
+    @Volatile var revealStatus: String = ""
+        private set
+
+    fun setRevealStatus(text: String) {
+        revealStatus = text
+        notifyChanged()
+        AppState.setLiveStatus(text)
+        AppState.notifyChanged()
+    }
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -158,6 +176,18 @@ object UniversalSearch {
             rid != requestId
         ) {
             Log.i(TAG, "Stale search results ignored ($source)")
+            return
+        }
+        // Live typing stale guard: requestId na aaye to
+        // reply ki query current query se milni chahiye,
+        // warna purani query ka result naye par nahi.
+        val replyQuery = data.optString("query").trim()
+        if (rid.isBlank() && replyQuery.isNotBlank() &&
+            query.isNotBlank() &&
+            !replyQuery.equals(query, ignoreCase = true)
+        ) {
+            Log.i(TAG, "Stale search results ignored " +
+                "($source, query mismatch)")
             return
         }
         val device = data.optString("device")
@@ -471,6 +501,182 @@ object UniversalSearch {
                 copyFailed("Copy failed: " +
                     (e.message ?: "unknown error"))
             }
+        }
+    }
+
+    // ------------------------------------------------ find / reveal
+    // Protocol (desktop side bhi yahi naam handle
+    // karegi, existing encrypted command channel):
+    //  - Phone -> desktop: "file_search_reveal"
+    //      {requestId, path, name, folder, device}
+    //  - Desktop -> phone: "file_search_reveal_result"
+    //      {requestId, ok, error?, path?}
+    // Desktop file ko uske asal folder mein reveal/
+    // highlight karke hi ok:true bheje; phone success
+    // sirf us confirm par dikhata hai, pehle nahi.
+    @Volatile private var pendingRevealId: String = ""
+    @Volatile private var pendingRevealDevice: String = ""
+    @Volatile private var pendingRevealName: String = ""
+
+    fun revealOnDesktop(ctx: Context, hit: Hit) {
+        if (hit.device != "mac" && hit.device != "pc") {
+            setRevealStatus(
+                "\"${hit.name}\" is on this phone.")
+            return
+        }
+        if (!isConnected(hit.device)) {
+            setRevealStatus(
+                "${deviceLabel(hit.device)} is not " +
+                    "connected, so \"${hit.name}\" " +
+                    "cannot be shown there. Connect " +
+                    "it first, then tap Find again.")
+            return
+        }
+        val requestId = newId()
+        pendingRevealId = requestId
+        pendingRevealDevice = hit.device
+        pendingRevealName = hit.name
+        setRevealStatus(
+            "Asking ${deviceLabel(hit.device)} to " +
+                "show \"${hit.name}\" in its folder…")
+        val appCtx = ctx.applicationContext
+        thread(name = "mydesk-search-reveal") {
+            val r = sendToDesktop(
+                appCtx, hit.device, "file_search_reveal",
+                JSONObject()
+                    .put("requestId", requestId)
+                    .put("path", hit.path)
+                    .put("name", hit.name)
+                    .put("folder", hit.folder)
+                    .put("device", hit.device))
+            if (r is Hub.Result.Err) {
+                if (pendingRevealId == requestId) {
+                    pendingRevealId = ""
+                    setRevealStatus(
+                        "Find could not start on " +
+                            "${deviceLabel(hit.device)}: " +
+                            r.message)
+                }
+                return@thread
+            }
+            // Confirm na aaye to saaf failure, jhootha
+            // success kabhi nahi.
+            Thread.sleep(20_000L)
+            if (pendingRevealId == requestId) {
+                pendingRevealId = ""
+                setRevealStatus(
+                    "${deviceLabel(hit.device)} did " +
+                        "not confirm showing " +
+                        "\"${hit.name}\". MyDesk Plus " +
+                        "there may be an older " +
+                        "version — update it and " +
+                        "tap Find again.")
+            }
+        }
+    }
+
+    /**
+     * Desktop (Mac/PC) par Universal Search Find:
+     * desktop "file_reveal" {id, name, path, dir}
+     * bhejta hai, phone par file ka folder khulna/
+     * highlight hona chahiye. Asal khulna existing
+     * Find local logic (RemoteToolsActivity
+     * findOnPhone: Files app folder, warna app ka
+     * storage view highlight) karta hai; confirm
+     * "file_reveal_result" {id, ok, message} wahi
+     * bhejta hai jo desktop expect karta hai.
+     * File na mile / screen na khule to ok:false,
+     * jhootha success kabhi nahi.
+     */
+    fun handleDesktopFileReveal(
+        ctx: Context, source: String, data: JSONObject
+    ) {
+        val id = data.optString("id")
+        val path = data.optString("path")
+        val name = data.optString("name").ifBlank {
+            path.substringAfterLast('/')
+        }
+        // dir flag desktop bhejta hai, par asal type
+        // phone ki file hi batayegi.
+        val file = phoneFile(path)
+        if (file == null || !file.exists()) {
+            val message = "\"$name\" was not found " +
+                "on this phone any more."
+            setRevealStatus(message)
+            sendFileRevealResult(
+                ctx, source, id, false, message)
+            return
+        }
+        setRevealStatus(
+            "${deviceLabel(source)} asked to show " +
+                "\"$name\" on this phone…")
+        try {
+            val intent = Intent(
+                ctx, RemoteToolsActivity::class.java)
+                .putExtra("mode", "search")
+                .putExtra("revealId", id)
+                .putExtra("revealSource", source)
+                .putExtra("revealName", name)
+                .putExtra("revealPath", path)
+                .putExtra("revealDir", file.isDirectory)
+            if (ctx !is Activity) intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            // Success confirm yahan nahi: activity asal
+            // folder kholne ke baad hi bhejegi.
+        } catch (e: Exception) {
+            val message = "Phone could not open " +
+                "the folder of \"$name\": " +
+                (e.message ?: "unknown error")
+            setRevealStatus(message)
+            sendFileRevealResult(
+                ctx, source, id, false, message)
+        }
+    }
+
+    /** Desktop ko Find confirm: {id, ok, message}. */
+    fun sendFileRevealResult(
+        ctx: Context, source: String, id: String,
+        ok: Boolean, message: String
+    ) {
+        // Bina id desktop confirm match nahi karta.
+        if (id.isBlank()) return
+        val appCtx = ctx.applicationContext
+        thread(name = "mydesk-file-reveal-result") {
+            val r = sendToDesktop(
+                appCtx, source, "file_reveal_result",
+                JSONObject()
+                    .put("id", id)
+                    .put("ok", ok)
+                    .put("message", message))
+            if (r is Hub.Result.Err)
+                Log.w(TAG, "file_reveal_result to " +
+                    "$source failed: " + r.message)
+        }
+    }
+
+    /** Desktop ka file_search_reveal_result confirm. */
+    fun onRevealReply(source: String, data: JSONObject) {
+        val requestId = data.optString("requestId")
+        if (requestId.isBlank() ||
+            requestId != pendingRevealId ||
+            source != pendingRevealDevice) return
+        val name = pendingRevealName
+        pendingRevealId = ""
+        pendingRevealDevice = ""
+        pendingRevealName = ""
+        if (data.optBoolean("ok", false)) {
+            setRevealStatus(
+                "Shown on ${deviceLabel(source)}: " +
+                    "$name ✓")
+        } else {
+            val error = data.optString("error")
+            setRevealStatus(
+                "\"$name\" could not be shown on " +
+                    "${deviceLabel(source)}: " +
+                    error.ifBlank {
+                        "${deviceLabel(source)} said no."
+                    })
         }
     }
 

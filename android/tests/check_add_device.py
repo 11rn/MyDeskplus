@@ -25,8 +25,8 @@ def check(name, cond):
         fails.append(name)
 
 
-check("versionName 1.0.9 unchanged",
-      "versionName '1.0.9'" in gradle)
+check("versionName 1.0.10",
+      "versionName '1.0.10'" in gradle)
 
 # Settings me Add Device row, Connected Devices ke baad
 check("Settings Add Device row",

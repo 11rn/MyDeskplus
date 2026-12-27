@@ -18,10 +18,11 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * Category screen (v1.0.9 rn): Devices / AI / Social /
- * Files / Tools alag andar wale tab nahi hain — ye
- * main tab bar ke hi tab hain (Dashboard, Devices, AI,
- * Social, Files, Tools, Browser, Settings; BottomNav).
+ * Category screen (v1.0.9 rn): Tools / AI / Devices /
+ * Social / Files alag andar wale tab nahi hain — ye
+ * main tab bar ke hi tab hain (Dashboard, Tools,
+ * Browser, AI, Devices, Social, Files, Settings;
+ * BottomNav).
  * Jo category tab dabaya, wahi content yahan khulta
  * hai; dusra category tab dabane par content yahin
  * badal jata hai. Har existing feature sirf ek
@@ -328,12 +329,17 @@ class ToolsHubActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(20))
             setBackgroundColor(bg)
+            // ScrollView ke andar poori chaudaai pakki:
+            // wrap-content par card sikud/blank na hon.
+            layoutParams =
+                android.widget.FrameLayout.LayoutParams(-1, -2)
         }
         titleTv = label(categoryTitle(category), 26f,
             ink, true)
         col.addView(titleTv)
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
         col.addView(content)
         showCategory(category)
@@ -355,8 +361,14 @@ class ToolsHubActivity : Activity() {
         contentScroll.post {
             contentScroll.translationX =
                 contentScroll.width.toFloat()
+            // Animation cancel/end dono par translation
+            // pakka 0: content screen ke bahar atka reh
+            // kar category blank kabhi na dikhe.
             contentScroll.animate().translationX(0f)
-                .setDuration(220).start()
+                .setDuration(220)
+                .withEndAction {
+                    contentScroll.translationX = 0f }
+                .start()
         }
         navHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

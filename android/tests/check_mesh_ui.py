@@ -151,21 +151,14 @@ check("connect panel inside macCard",
 check("device tap opens panel", "connectPanelOpen" in main
       and "paintConnectPanel()" in main
       and "Tap MacBook or Windows PC above to connect" in main)
-check("panel QR + Tap to connect, no code (v6.09)",
+check("panel QR + code + Tap to connect (rn v1.0.9)",
       '"Scan QR code"' in main
       and '"Tap to connect"' in main
       and '"Connect MacBook"' in main
-      and "6-digit" not in main
-      and "codeInput" not in main
-      and "ownCode" not in main
+      and '"Connect with code"' in main
+      and "pairCodeInput" in main
+      and "connectWithCode()" in main
       and "connectTap()" in main)
-check("no pairing code display/entry anywhere (v6.09)",
-      "phonePairCode" not in main
-      and "phonePairCode" not in sync
-      and "phonePairCode" not in hubkt
-      and "pairing code" not in main.lower()
-      and "pairing code" not in sync.lower().replace(
-          "no pairing code is shown or typed", ""))
 check("Allow handshake initiator + responder (v6.09)",
       "/api/connect-request" in hubkt
       and "/api/connect-request/status?deviceId=" in hubkt
@@ -362,10 +355,10 @@ check("settings ends at About, nothing below",
       and 'label("Permissions"' not in main
       and main.index('settingRow("ℹ️", "About"')
       > main.index('settingRow("🌙", "Theme"'))
-check("connect panel centred QR/tap order, no code box",
+check("connect panel centred QR/code/tap order",
       main.index('btn("Scan QR code"')
+      < main.index('btn("Connect with code")')
       < main.index('btn("Tap to connect"')
-      and "codeInput" not in main
       and "Gravity.CENTER_HORIZONTAL" in main)
 check("device features disabled until connected",
       "b.isEnabled = connected" in main

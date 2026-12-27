@@ -14,21 +14,19 @@
        Traffic lights left overlay rahenge, isliye left
        hissa khaali; MyDesk title exact centre mein. -->
   <header id="appTitleBar" data-tauri-drag-region aria-label="MyDesk Plus by RN title bar">
-    <!-- rn (27 Dec 2026): naam upar wali line me,
-         red/yellow traffic lights wali row ke beech me
-         (titleBarStyle Overlay). Uske neeche wali line
-         me bada logo End-to-End Encrypted pill ke LEFT
-         side; pills ke beech chhota logo nahi. Logo
-         click = Dashboard. Naam sirf ek hi jagah.
-         v1.0.9 final (rn): title bar text exact
-         "MyDesk Plus by RN" (app/bundle/menu naam
-         waisa hi). Browser khula ho to browser bar
-         isi upar wali row me aa jata hai (naam ki
-         jagah), band hote hi naam wapas. -->
+    <!-- rn (27 Dec 2026): upar wali line left se —
+         traffic-light dots (native overlay) ke bagal
+         "MyDesk Plus by RN", uske bagal End-to-End
+         Encrypted pill, aur right ki bachi jagah me
+         bada Universal Search. Naam/E2E/search sirf
+         ek-ek jagah, duplicate nahi. Neeche wali line
+         me bada logo + device badge + stats + tabs;
+         logo click = Dashboard. Browser khula ho to
+         E2E/search hide, naam left me waisa hi, browser
+         bar naam ke right se shuru; band hote hi sab
+         wapas. Temp/Save sirf Browser me, right corner. -->
     <div class="titlebar-row titlebar-row-top" data-tauri-drag-region>
-      <span class="titlebar-title"><span class="titlebar-name">MyDesk Plus by RN</span></span>
-      <!-- Temp/Save naam ke theek neeche, right corner
-           me hi (rn): naam thoda upar, ye uske neeche. -->
+      <span class="titlebar-title"><span class="titlebar-name">MyDesk Plus by RN</span><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-search" title="Universal Search — files on this computer, phone and the other computer"><span aria-hidden="true">🔍</span><input id="titlebarSearchInput" type="search" placeholder="Search files…" autocomplete="off" aria-label="Universal Search — search files on all connected devices"></span></span>
       <button class="temp-save-switch save-on" id="tempSaveBtn"
         type="button" role="switch" aria-checked="false"
         aria-label="Temp/Save" title="Temp/Save"><span
@@ -40,26 +38,25 @@
     <div class="titlebar-row titlebar-row-badges" data-tauri-drag-region>
       <span class="titlebar-badges"><img class="dash-logo" id="dashLogoHome" src="logo.svg"
           alt="MyDesk Plus" role="button" tabindex="0"
-          title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-search" title="Universal Search — files on this computer, phone and the other computer"><span aria-hidden="true">🔍</span><input id="titlebarSearchInput" type="search" placeholder="Search files…" autocomplete="off" aria-label="Universal Search — search files on all connected devices"></span><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat" id="tbCpuPill">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat" id="tbGpuPill">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span><span class="titlebar-stat" id="tbNetPill" title="This computer Wi-Fi speed">↓<b id="tbNetDown">—</b> ↑<b id="tbNetUp">—</b></span></span></span>
-      <!-- rn (27 Dec 2026, 1.0.9): Dashboard, Tools,
-           Browser, Settings — chaar tab E2E wali line
-           ke right side; alag gear nahi. -->
+          title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat" id="tbCpuPill">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat" id="tbGpuPill">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span><span class="titlebar-stat" id="tbNetPill" title="This computer Wi-Fi speed">↓<b id="tbNetDown">—</b> ↑<b id="tbNetUp">—</b></span></span></span>
+      <!-- rn tab order: Dashboard, Tools, Browser, AI,
+           Devices, Social, Files, Settings. -->
       <span class="titlebar-nav">
         <nav class="dash-tabs" aria-label="Dashboard tabs">
           <button type="button" class="dash-tab on"
             id="dashTabDash">Dashboard</button>
           <button type="button" class="dash-tab"
-            id="dashTabDevices">Devices</button>
+            id="dashTabTools">Tools</button>
+          <button type="button" class="dash-tab"
+            id="dashTabBrowser">Browser</button>
           <button type="button" class="dash-tab"
             id="dashTabAi">AI</button>
+          <button type="button" class="dash-tab"
+            id="dashTabDevices">Devices</button>
           <button type="button" class="dash-tab"
             id="dashTabSocial">Social</button>
           <button type="button" class="dash-tab"
             id="dashTabFiles">Files</button>
-          <button type="button" class="dash-tab"
-            id="dashTabTools">Tools</button>
-          <button type="button" class="dash-tab"
-            id="dashTabBrowser">Browser</button>
           <button type="button" class="dash-tab"
             id="dashTabSettings">Settings</button>
         </nav>
@@ -154,9 +151,9 @@
             <span class="dash-dev-stat">RAM <b class="is-off" id="dashPcRam">—</b></span>
           </div>
         </div>
-        <div class="dash-sec dash-shortcuts-sec hidden"
-          id="dashCatTitle">Devices</div>
-        <div class="dash-grid hidden" id="dashControls"></div>
+        <div class="dash-sec dash-shortcuts-sec"
+          id="dashCatTitle">Shortcuts</div>
+        <div class="dash-grid" id="dashControls"></div>
         <div class="dash-side-resize" id="dashSideResize" role="separator"
           aria-orientation="vertical" aria-label="Resize left panel"
           title="Drag to resize"></div>
@@ -168,6 +165,37 @@
             <div class="dash-home-nm" id="dashHomeName">Phone</div>
             <div class="dash-dev-mt" id="dashHomeMeta">Not connected</div>
             <div class="dash-home-hint" id="dashHomeHint">Select a shortcut on the left — it will open here.</div>
+            <!-- Pairing panel (rn): selected device
+                 disconnected ho to right section blank
+                 nahi rahega. Phone = QR + 6-digit code,
+                 dusra computer = apna code + peer code
+                 entry. Connected par panel hide. -->
+            <div class="dash-pair hidden" id="dashPairPanel">
+              <div id="dashPairPhone" class="hidden">
+                <div class="dash-pair-title">Connect your phone</div>
+                <div class="dash-pair-qr" id="dashPairQr"></div>
+                <div class="dash-pair-code-label">Pairing code</div>
+                <div class="dash-pair-code" id="dashPairPhoneCode">------</div>
+                <div class="dash-pair-text">Scan this QR code in the MyDesk Plus phone app, or enter this code on your phone. Keep both on the same Wi-Fi — or tap the link symbol beside the phone name and Allow on the phone.</div>
+              </div>
+              <div id="dashPairPc" class="hidden">
+                <div class="dash-pair-title" id="dashPairPcTitle">Connect Windows PC</div>
+                <div class="dash-pair-code-label" id="dashPairOwnLabel">This computer's code — enter it on the other computer</div>
+                <div class="dash-pair-code" id="dashPairComputerCode">------</div>
+                <div class="dash-pair-row">
+                  <input id="dashPairCodeInput" type="text"
+                    inputmode="numeric" autocomplete="off"
+                    maxlength="7"
+                    placeholder="Enter 6-digit code from the other computer"
+                    aria-label="Enter 6-digit computer code">
+                  <button type="button" class="dash-btn"
+                    id="dashPairConnectBtn">Connect with code</button>
+                </div>
+                <div class="dash-pair-text" id="dashPairPcText">Or tap the link symbol beside the device name and Allow on the other computer. Keep both on the same Wi-Fi.</div>
+                <div class="dash-pair-status" id="dashPairStatus"
+                  role="status"></div>
+              </div>
+            </div>
           </div>
           <div class="dash-card dash-nodevice hidden" id="dashNoDevice">
             <div class="dash-active-nm">No device shown</div>
@@ -1280,6 +1308,26 @@
         <div class="dash-srow">🔔 Notifications<span class="right"><span class="set-clip-sub">History — Dashboard</span>
           <button type="button" class="dash-toggle" id="setNotifToggle" role="switch" aria-checked="true"
             aria-label="Notifications"></button></span></div>
+        <!-- Voice wake (rn): default phrase "Hey Desk".
+             Toggle OFF = mic bilkul nahi sunta. ON =
+             wake phrase sunne ke liye listening, mic
+             button par indicator dikhta hai. -->
+        <div class="dash-srow" id="setVoiceWakeRow">🎙️ Voice Wake<span class="right"><span class="set-clip-sub" id="setVoiceWakeSub">Say "Hey Desk"</span>
+          <button type="button" class="dash-toggle off" id="setVoiceWakeToggle" role="switch" aria-checked="false"
+            aria-label="Voice wake listening"></button></span></div>
+        <div class="dash-srow">Wake Phrase<span class="right">
+          <input type="text" id="setVoiceWakePhrase" maxlength="40" value="Hey Desk"
+            aria-label="Wake phrase" style="width:130px"></span></div>
+        <!-- Voice wake (rn): default phrase "Hey Desk".
+             Toggle OFF = mic bilkul nahi sunta. ON =
+             wake phrase sunne ke liye listening, mic
+             button par indicator dikhta hai. -->
+        <div class="dash-srow" id="setVoiceWakeRow">🎙️ Voice Wake<span class="right"><span class="set-clip-sub" id="setVoiceWakeSub">Say "Hey Desk"</span>
+          <button type="button" class="dash-toggle off" id="setVoiceWakeToggle" role="switch" aria-checked="false"
+            aria-label="Voice wake listening"></button></span></div>
+        <div class="dash-srow">Wake Phrase<span class="right">
+          <input type="text" id="setVoiceWakePhrase" maxlength="40" value="Hey Desk"
+            aria-label="Wake phrase" style="width:130px"></span></div>
         <!-- rn (27 Dec 2026, 1.0.9): Desktop Widget Mac + PC
              dono par, default OFF. On = chhoti window
              wallpaper ke upar (CPU/GPU/RAM/Disk, speed,

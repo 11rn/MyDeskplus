@@ -44,14 +44,14 @@ check('native window title MyDesk Plus by RN (rn, 1.0.9)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.9', conf.version === '1.0.9');
+check('version is 1.0.10', conf.version === '1.0.10');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.9)',
-  read('android/app/build.gradle').includes("versionName '1.0.9'") &&
-  read('android/app/build.gradle').includes('versionCode 153'));
-check('cargo version matches (1.0.9)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.9"'));
+check('android versionName matches (1.0.10)',
+  read('android/app/build.gradle').includes("versionName '1.0.10'") &&
+  read('android/app/build.gradle').includes('versionCode 154'));
+check('cargo version matches (1.0.10)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.10"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -193,9 +193,31 @@ check('Phone Storage naam (rn v1.0.5)',
 check('Title MyDesk Plus by RN (rn, 1.0.9)',
   html.includes('MyDesk Plus by RN') &&
   !html.includes('Aryan'));
-check('No device pairing-code entry UI',
-  !/id="[^"]*[Pp]airing[Cc]ode/.test(html) &&
-  !html.includes('Enter pairing code'));
+// rn: 6-digit pairing code + QR ab asal feature hai —
+// disconnected selected device par right section me
+// pairing panel (phone QR+code, peer code entry).
+check('Pairing panel QR + 6-digit code UI (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return html.includes('id="dashPairPanel"') &&
+    html.includes('id="dashPairQr"') &&
+    html.includes('id="dashPairPhoneCode"') &&
+    html.includes('id="dashPairComputerCode"') &&
+    html.includes('id="dashPairCodeInput"') &&
+    html.includes('Connect with code') &&
+    html.includes('Scan this QR code in the MyDesk Plus phone app') &&
+    appJs.includes('/api/local/pairing-info') &&
+    appJs.includes('pairingCode: code') &&
+    server.includes('"/api/local/pairing-info"') &&
+    server.includes('mydesk://pair?code=') &&
+    server.includes('fn connect_pc_with_code') &&
+    server.includes('authSlot') &&
+    // Galat code par adopt nahi: verify pehle, adopt baad me.
+    server.indexOf('auth_slot != "pc"') <
+      server.indexOf('adopt_token("pc", &code)') &&
+    // Code dikhna pairing nahi: pcPaired asal flag se.
+    server.includes('"pcPaired": inner.pc_paired') &&
+    server.includes('fn ensure_computer_code');
+})());
 
 // rn (27 Dec 2026) v1.0.5 Mac bug: Update from File hataya
 // lekin #updatePick handler bacha tha — null par .onchange
@@ -246,21 +268,53 @@ check('Android selected-device name guard (PC select par Mac naam nahi)',
   read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt')
     .includes('paintSelectedPanel()'));
 
-check('Mac red/yellow hide only, Dock reopen (rn, 1.0.8)',
-  read('src-tauri/src/lib.rs').includes('cfg!(target_os = "macos")') &&
-  read('src-tauri/src/lib.rs').includes('is_minimized') &&
-  read('src-tauri/src/lib.rs').includes('RunEvent::Reopen'));
+// rn (27 Dec 2026): yellow minimize dot disabled
+// (minimizable:false — Mac yellow + Windows minimize
+// button dono band); red hide/close aur grey
+// fullscreen/maximize (maximizable/resizable false)
+// behaviour waisa hi, Dock reopen bhi.
+check('Minimize disabled, red hide + Dock reopen (rn)', (() => {
+  const w = conf.app.windows[0];
+  const lib = read('src-tauri/src/lib.rs');
+  return w.minimizable === false &&
+    w.maximizable === false && w.resizable === false &&
+    !lib.includes('set_minimizable(true)') &&
+    lib.includes('cfg!(target_os = "macos")') &&
+    lib.includes('is_minimized') &&
+    lib.includes('RunEvent::Reopen');
+})());
 
-// rn (27 Dec 2026): bada logo E2E pill ke left, beech
-// wala chhota logo nahi, neeche dash-head me logo nahi.
-check('Logo left of E2E pill, no small middle logo (rn, 1.0.8)', (() => {
-  const iLogo = html.indexOf('id="dashLogoHome"');
+// rn (27 Dec 2026): upar wali line left se — dots ke
+// bagal naam, uske bagal E2E pill, right ki bachi jagah
+// me bada Universal Search (flex grow). Bada logo
+// neeche wali line me, duplicate naam/E2E/search nahi.
+check('Naam+E2E left, bada search right (rn)', (() => {
+  const iTop = html.indexOf('titlebar-row-top');
+  const iName = html.indexOf('class="titlebar-name">MyDesk Plus by RN<');
   const iPill = html.indexOf('🔒 End-to-End Encrypted');
+  const iSearch = html.indexOf('id="titlebarSearchInput"');
+  const iBadges = html.indexOf('titlebar-row-badges');
+  const iLogo = html.indexOf('id="dashLogoHome"');
   const iDash = html.indexOf('class="dash-head"');
-  return iLogo > -1 && iLogo < iPill && iPill < iDash &&
+  const css = read('src/style.css');
+  return iTop > -1 && iTop < iName && iName < iPill &&
+    iPill < iSearch && iSearch < iBadges &&
+    iBadges < iLogo && iLogo < iDash &&
+    html.split('id="titlebarSearchInput"').length === 2 &&
+    html.split('titlebar-badge-e2ee').length === 2 &&
+    html.split('class="titlebar-name">MyDesk Plus by RN<').length === 2 &&
     !html.includes('titlebar-logo') &&
     html.split('id="dashLogoHome"').length === 2 &&
-    read('src/style.css').includes('.titlebar-badges .dash-logo');
+    css.includes('.titlebar-badges .dash-logo') &&
+    // Naam dots ke bagal (84px), Windows par kinare se;
+    // search right jagah me flex grow — 940 fit.
+    css.includes('#appTitleBar .titlebar-title{left:84px;right:14px') &&
+    css.includes('body.is-windows #appTitleBar .titlebar-title{left:14px}') &&
+    css.includes('#appTitleBar .titlebar-search{flex:1 1 280px') &&
+    appJs.includes("classList.toggle('is-windows'") &&
+    appJs.includes("'156px' : '226px'") &&
+    css.includes('@media (max-width:1100px)') &&
+    css.includes('#titlebarDeviceBadge{flex:none;white-space:nowrap}');
 })());
 
 // rn (27 Dec 2026): MYDESK PLUS traffic lights wali
@@ -319,7 +373,7 @@ check('Live stats pills in top line (rn, 1.0.8)', (() => {
 
 // rn (27 Dec 2026): Dashboard/Tools/Settings gear E2E
 // wali line ke right side, neeche duplicate nahi.
-check('Dashboard/Tools/Browser/Settings tabs in E2E line (rn, 1.0.9)', (() => {
+check('Dashboard/Tools/Browser/Settings tabs neeche wali line me (rn, 1.0.9)', (() => {
   const iStats = html.indexOf('id="titlebarStats"');
   const iNav = html.indexOf('class="titlebar-nav"');
   const iDashTab = html.indexOf('id="dashTabDash"');
@@ -576,6 +630,165 @@ check('Update buttons + Browser/AI/social final (rn, 1.0.9)', (() => {
     fs.existsSync('android/app/src/main/java/com/rn/twindesk/AiVoice.kt') &&
     fs.existsSync('android/app/src/main/java/com/rn/twindesk/Social.kt') &&
     kt.includes('Welcome to MyDesk Browser');
+})());
+
+
+// rn: Devices/AI/Social/Files/Tools blank bug —
+// dashCat lowercase key, capital label sirf title.
+check('Category tabs blank nahi, dashCat lowercase (rn)', (() =>
+  appJs.includes("dashCat = DASH_CATS[dashTab] ? dashTab : '';") &&
+  !appJs.includes("dashCat = DASH_CATS[dashTab] || '';") &&
+  appJs.includes("c.cat === dashCat"))());
+
+// rn: Dashboard par bhi shortcuts device cards ke
+// neeche, category usi grid ko filter kare, grid
+// left panel height me scroll (cut nahi), Browser
+// tile duplicate nahi.
+check('Shortcuts hamesha left panel me (rn)', (() => {
+  const css = read('src/style.css');
+  return html.includes('id="dashCatTitle">Shortcuts<') &&
+    !html.includes('dash-shortcuts-sec hidden') &&
+    appJs.includes('!dashCat || c.cat === dashCat') &&
+    appJs.includes("DASH_CATS[dashCat] || 'Shortcuts'") &&
+    css.includes('#dashControls{flex:1 1 auto;min-height:0;') &&
+    css.includes('overflow-y:auto;align-content:flex-start;') &&
+    !appJs.includes("l: 'Browser'");
+})());
+
+// rn: Mac<->Windows connect root — opposite desktop
+// hi pc slot, apna platform phone kabhi nahi.
+check('Mac/Windows peer slot identity (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return server.includes('fn identity_slot_for') &&
+    server.includes('fn connect_slot_for') &&
+    server.includes('pf != own') &&
+    server.includes('mac_peer_is_pc_slot_on_windows') &&
+    server.includes('windows_peer_is_pc_slot_on_mac') &&
+    server.includes('own_platform_and_unknown_are_never_phone') &&
+    server.includes('their_id == state.lock().device_id');
+})());
+
+// rn: paired peer presence telemetry dono taraf live.
+check('Peer presence telemetry (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return server.includes('fn send_peer_presence') &&
+    server.includes('fn start_peer_presence') &&
+    server.includes('"/api/device"') &&
+    server.includes('crypto.enc_obj(&telemetry)') &&
+    server.includes('"kind": "peer"') &&
+    !server.includes('obj["kind"] = json!("windows-pc")');
+})());
+
+// Peer encrypted payload/response pc_crypto alignment,
+// plaintext fallback nahi (notes/search/file).
+check('Peer crypto pc_crypto alignment (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  const payloadFn = server.slice(
+    server.indexOf('fn peer_payload'),
+    server.indexOf('fn peer_enc_call'));
+  const responseFn = server.slice(
+    server.indexOf('fn peer_enc_response'),
+    server.indexOf('fn handle_peer_file_search'));
+  return payloadFn.includes('pc_crypto') &&
+    !payloadFn.includes('state.lock().crypto.dec_obj') &&
+    responseFn.includes('pc_crypto') &&
+    !responseFn.includes('crypto.enc_obj(&payload)') &&
+    server.includes('peer_crypto_round_trip_same_code');
+})());
+
+// Live Activity: long par auto bada, phir wapas chhota,
+// manual arrow/drag jeete, smooth transition.
+check('Live Activity auto expand (rn)', (() => {
+  const css = read('src/style.css');
+  return appJs.includes('__mydeskLiveAutoExpand') &&
+    appJs.includes("bar.classList.add('auto-open')") &&
+    appJs.includes('setTimeout(autoCollapse, 6000)') &&
+    appJs.includes('manualOpen') &&
+    css.includes('.dash-livebar{transition:height .28s ease}');
+})());
+
+// Universal Search live typing + settings + Send File.
+check('Universal Search live + settings + Send File (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return appJs.includes("addEventListener('input'") &&
+    appJs.includes('setTimeout(dashRunSearch, 300)') &&
+    appJs.includes('dashSearchSeq') &&
+    appJs.includes('seq !== dashSearchSeq') &&
+    appJs.includes('dashSettingsIndex') &&
+    appJs.includes("'Auto Clipboard Sync'") &&
+    appJs.includes("'Check and Install Updates'") &&
+    appJs.includes("'Add Device'") &&
+    appJs.includes('dashOpenSettingResult') &&
+    appJs.includes('search-highlight') &&
+    appJs.includes('offline — its files were not searched') &&
+    appJs.includes("'Send to Phone'") &&
+    appJs.includes("'Send to ' + dashPeerName()") &&
+    appJs.includes('connected && kind !== dev.kind') &&
+    !appJs.includes("' · Offline'") &&
+    appJs.includes('kind !== dev.kind') &&
+    // Server scope: local + phone + peer, fetch+relay.
+    server.includes('fn universal_search') &&
+    server.includes('fn universal_search_save') &&
+    server.includes('relay_file_to_pc') &&
+    server.includes('"/api/file-send"') &&
+    // Find button + asal reveal protocol.
+    appJs.includes("findBtn.textContent = 'Find'") &&
+    appJs.includes('/api/local/universal-search/find') &&
+    server.includes('fn reveal_local_path') &&
+    server.includes('"/api/file-reveal"') &&
+    server.includes('"file_reveal"') &&
+    server.includes('file_reveal_result') &&
+    server.includes('path_in_search_roots(&canon)') &&
+    // Phone se Find: file_search_reveal handle +
+    // file_search_reveal_result confirm (requestId ke saath).
+    server.includes('"file_search_reveal" =>') &&
+    server.includes('"file_search_reveal_result"') &&
+    server.includes('"requestId": request_id');
+})());
+
+
+// rn: phone notification sirf Live Activity me, toast/
+// pop-up duplicate nahi; dedupe bhi. History alag.
+check('Notification sirf Live Activity, duplicate nahi (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return appJs.includes("kind === 'notification'") &&
+    appJs.includes('if (isTransfer || isNotification) return;') &&
+    appJs.includes('notifLiveSeen') &&
+    server.includes('inner.live_status["kind"] = json!("notification")') &&
+    !server.includes('set_notification_popup') &&
+    html.includes('Notification History');
+})());
+
+
+// rn tab order: Dashboard, Tools, Browser, AI,
+// Devices, Social, Files, Settings — koi duplicate nahi.
+check('Top bar tab order (rn)', (() => {
+  const ids = ['dashTabDash', 'dashTabTools',
+    'dashTabBrowser', 'dashTabAi', 'dashTabDevices',
+    'dashTabSocial', 'dashTabFiles', 'dashTabSettings'];
+  const at = ids.map((id) => html.indexOf('id="' + id + '"'));
+  return at.every((x) => x >= 0) &&
+    at.every((x, i) => i === 0 || x > at[i - 1]) &&
+    ids.every((id) =>
+      html.split('id="' + id + '"').length === 2);
+})());
+
+
+// rn: mic native bridge + wake phrase "Hey Desk"
+// default, Settings toggle/phrase saved, off = mic band.
+check('Voice native bridge + Hey Desk wake (rn)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return server.includes('System.Speech') &&
+    server.includes('NSSpeechRecognizer') &&
+    server.includes('/api/local/voice/start') &&
+    server.includes('"voiceWakePhrase": "Hey Desk"') &&
+    server.includes('"voiceWakeOn": false') &&
+    html.includes('setVoiceWakeToggle') &&
+    html.includes('setVoiceWakePhrase') &&
+    appJs.includes("|| 'Hey Desk'") &&
+    appJs.includes('voiceWakeSync') &&
+    appJs.includes('wake-listening') &&
+    appJs.includes('handleVoiceState');
 })());
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');

@@ -106,6 +106,28 @@ fun main() {
     check("json platform", p.platform == "windows" &&
         p.hosts == listOf("192.168.1.7"))
 
+    // New desktop QR (rn v1.0.9): code + ips list +
+    // port + platform=mac|windows + name, dono slot.
+    p = PairPayloadParser.parse(
+        "mydesk://pair?code=123456&ips=192.168.1.20," +
+            "10.0.0.5&port=8765&platform=mac" +
+            "&name=MacBook%20Air")
+    check("desktop mac qr platform", p.platform == "mac")
+    check("desktop mac qr name decoded",
+        p.name == "MacBook Air")
+    check("desktop mac qr ips ranked",
+        p.hosts == listOf("192.168.1.20", "10.0.0.5"))
+    check("desktop mac qr code+port",
+        p.code == "123456" && p.port == 8765)
+    p = PairPayloadParser.parse(
+        "mydesk://pair?code=654321&ips=192.168.1.30" +
+            "&port=8765&platform=windows&name=DESKTOP-PC")
+    check("desktop windows qr platform",
+        p.platform == "windows")
+    check("desktop windows qr name+ip",
+        p.name == "DESKTOP-PC" &&
+            p.hosts == listOf("192.168.1.30"))
+
     if (fails > 0) {
         println("$fails FAILED")
         kotlin.system.exitProcess(1)

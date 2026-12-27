@@ -148,6 +148,16 @@ object AppState {
         notifyChanged()
     }
 
+    /** Voice Wake asal mein sun raha hai ya nahi
+     *  (indicator isi se dikhta hai — jhootha nahi). */
+    @Volatile var wakeListening: Boolean = false
+        private set
+    fun setWakeListening(on: Boolean) {
+        if (wakeListening == on) return
+        wakeListening = on
+        notifyChanged()
+    }
+
     fun setLiveStatus(text: String, hold: Boolean = false) {
         liveStatus = text
         liveStatusHold = hold

@@ -242,7 +242,9 @@ fun voiceUnknownMessage(heard: String): String =
  * Mic se sunna. Permission na ho to maangta hai;
  * Allow mile to onRequestPermissionsResult se
  * handlePermissionResult() bulane par khud sunna
- * shuru kar deta hai.
+ * shuru kar deta hai. Mic dobara dabane par sunna
+ * band (toggle). Error par recognizer dobara banta
+ * hai taaki agla try asal mein chale.
  */
 class SpeechVoice(
     private val activity: Activity,
@@ -252,12 +254,53 @@ class SpeechVoice(
     companion object { const val REQ_MIC = 9101 }
 
     private var recognizer: SpeechRecognizer? = null
+    private var usingOnDevice = false
+    private var triedFallback = false
+    // Result/error aane tak busy: onEndOfSpeech par
+    // busy khatam karne se dobara tap par recognizer
+    // busy error deta tha (mic bug).
     private var listening = false
 
+    fun isListening(): Boolean = listening
+
     fun start() {
+        if (listening) {
+            // Dobara tap = sunna band, turant naya
+            // start nahi (cancel async hota hai,
+            // usi par startListening busy error deta).
+            stopListening()
+            onMessage("Voice band — mic dabakar " +
+                "phir bol sakte ho.")
+            return
+        }
         if (activity.checkSelfPermission(
                 Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
+            val prefs = Hub.prefs(activity)
+            val askedBefore = prefs.getBoolean(
+                "mic_permission_asked", false)
+            val canAskAgain = activity
+                .shouldShowRequestPermissionRationale(
+                    Manifest.permission.RECORD_AUDIO)
+            if (askedBefore && !canAskAgain) {
+                // Permission hamesha ke liye band hai:
+                // dialog dobara aayega hi nahi, isliye
+                // seedha app settings kholo.
+                onMessage("Microphone permission " +
+                    "band hai — app Settings mein " +
+                    "Microphone Allow karo, phir mic " +
+                    "dabao.")
+                try {
+                    activity.startActivity(Intent(
+                        android.provider.Settings
+                            .ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" +
+                            activity.packageName)))
+                } catch (_: Exception) {}
+                return
+            }
+            prefs.edit().putBoolean(
+                "mic_permission_asked", true).apply()
             onMessage("Voice ke liye microphone " +
                 "permission chahiye — Allow karo, " +
                 "phir sunna shuru hoga.")
@@ -275,7 +318,13 @@ class SpeechVoice(
                 "phir try karo.")
             return
         }
+        triedFallback = false
         listen()
+    }
+
+    fun stopListening() {
+        listening = false
+        try { recognizer?.cancel() } catch (_: Exception) {}
     }
 
     /** true = ye result hamara tha. */
@@ -295,23 +344,31 @@ class SpeechVoice(
         return true
     }
 
-    private fun listen() {
+    private fun createRecognizer(
+        forceRegular: Boolean = false
+    ): SpeechRecognizer {
+        // Privacy: on-device recognizer mile to wahi
+        // (awaaz phone se bahar nahi). Wo language
+        // pack na hone se fail ho to regular
+        // recognizer bhi EXTRA_PREFER_OFFLINE ke
+        // saath hi chalega — online retry kabhi nahi.
+        usingOnDevice = !forceRegular &&
+            android.os.Build.VERSION.SDK_INT >= 31 &&
+            SpeechRecognizer
+                .isOnDeviceRecognitionAvailable(activity)
+        val created = if (usingOnDevice)
+            SpeechRecognizer
+                .createOnDeviceSpeechRecognizer(activity)
+        else SpeechRecognizer
+            .createSpeechRecognizer(activity)
+        created.setRecognitionListener(listener)
+        return created
+    }
+
+    private fun listen(forceRegular: Boolean = false) {
         try {
-            if (recognizer == null) {
-                // Privacy: on-device recognizer mile to
-                // wahi (awaaz phone se bahar nahi).
-                recognizer = if (
-                    android.os.Build.VERSION.SDK_INT >= 31 &&
-                    SpeechRecognizer
-                        .isOnDeviceRecognitionAvailable(activity)
-                ) SpeechRecognizer
-                    .createOnDeviceSpeechRecognizer(activity)
-                else SpeechRecognizer
-                    .createSpeechRecognizer(activity)
-                recognizer?.setRecognitionListener(
-                    listener)
-            }
-            if (listening) recognizer?.cancel()
+            if (recognizer == null)
+                recognizer = createRecognizer(forceRegular)
             val intent = Intent(
                 RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(
@@ -336,12 +393,24 @@ class SpeechVoice(
                         "Browser, Settings, Search…, " +
                         "New tab")
             listening = true
+            // Dabate hi turant feedback; onReady ka
+            // intezaar nahi (kuch phone par der se
+            // aata hai, mic band lagta tha).
+            onMessage("🎤 Sun raha hoon… boliye")
             recognizer?.startListening(intent)
         } catch (e: Exception) {
             listening = false
+            destroyRecognizer()
             onMessage("Voice shuru nahi hua: " +
-                (e.message ?: "speech service error"))
+                (e.message ?: "speech service error") +
+                " — phir se mic dabakar try karo.")
         }
+    }
+
+    private fun destroyRecognizer() {
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
     }
 
     private val listener = object : RecognitionListener {
@@ -351,7 +420,8 @@ class SpeechVoice(
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() { listening = false }
+        // Busy result/error tak rehta hai.
+        override fun onEndOfSpeech() {}
         override fun onPartialResults(
             partialResults: Bundle?) {}
         override fun onEvent(eventType: Int,
@@ -370,6 +440,23 @@ class SpeechVoice(
 
         override fun onError(error: Int) {
             listening = false
+            // On-device recognizer language pack na
+            // hone se fail ho to ek baar regular
+            // recognizer (phir bhi prefer-offline)
+            // se try karo — mic bilkul band na rahe.
+            val languageError = error == 12 || error == 13 ||
+                error == SpeechRecognizer.ERROR_CLIENT
+            if (usingOnDevice && languageError &&
+                !triedFallback) {
+                triedFallback = true
+                destroyRecognizer()
+                listen(forceRegular = true)
+                return
+            }
+            // Error ke baad recognizer aksar mara hua
+            // rehta hai (OEM bug) — agle try ke liye
+            // naya bane isliye yahin destroy karo.
+            destroyRecognizer()
             // Privacy (rn): offline fail ho to online
             // service se retry KABHI nahi — awaaz cloud
             // ko nahi jayegi. Saaf message bas.
@@ -406,14 +493,11 @@ class SpeechVoice(
     }
 
     fun destroy() {
-        try { recognizer?.cancel() } catch (_: Exception) {}
-        try { recognizer?.destroy() } catch (_: Exception) {}
-        recognizer = null
         listening = false
+        destroyRecognizer()
     }
 }
 
-/** App ke andar AI Chat (DeepSeek WebView). */
 object AiChat {
     private const val AI_URL = "https://chat.deepseek.com/"
 
@@ -572,5 +656,273 @@ object AiChat {
             (activity.resources.displayMetrics
                 .heightPixels * 0.92).toInt())
         web.loadUrl(AI_URL)
+    }
+}
+
+/**
+ * Voice wake (rn v1.0.9): default phrase "Hey Desk".
+ * On ho to phrase sunne ke liye sunta rehta hai;
+ * phrase ke saath command bola ho to wahi chalta
+ * hai, sirf phrase ho to agli boli command banti
+ * hai. Off = recognizer poori tarah band, mic
+ * nahi sunta.
+ *
+ * Sach ye hai: ye hardware wake-word engine nahi
+ * hai — SpeechRecognizer lagatar chalane se battery
+ * zyada lagti hai, kuch phone par restart par halki
+ * beep aa sakti hai, aur Android background/screen
+ * off mein mic band kar sakta hai. Isliye wake sirf
+ * app khula (foreground) rehne par chalta hai aur
+ * indicator dikhta hai. Awaaz hamesha offline
+ * prefer hoti hai, online retry kabhi nahi.
+ */
+class WakeListener(
+    private val activity: Activity,
+    private val onCommand: (List<String>) -> Unit,
+    private val onState: (Boolean) -> Unit,
+    private val onMessage: (String) -> Unit
+) {
+    companion object { const val REQ_WAKE_MIC = 9102 }
+
+    private val handler = android.os.Handler(
+        android.os.Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var usingOnDevice = false
+    private var triedFallback = false
+    private var running = false
+    private var commandMode = false
+    private var triggered = false
+
+    fun isRunning(): Boolean = running
+
+    private fun phrase(): String =
+        Hub.prefs(activity).getString(
+            WakePhrase.PREF_PHRASE,
+            WakePhrase.DEFAULT_PHRASE)
+            ?: WakePhrase.DEFAULT_PHRASE
+
+    fun start() {
+        if (running) return
+        if (activity.checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            onMessage("Voice Wake ke liye " +
+                "microphone permission chahiye.")
+            onState(false)
+            return
+        }
+        if (!SpeechRecognizer
+                .isRecognitionAvailable(activity)) {
+            onMessage("Is phone par speech " +
+                "recognition service nahi hai — " +
+                "Voice Wake nahi chal sakta.")
+            onState(false)
+            return
+        }
+        running = true
+        commandMode = false
+        triedFallback = false
+        onState(true)
+        listen()
+    }
+
+    fun stop() {
+        if (!running && recognizer == null) {
+            onState(false); return
+        }
+        running = false
+        commandMode = false
+        handler.removeCallbacksAndMessages(null)
+        destroyRecognizer()
+        onState(false)
+    }
+
+    /** Phrase badla ho to naye phrase se phir suno. */
+    fun restartIfRunning() {
+        if (!running) return
+        stop()
+        start()
+    }
+
+    private fun destroyRecognizer() {
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+    }
+
+    private fun createRecognizer(
+        forceRegular: Boolean = false
+    ): SpeechRecognizer {
+        usingOnDevice = !forceRegular &&
+            android.os.Build.VERSION.SDK_INT >= 31 &&
+            SpeechRecognizer
+                .isOnDeviceRecognitionAvailable(activity)
+        val created = if (usingOnDevice)
+            SpeechRecognizer
+                .createOnDeviceSpeechRecognizer(activity)
+        else SpeechRecognizer
+            .createSpeechRecognizer(activity)
+        created.setRecognitionListener(listener)
+        return created
+    }
+
+    private fun listen(forceRegular: Boolean = false) {
+        if (!running) return
+        try {
+            if (recognizer == null)
+                recognizer = createRecognizer(forceRegular)
+            triggered = false
+            val intent = Intent(
+                RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent
+                        .LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE,
+                    "en-IN")
+                .putExtra(
+                    RecognizerIntent.EXTRA_PARTIAL_RESULTS,
+                    true)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,
+                    3)
+                .putExtra(
+                    RecognizerIntent.EXTRA_PREFER_OFFLINE,
+                    true)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT,
+                    phrase())
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            destroyRecognizer()
+            scheduleRestart(1500)
+        }
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        if (!running) return
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({ listen() }, delayMs)
+    }
+
+    private fun phraseHeard(remainder: String) {
+        // Is session ka recognizer roko; command
+        // chalega ya command mode mein naya sunega.
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        destroyRecognizer()
+        if (remainder.isNotBlank()) {
+            commandMode = false
+            onCommand(listOf(remainder))
+            scheduleRestart(800)
+        } else {
+            commandMode = true
+            onMessage("🎤 Boliye…")
+            scheduleRestart(350)
+        }
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int,
+                             params: Bundle?) {}
+
+        override fun onPartialResults(
+            partialResults: Bundle?) {
+            if (!running || commandMode || triggered)
+                return
+            val heard = partialResults
+                ?.getStringArrayList(
+                    SpeechRecognizer
+                        .RESULTS_RECOGNITION)
+                ?: return
+            for (h in heard) {
+                val remainder = WakePhrase
+                    .commandAfterPhrase(h, phrase())
+                // Partial mein sirf phrase pakka ho
+                // tabhi roko; phrase+command final
+                // result mein poora milta hai.
+                if (remainder != null &&
+                    remainder.isBlank()) {
+                    triggered = true
+                    phraseHeard("")
+                    return
+                }
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            if (!running) return
+            val heard = results?.getStringArrayList(
+                SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+            if (commandMode) {
+                commandMode = false
+                if (heard.isNotEmpty()) onCommand(heard)
+                scheduleRestart(800)
+                return
+            }
+            for (h in heard) {
+                val remainder = WakePhrase
+                    .commandAfterPhrase(h, phrase())
+                if (remainder != null) {
+                    phraseHeard(remainder)
+                    return
+                }
+            }
+            // Phrase nahi suna — chup chaap phir suno.
+            scheduleRestart(500)
+        }
+
+        override fun onError(error: Int) {
+            if (!running) return
+            val languageError = error == 12 || error == 13 ||
+                error == SpeechRecognizer.ERROR_CLIENT
+            if (usingOnDevice && languageError &&
+                !triedFallback) {
+                triedFallback = true
+                destroyRecognizer()
+                listen(forceRegular = true)
+                return
+            }
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    if (commandMode) {
+                        commandMode = false
+                        onMessage("Kuch suna nahi — " +
+                            "\"" + phrase() +
+                            "\" bolkar phir try karo.")
+                    }
+                    destroyRecognizer()
+                    scheduleRestart(600)
+                }
+                SpeechRecognizer
+                    .ERROR_INSUFFICIENT_PERMISSIONS -> {
+                    onMessage("Microphone permission " +
+                        "nahi hai — Voice Wake band.")
+                    stop()
+                }
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER, 12, 13 -> {
+                    onMessage("Offline voice is " +
+                        "phone par available nahi " +
+                        "hai, aur privacy ke liye " +
+                        "awaaz online nahi bheji " +
+                        "jaati. Offline speech pack " +
+                        "download karke Voice Wake " +
+                        "phir on karo.")
+                    stop()
+                }
+                else -> {
+                    // Busy/audio: thoda ruk kar phir.
+                    destroyRecognizer()
+                    scheduleRestart(1500)
+                }
+            }
+        }
     }
 }

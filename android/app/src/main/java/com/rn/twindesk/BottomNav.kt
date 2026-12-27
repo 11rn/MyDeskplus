@@ -11,9 +11,10 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 
 /**
- * Main tab bar (rn v1.0.9): saari category ek hi tab
- * bar mein — Dashboard, Devices, AI, Social, Files,
- * Tools, Browser, Settings (8 tab, isi order mein).
+ * Main tab bar (rn v1.0.9, order rn ne badla):
+ * saari category ek hi tab bar mein — Dashboard,
+ * Tools, Browser, AI, Devices, Social, Files,
+ * Settings (8 tab, isi order mein).
  * Category ke andar alag tab row nahi hai.
  *
  * 8 naam chhoti screen par ek saath saaf nahi aate,
@@ -27,17 +28,18 @@ import android.widget.LinearLayout
 object BottomNav {
     val TABS = listOf(
         "dashboard" to "Dashboard",
-        "devices" to "Devices",
-        "ai" to "AI",
-        "social" to "Social",
-        "files" to "Files",
         "tools" to "Tools",
         "browser" to "Browser",
+        "ai" to "AI",
+        "devices" to "Devices",
+        "social" to "Social",
+        "files" to "Files",
         "settings" to "Settings")
 
-    /** Category tab keys (ToolsHub ke content wale). */
+    /** Category tab keys (ToolsHub ke content wale),
+     *  tab bar wale hi order mein. */
     val CATEGORIES = listOf(
-        "devices", "ai", "social", "files", "tools")
+        "tools", "ai", "devices", "social", "files")
 
     fun build(activity: Activity, active: String,
               onTab: (String) -> Unit): View {
