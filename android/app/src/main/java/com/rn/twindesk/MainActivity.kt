@@ -2210,8 +2210,10 @@ open class MainActivity : Activity() {
         thread {
             try {
                 val t0 = System.nanoTime()
+                // 1.0.9 latency: PC latency halke lite ping
+                // se; stats alag request me aate hain.
                 val (ok, name) = Hub.pingAt(host, port, code,
-                    timeoutMs = 2000)
+                    timeoutMs = 2000, lite = true)
                 if (ok) {
                     AppState.pcConnected = true
                     AppState.pcLatencyMs =

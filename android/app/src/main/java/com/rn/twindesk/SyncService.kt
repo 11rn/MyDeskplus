@@ -1420,7 +1420,10 @@ class SyncService : Service() {
         while (syncRunning.get()) {
             try {
                 val pingStartedAt = System.nanoTime()
-                val (ok, message) = Hub.ping(this)
+                // 1.0.9 latency: halka lite ping, bhaari
+                // full ping se latency nahi naapte.
+                val ok = Hub.pingLite(this)
+                val message = ""
                 // rn (27 Dec 2026): latency 1-5 ms ke paas
                 // rahe. Ek akela ping Wi-Fi spike se 30-40 ms
                 // dikha deta tha; aakhri 3 ping ka median asal

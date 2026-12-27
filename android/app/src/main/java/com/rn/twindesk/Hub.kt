@@ -888,6 +888,24 @@ object Hub {
         }
     }
 
+    /** rn (27 Dec 2026, 1.0.9 latency): sabse halka ping —
+     *  /api/ping?lite=1, server sirf {"ok":true} turant bhejta
+     *  hai, koi stats/hostname scan nahi. Keep-alive pool se
+     *  wahi connection reuse hota hai (naya handshake nahi),
+     *  saved IP seedha use hota hai (discovery/DNS nahi).
+     *  Latency isi se naapi jaati hai; reading asal hi
+     *  rehti hai, cap/fake kabhi nahi. */
+    fun pingLite(ctx: Context): Boolean {
+        return try {
+            request(ctx, "GET", "/api/ping?lite=1",
+                connectTimeoutMs = if (BtLink.connected) 1500 else 4000,
+                readTimeoutMs = if (BtLink.connected) 2000 else 4000)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Round-trip time of a ping in milliseconds, or -1 when unreachable. */
     fun pingLatencyMs(ctx: Context): Long {
         val start = System.nanoTime()
@@ -1926,12 +1944,14 @@ object Hub {
     /** Ping one explicit computer; saved pairing untouched.
      *  Returns (ok, computer name or clear error). */
     fun pingAt(host: String, port: Int, code: String,
-               timeoutMs: Int = 2500): Pair<Boolean, String> {
+               timeoutMs: Int = 2500,
+               lite: Boolean = false): Pair<Boolean, String> {
         if (!isValidSecret(code)) return Pair(false,
             "Not paired yet. Tap Connect and tap Allow " +
                 "on the computer.")
         return try {
-            val obj = httpAt(host, port, code, "GET", "/api/ping",
+            val obj = httpAt(host, port, code, "GET",
+                if (lite) "/api/ping?lite=1" else "/api/ping",
                 connectTimeoutMs = timeoutMs,
                 readTimeoutMs = timeoutMs + 1500).json()
             Pair(true, obj.optString("name")

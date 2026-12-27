@@ -1134,7 +1134,17 @@ fn write_response(
     head.push_str(&format!("Content-Type: {content_type}\r\n"));
     head.push_str(&format!("Content-Length: {content_len}\r\n"));
     head.push_str("Cache-Control: no-store\r\n");
-    head.push_str("Connection: close\r\n");
+    // rn (27 Dec 2026, 1.0.9 latency): keep-alive — har
+    // ping/command par naya TCP handshake nahi. Client
+    // khud close bole to hi close.
+    let want_close = req.header("connection")
+        .map(|v| v.to_ascii_lowercase().contains("close"))
+        .unwrap_or(false);
+    head.push_str(if want_close {
+        "Connection: close\r\n"
+    } else {
+        "Connection: keep-alive\r\nKeep-Alive: timeout=60\r\n"
+    });
     // CORS for the Tauri webview (tauri://localhost / tauri.localhost).
     if let Some(origin) = req.header("origin") {
         if cors_origin_allowed(origin) {
@@ -1215,17 +1225,34 @@ fn write_response(
 }
 
 fn handle_connection(state: Arc<ServerState>, stream: TcpStream, peer: SocketAddr) {
+    // rn (27 Dec 2026, 1.0.9 latency): TCP_NODELAY pehle se
+    // tha; ab ek hi connection par agla request bhi (keep-
+    // alive reuse) — ping har baar naya handshake nahi karega.
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(65)));
     let mut writer = match stream.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
     let mut reader = BufReader::with_capacity(64 * 1024, stream);
+    loop {
+        if !handle_one_request(&state, &mut reader, &mut writer, peer) {
+            break;
+        }
+    }
+}
+
+/// Ek request; true = connection reuse ke liye khula rakho.
+fn handle_one_request(
+    state: &Arc<ServerState>,
+    reader: &mut BufReader<TcpStream>,
+    writer: &mut TcpStream,
+    peer: SocketAddr,
+) -> bool {
     // Request line + headers.
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
+        return false;
     }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
@@ -1285,8 +1312,14 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream, peer: SocketAdd
         chunk_left: 0,
         done: false,
     };
-    let response = route(&state, &req, &mut body);
-    let _ = write_response(&mut writer, &req, response);
+    let response = route(state, &req, &mut body);
+    let body_done = body.done || body.remaining == Some(0);
+    let want_close = req.header("connection")
+        .map(|v| v.to_ascii_lowercase().contains("close"))
+        .unwrap_or(false);
+    let wrote = write_response(writer, &req, response).is_ok();
+    // Body adhoora padha ho to reuse surakshit nahi — band karo.
+    wrote && body_done && !want_close
 }
 
 // --------------------------------------------------------------- routing
@@ -2794,6 +2827,13 @@ fn hub_route(
     if method == "GET" {
         match p {
             "/api/ping" => {
+                // rn (27 Dec 2026, 1.0.9 latency): lite ping —
+                // sirf ok, koi stats/hostname/MAC scan nahi,
+                // reply turant. Latency isi halke packet se
+                // naapi jaati hai, bhaari status se nahi.
+                if req.query_get("lite") == "1" {
+                    return ok_json(json!({"ok": true}));
+                }
                 return ok_json(json!({
                     "ok": true, "app": "MyDesk",
                     "name": sysinfo::hostname(),

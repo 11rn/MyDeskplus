@@ -509,5 +509,16 @@ check('Device card battery/storage/CPU-GPU-RAM (rn, 1.0.9)', (() =>
     .every((id) => html.includes('id="' + id + '"')))());
 
 
+check('Latency lite ping + keep-alive + nodelay (rn, 1.0.9)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  const hub = read('android/app/src/main/java/com/rn/twindesk/Hub.kt');
+  return server.includes('query_get("lite")') &&
+    server.includes('Connection: keep-alive') &&
+    server.includes('set_nodelay(true)') &&
+    server.includes('handle_one_request') &&
+    hub.includes('pingLite') &&
+    hub.includes('/api/ping?lite=1');
+})());
+
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);
