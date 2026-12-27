@@ -3152,18 +3152,39 @@ class SyncService : Service() {
         AppState.notifyChanged()
     }
 
+    // Percent int/float/string teeno roop me chalega;
+    // -1 = data nahi (UI dash). Field na ho to null.
+    private fun parsePct(json: JSONObject, key: String): Int? {
+        if (json.isNull(key)) return null
+        return when (val v = json.opt(key)) {
+            is Number -> Math.round(v.toDouble())
+                .toInt().coerceIn(-1, 100)
+            is String -> v.trim().removeSuffix("%")
+                .toDoubleOrNull()?.let {
+                    Math.round(it).toInt().coerceIn(-1, 100) }
+            else -> null
+        }
+    }
+
     private fun handleMacStatus(json: JSONObject?) {
         if (json == null) return
         // Mac battery/storage/internet, live every second from Mac.
         if (json.has("name")) AppState.macName = json.optString("name")
         if (json.has("appVersion"))
             AppState.macVersion = json.optString("appVersion")
-        if (!json.isNull("battery"))
-            AppState.macBattery = json.optInt("battery", -1)
+        parsePct(json, "battery")?.let {
+            AppState.macBattery = it }
         if (!json.isNull("locked"))
             AppState.macLocked = json.optBoolean("locked")
-        AppState.macCharging = json.optBoolean("charging", false)
-        AppState.macStorage = json.optString("storage")
+        // Halka mac_status (sirf naam/version, har ~5s)
+        // charging/storage nahi bhejta — usse asal
+        // battery/storage mitni nahi chahiye thi, card
+        // par storage flicker hokar dash ho jaata tha.
+        if (!json.isNull("charging"))
+            AppState.macCharging =
+                json.optBoolean("charging", false)
+        val stor = json.optString("storage")
+        if (stor.isNotBlank()) AppState.macStorage = stor
         // Mac Wi-Fi/Bluetooth asal haalat live sync (rn):
         // symbol rang Mac ki asal state se badle.
         val radioPrefs = Hub.prefs(this).edit()
@@ -3178,12 +3199,9 @@ class SyncService : Service() {
         // Task Manager stats (v6.03): desktop bheje tabhi live;
         // purana Mac app ye fields nahi bhejta, tab -1 rehta
         // hai aur UI "—" dikhata hai (mock kabhi nahi).
-        if (!json.isNull("cpu"))
-            AppState.macCpu = json.optInt("cpu", -1)
-        if (!json.isNull("gpu"))
-            AppState.macGpu = json.optInt("gpu", -1)
-        if (!json.isNull("ram"))
-            AppState.macRam = json.optInt("ram", -1)
+        parsePct(json, "cpu")?.let { AppState.macCpu = it }
+        parsePct(json, "gpu")?.let { AppState.macGpu = it }
+        parsePct(json, "ram")?.let { AppState.macRam = it }
         if (!json.isNull("disk"))
             AppState.macDisk = json.optInt("disk", -1)
         AppState.macStatusAt = System.currentTimeMillis()
@@ -3200,12 +3218,9 @@ class SyncService : Service() {
      *  bhejta hai; jawab isi action se aata hai. */
     private fun handleTaskManager(json: JSONObject?) {
         if (json == null) return
-        if (!json.isNull("cpu"))
-            AppState.macCpu = json.optInt("cpu", -1)
-        if (!json.isNull("gpu"))
-            AppState.macGpu = json.optInt("gpu", -1)
-        if (!json.isNull("ram"))
-            AppState.macRam = json.optInt("ram", -1)
+        parsePct(json, "cpu")?.let { AppState.macCpu = it }
+        parsePct(json, "gpu")?.let { AppState.macGpu = it }
+        parsePct(json, "ram")?.let { AppState.macRam = it }
         if (!json.isNull("disk"))
             AppState.macDisk = json.optInt("disk", -1)
         val procs = json.optJSONArray("processes")

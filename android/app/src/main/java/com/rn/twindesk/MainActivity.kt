@@ -130,7 +130,12 @@ open class MainActivity : Activity() {
             showMac()) selectedDevice = "mac"
     }
     private var meshSignature = ""
-    private var statSignature = ""
+    // Dashboard swipe (v1.0.9 rn): right se left swipe =
+    // Tools slide hokar khule.
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeDownAt = 0L
+    private var swipeFired = false
     private lateinit var pcNode: LinearLayout
     private lateinit var macNode: LinearLayout
     private lateinit var deviceRow: LinearLayout
@@ -146,11 +151,11 @@ open class MainActivity : Activity() {
     private lateinit var macNodeName: TextView
     private lateinit var macNodeSub: TextView
     private lateinit var macBadge: TextView
-    private lateinit var macDisconnectBtn: Button
-    private lateinit var pcDisconnectBtn: Button
+    private lateinit var pcNodeName: TextView
+    private lateinit var macStatsHost: LinearLayout
+    private lateinit var pcStatsHost: LinearLayout
     private lateinit var topControlRow: LinearLayout
     private lateinit var topDynamicHost: LinearLayout
-    private lateinit var statsHost: LinearLayout
     private lateinit var controlsHost: LinearLayout
     private lateinit var primaryHost: LinearLayout
     private lateinit var offlineNoteTv: TextView
@@ -390,14 +395,7 @@ open class MainActivity : Activity() {
         // hamesha neeche. Tools ke andar PDF/Image Tool.
         bottomNavView = BottomNav.build(this, "dashboard",
             onDashboard = { showPage(0) },
-            onTools = {
-                // v1.0.5 (rn): neeche Dashboard/Tools fixed,
-                // upar wala section slide ho.
-                startActivity(Intent(this,
-                    ToolsHubActivity::class.java))
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
-            })
+            onTools = { openTools() })
         root.addView(bottomNavView)
         setContentView(root)
         // Theme badalne par recreate ke baad Settings
@@ -463,6 +461,56 @@ open class MainActivity : Activity() {
                         .put("at", System.currentTimeMillis()))
             }
         } catch (_: Exception) {}
+    }
+
+    // Tools kholna ek hi rasta: bottom nav tap ho ya
+    // dashboard par right-se-left swipe (v1.0.9 rn).
+    // ToolsHub ka content right se slide hokar aata hai.
+    private fun openTools() {
+        startActivity(Intent(this,
+            ToolsHubActivity::class.java))
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    // Dashboard par right se left swipe = Tools (rn).
+    // Sirf tez, zyada-horizontal swipe (90dp+, horizontal
+    // vertical se dugna) — vertical scroll aur tap/click
+    // se takraav nahi. Swipe pakadte hi baaki touch
+    // yahin rukta hai, neeche wale card ka click nahi
+    // chalta. Settings page par swipe nahi chalta.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!dropOnly && ::pages.isInitialized &&
+            pageIdx == 0) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    swipeDownX = ev.x; swipeDownY = ev.y
+                    swipeDownAt = ev.eventTime
+                    swipeFired = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (swipeFired) return true
+                    val dx = ev.x - swipeDownX
+                    val dy = ev.y - swipeDownY
+                    if (dx < -dp(90) &&
+                        kotlin.math.abs(dx) >
+                            2 * kotlin.math.abs(dy) &&
+                        ev.eventTime - swipeDownAt < 800) {
+                        swipeFired = true
+                        openTools()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    if (swipeFired) {
+                        swipeFired = false
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun showPage(i: Int) {
@@ -542,148 +590,157 @@ open class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL }
 
         // ---- Device card ----
-        // Upar wali topology line gayi (rn v6.06): usi jagah
-        // selected device ka live CPU/GPU/RAM, teeno box
-        // ek line mein barabar aligned. Real value hi
-        // dikhta hai; data na aaye to "—", mock kabhi nahi.
+        // v1.0.9 (rn): har device card apna poora haal
+        // dikhata hai — upar device ka naam + link symbol
+        // (tap = connect/disconnect, sirf usi device ka),
+        // device symbol ke left battery %, right storage,
+        // aur neeche usi device ke live CPU/GPU/RAM.
+        // Storage ke neeche wala Disconnect button gaya.
         macCard = card()
-        statsHost = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-        }
-        macCard.addView(statsHost)
 
-        fun node(icon: String, iconBg: Int, name: String,
-                 sub: String, pillText: String,
+        fun node(key: String, icon: String, iconBg: Int,
+                 name: String, sub: String,
+                 pillText: String,
                  onTap: () -> Unit):
                 Triple<LinearLayout, TextView, TextView> {
+            val pc = key == "pc"
             val n = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 background = rounded(CARD2, 18,
                     AppTheme.stroke(this@MainActivity))
-                setPadding(dp(10), dp(12), dp(10), dp(12))
+                setPadding(dp(10), dp(10), dp(10), dp(12))
                 isClickable = true
                 setOnClickListener { onTap() }
             }
-            // rn (27 Dec 2026, 1.0.8): link symbol har
-            // device card ke wahi corner par — Mac/PC
-            // dono cards me upar right corner.
+            // Upar wali line: link symbol ke left side
+            // saamne device ka asal naam (rn), right
+            // corner par link symbol. Naam sirf yahin —
+            // symbol ke neeche dohra naam nahi.
+            val nameTv = label(name, 13f, INK, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils
+                    .TruncateAt.END
+            }
+            if (pc) pcNodeName = nameTv else macNodeName = nameTv
+            // Link symbol tap = connect/disconnect (rn):
+            // connected ho to disconnect, na ho to usi
+            // device ka Connect + Allow flow. Card tap
+            // (select/panel) isse alag rehta hai — link
+            // ka click card tak nahi jaata.
+            // Connected = green, disconnected = red —
+            // paintMesh tint badalta hai.
+            val linkIv = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_link)
+                contentDescription =
+                    "Connect or disconnect $name"
+                setColorFilter(RED)
+                background = rounded(
+                    AppTheme.dangerBg(this@MainActivity),
+                    20, RED)
+                setPadding(dp(7), dp(5), dp(7), dp(5))
+                isClickable = true
+                setOnClickListener { onLinkTap(key) }
+            }
+            if (pc) pcLinkIv = linkIv else macLinkIv = linkIv
             n.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams =
                     LinearLayout.LayoutParams(-1, -2)
-                // Connected = green, disconnect = red
-                // (rn) — paintMesh tint badalta hai.
-                addView(ImageView(this@MainActivity).apply {
-                    setImageResource(R.drawable.ic_link)
-                    contentDescription = "Linked"
-                    setColorFilter(RED)
+                addView(nameTv, LinearLayout.LayoutParams(
+                    0, -2, 1f))
+                addView(linkIv, LinearLayout.LayoutParams(
+                    dp(38), dp(32)).apply {
+                    leftMargin = dp(6) })
+            })
+            // Device symbol ke left battery %, right
+            // storage (rn) — dono real value, na mile to
+            // dash. Storage lamba ho to wrap hota hai,
+            // cut nahi.
+            val battPill = label(pillText, 10f, MUTED, true)
+                .apply {
+                    gravity = Gravity.CENTER; maxLines = 2
                     background = rounded(
-                        AppTheme.dangerBg(this@MainActivity),
-                        20, RED)
-                    setPadding(dp(5), dp(3), dp(5), dp(3))
-                    layoutParams =
-                        LinearLayout.LayoutParams(dp(30), dp(24))
-                    if (name == "Windows PC") pcLinkIv = this
-                    else macLinkIv = this
-                })
-            })
-            n.addView(label(icon, 22f, INK).apply {
-                gravity = Gravity.CENTER
-                background = rounded(iconBg, 14,
-                    AppTheme.stroke(this@MainActivity))
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-            })
-            val nameTv = label(name, 14f, INK, true).apply {
-                gravity = Gravity.CENTER; maxLines = 2
-                layoutParams = LinearLayout.LayoutParams(-1, -2)
-                    .apply { topMargin = dp(6) }
+                        AppTheme.pillBg(this@MainActivity),
+                        16, AppTheme.stroke(this@MainActivity))
+                    setPadding(dp(6), dp(3), dp(6), dp(3))
+                }
+            val storPill = label("💾 Storage —", 9.5f,
+                MUTED, true).apply {
+                gravity = Gravity.CENTER; maxLines = 3
+                background = rounded(
+                    AppTheme.pillBg(this@MainActivity),
+                    16, AppTheme.stroke(this@MainActivity))
+                setPadding(dp(6), dp(3), dp(6), dp(3))
             }
-            n.addView(nameTv)
+            if (pc) {
+                pcNodePill = battPill
+                pcStoragePill = storPill
+            } else {
+                batteryPill = battPill
+                storagePill = storPill
+            }
+            n.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    -1, -2).apply { topMargin = dp(8) }
+                addView(battPill, LinearLayout.LayoutParams(
+                    0, -2, 1f))
+                addView(label(icon, 22f, INK).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(iconBg, 14,
+                        AppTheme.stroke(this@MainActivity))
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                }, LinearLayout.LayoutParams(-2, -2).apply {
+                    leftMargin = dp(6); rightMargin = dp(6) })
+                addView(storPill, LinearLayout.LayoutParams(
+                    0, -2, 1f))
+            })
             val subTv = label(sub, 10f, MUTED).apply {
                 gravity = Gravity.CENTER; maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(
+                    -1, -2).apply { topMargin = dp(6) }
             }
             n.addView(subTv)
-            val pill = label(pillText, 10f, MUTED, true).apply {
-                gravity = Gravity.CENTER; maxLines = 1
-                background = rounded(AppTheme.pillBg(this@MainActivity),
-                    16, AppTheme.stroke(this@MainActivity))
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                layoutParams = LinearLayout.LayoutParams(-2, -2)
-                    .apply { topMargin = dp(6) }
-            }
-            n.addView(pill)
             val badge = label("● Selected", 10f, BLUE, true)
                 .apply {
                     gravity = Gravity.CENTER
-                    visibility = View.GONE
+                    visibility = View.INVISIBLE
                     layoutParams =
                         LinearLayout.LayoutParams(-2, -2)
                             .apply { topMargin = dp(4) }
                 }
             n.addView(badge)
-            return Triple(n, subTv, pill).also {
+            // Disconnect hatne se bachi jagah: isi device
+            // ke CPU/GPU/RAM live (rn). Disconnected ya
+            // data na aaye to dash, purani value kabhi
+            // nahi — paintCardStats bharta hai.
+            val stats = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    -1, -2).apply { topMargin = dp(8) }
+            }
+            if (pc) pcStatsHost = stats
+            else macStatsHost = stats
+            n.addView(stats)
+            return Triple(n, subTv, battPill).also {
                 n.tag = badge
-                if (name == "Windows PC") pcBadge = badge
-                else { macBadge = badge; macNodeName = nameTv }
+                if (pc) pcBadge = badge else macBadge = badge
             }
         }
-        val pc = node("🖥️", AppTheme.skyBg(this@MainActivity), "Windows PC",
+        val pc = node("pc", "🖥️",
+            AppTheme.skyBg(this@MainActivity), "Windows PC",
             "Not paired", "Offline") { selectDevice("pc") }
         pcNode = pc.first; pcNodeSub = pc.second
         pcNodePill = pc.third
-        val mac = node("💻", AppTheme.indigoBg(this@MainActivity), "MacBook",
-            "Not connected", "Battery —") { selectDevice("mac") }
+        val mac = node("mac", "💻",
+            AppTheme.indigoBg(this@MainActivity), "MacBook",
+            "Not connected", "Battery —") {
+            selectDevice("mac") }
         macNode = mac.first; macNodeSub = mac.second
         batteryPill = mac.third
-        // Storage jaankari battery ke wahin neeche, chhota
-        // text + storage symbol, real Mac value (rn).
-        // Storage option/screen-control entry gaya.
-        storagePill = label("💾 Storage —", 10f, MUTED, true).apply {
-            gravity = Gravity.CENTER; maxLines = 2
-            background = rounded(AppTheme.pillBg(this@MainActivity),
-                16, AppTheme.stroke(this@MainActivity))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { topMargin = dp(4) }
-        }
-        macNode.addView(storagePill)
-        pcStoragePill = label("💾 Storage —", 10f, MUTED, true).apply {
-            gravity = Gravity.CENTER; maxLines = 2
-            background = rounded(AppTheme.pillBg(this@MainActivity),
-                16, AppTheme.stroke(this@MainActivity))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { topMargin = dp(4) }
-        }
-        pcNode.addView(pcStoragePill)
-        // Change 24 (rn): Mac aur Windows dono ke neeche,
-        // Storage ke seedha neeche Disconnect button —
-        // sirf connected hone par dikhta hai, click par
-        // wahi purana disconnect()/disconnectPc() chalta hai.
-        fun disconnectButton(click: () -> Unit) =
-            smallBtn("Disconnect", click).apply {
-                // v1.0.5 (rn): Disconnect chhota, Storage
-                // bar jitna size.
-                textSize = 10f; minHeight = 0
-                minimumHeight = 0
-                setTextColor(
-                    AppTheme.dangerInk(this@MainActivity))
-                background = rounded(
-                    AppTheme.dangerBg(this@MainActivity), 16,
-                    AppTheme.dangerStroke(this@MainActivity))
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                visibility = View.GONE
-                layoutParams =
-                    LinearLayout.LayoutParams(-2, -2)
-                        .apply { topMargin = dp(6) }
-            }
-        macDisconnectBtn = disconnectButton { disconnect() }
-        macNode.addView(macDisconnectBtn)
-        pcDisconnectBtn = disconnectButton { disconnectPc() }
-        pcNode.addView(pcDisconnectBtn)
 
         // Link symbol beech se gaya (rn 1.0.8) — ab har
         // device card ke corner me hai. linkCol khaali
@@ -696,7 +753,6 @@ open class MainActivity : Activity() {
         deviceRow = row(pcNode, linkCol, macNode,
             weights = listOf(1f, 0f, 1f), gap = 8).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(12) }
             linkCol.layoutParams =
                 LinearLayout.LayoutParams(0, -2)
         }
@@ -720,7 +776,8 @@ open class MainActivity : Activity() {
         // connect panel khulta hai: QR scanner button +
         // Tap to connect (Allow doosre device par).
         connectHint = label(
-            "Tap MacBook or Windows PC above to connect",
+            "Tap the link symbol on MacBook or Windows PC " +
+                "to connect",
             11f, MUTED, true).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -783,8 +840,7 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(14); bottomMargin = dp(12) }
         })
 
-        // Selected device: naam + meta ek line, bagal mein
-        // device pill aur Disconnect.
+        // Selected device: naam + meta ek line.
         macNameTv = label("MacBook", 15f, INK, true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -798,8 +854,8 @@ open class MainActivity : Activity() {
             addView(macNameTv); addView(macSubTv)
         }
         // Naam ke bagal type pill nahi (rn photo): naam ek
-        // hi baar. Disconnect ab Storage ke neeche hai
-        // (Change 24), naam ke bagal nahi.
+        // hi baar. Disconnect link symbol tap se hai
+        // (v1.0.9), naam ke bagal nahi.
         activeHeadRow = row(activeTexts,
             weights = listOf(1f), gap = 6)
         macCard.addView(activeHeadRow)
@@ -1002,6 +1058,35 @@ open class MainActivity : Activity() {
         if (::macNameTv.isInitialized) paintSelectedPanel()
     }
 
+    // Link symbol tap (v1.0.9 rn): usi device ka
+    // connect/disconnect. Pehle wahi device select
+    // hota hai, phir connected ho to wahi purana
+    // disconnect()/disconnectPc(), na ho to wahi
+    // Connect + Allow flow (connectTap selected slot
+    // par hi chalta hai, galat device kabhi nahi).
+    private fun onLinkTap(key: String) {
+        if (key == "mac" && !showMac()) return
+        if (key == "pc" && !showPc()) return
+        selectedDevice = key
+        val conn = if (key == "pc") AppState.pcConnected
+            else AppState.connected
+        if (conn) {
+            connectPanelOpen = false
+            meshSignature = ""
+            paintMesh(); paintConnectPanel()
+            if (::macNameTv.isInitialized)
+                paintSelectedPanel()
+            if (key == "pc") disconnectPc() else disconnect()
+        } else {
+            connectPanelOpen = true
+            meshSignature = ""
+            paintMesh(); paintConnectPanel()
+            if (::macNameTv.isInitialized)
+                paintSelectedPanel()
+            connectTap()
+        }
+    }
+
     private fun paintConnectPanel() {
         if (!::connectPanel.isInitialized) return
         ensureVisibleSelection()
@@ -1101,63 +1186,73 @@ open class MainActivity : Activity() {
             setOnClickListener { if (enabled) click() }
         }
 
-    private fun paintStats() {
-        if (noDeviceShown()) {
-            statsHost.visibility = View.GONE
-            return
-        }
-        statsHost.visibility = View.VISIBLE
-        val mac = selectedDevice == "mac"
+    // Har device card ke CPU/GPU/RAM (v1.0.9 rn):
+    // Disconnect button ki jagah, usi device ke live
+    // values. Disconnected ho ya data taaza na aaya ho
+    // to dash (red) — purani/stale value kabhi nahi,
+    // mock kabhi nahi. PC GPU bhi asal value hi
+    // dikhta hai jab PC app bheje.
+    private fun paintCardStats(host: LinearLayout,
+                               mac: Boolean) {
         val fresh = if (mac) AppState.connected &&
-            System.currentTimeMillis() - AppState.macStatusAt < 15000
+            System.currentTimeMillis() -
+                AppState.macStatusAt < 15000
         else AppState.pcConnected &&
-            System.currentTimeMillis() - AppState.pcStatusAt < 20000
+            System.currentTimeMillis() -
+                AppState.pcStatusAt < 20000
         fun v(x: Int) = if (fresh && x in 0..100) x else -1
         val stats = if (mac) listOf(
-            Triple("CPU", v(AppState.macCpu), AppTheme.statCpu(this@MainActivity)),
-            Triple("GPU", v(AppState.macGpu), AppTheme.statGpu(this@MainActivity)),
-            Triple("RAM", v(AppState.macRam), AppTheme.statRam(this@MainActivity)))
+            Triple("CPU", v(AppState.macCpu),
+                AppTheme.statCpu(this@MainActivity)),
+            Triple("GPU", v(AppState.macGpu),
+                AppTheme.statGpu(this@MainActivity)),
+            Triple("RAM", v(AppState.macRam),
+                AppTheme.statRam(this@MainActivity)))
         else listOf(
-            Triple("CPU", v(AppState.pcCpu), AppTheme.statCpu(this@MainActivity)),
-            Triple("GPU", v(AppState.pcGpu), AppTheme.statGpu(this@MainActivity)),
-            Triple("RAM", v(AppState.pcRam), AppTheme.statRam(this@MainActivity)))
-        val sig = "$mac|" + stats.joinToString(",") { "${it.second}" }
-        if (sig == statSignature) return
-        statSignature = sig
-        statsHost.removeAllViews()
+            Triple("CPU", v(AppState.pcCpu),
+                AppTheme.statCpu(this@MainActivity)),
+            Triple("GPU", v(AppState.pcGpu),
+                AppTheme.statGpu(this@MainActivity)),
+            Triple("RAM", v(AppState.pcRam),
+                AppTheme.statRam(this@MainActivity)))
+        val sig = stats.joinToString(",") { "${it.second}" }
+        if (host.tag == sig) return
+        host.tag = sig
+        host.removeAllViews()
         stats.forEachIndexed { i, (name, value, color) ->
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = rounded(CARD2, 12,
+                background = rounded(CARD2, 10,
                     AppTheme.stroke(this@MainActivity))
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                    .apply { if (i > 0) leftMargin = dp(8) }
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, -2, 1f).apply {
+                    if (i > 0) leftMargin = dp(6) }
             }
-            box.addView(label(name, 9f, MUTED, true)
+            box.addView(label(name, 8.5f, MUTED, true)
                 .apply { gravity = Gravity.CENTER })
             box.addView(label(
                 if (value >= 0) "$value%" else "—",
-                15f, color, true)
+                13f, if (value >= 0) color else RED, true)
                 .apply { gravity = Gravity.CENTER })
             val track = FrameLayout(this).apply {
                 background = rounded(
                     AppTheme.track(this@MainActivity), 4)
-                layoutParams = LinearLayout.LayoutParams(-1, dp(4))
-                    .apply { topMargin = dp(4) }
+                layoutParams = LinearLayout.LayoutParams(
+                    -1, dp(3)).apply { topMargin = dp(3) }
             }
             if (value > 0) track.addView(View(this).apply {
                 background = rounded(color, 4)
                 layoutParams = FrameLayout.LayoutParams(
                     0, -1).apply {
-                    width = (resources.displayMetrics.widthPixels *
-                        0.24f * value / 100f).toInt()
-                        .coerceAtLeast(dp(4))
+                    width = (resources.displayMetrics
+                        .widthPixels * 0.11f * value / 100f)
+                        .toInt().coerceAtLeast(dp(3))
                 }
             })
             box.addView(track)
-            statsHost.addView(box)
+            host.addView(box)
         }
     }
 
@@ -1337,15 +1432,15 @@ open class MainActivity : Activity() {
         }
         offlineNoteTv.text = when {
             !connected -> "$devName is not connected. Tap " +
-                "the $devName card above, tap Connect and " +
-                "tap Allow on the $devName — its features " +
-                "stay off until it connects."
+                "the link symbol on the $devName card " +
+                "above and tap Allow on the $devName — " +
+                "its features stay off until it connects."
             mac && AppState.macCpu < 0 -> "CPU / GPU / RAM " +
-                "will appear above when the Mac app sends " +
-                "live data."
+                "will appear in the MacBook card when " +
+                "the Mac app sends live data."
             !mac && AppState.pcCpu < 0 -> "CPU / GPU / RAM " +
-                "will appear above when the PC app sends " +
-                "live data."
+                "will appear in the Windows PC card " +
+                "when the PC app sends live data."
             else -> ""
         }
         offlineNoteTv.visibility =
@@ -1392,8 +1487,12 @@ open class MainActivity : Activity() {
             else AppTheme.dangerBg(this@MainActivity), 18,
             if (pcConnected) GREEN else RED,
             if (!mac) 3 else 1)
-        macBadge.visibility = if (mac) View.VISIBLE else View.GONE
-        pcBadge.visibility = if (!mac) View.VISIBLE else View.GONE
+        // GONE nahi, INVISIBLE: dono cards ki unchai
+        // barabar, CPU/GPU/RAM row aligned rahe.
+        macBadge.visibility =
+            if (mac) View.VISIBLE else View.INVISIBLE
+        pcBadge.visibility =
+            if (!mac) View.VISIBLE else View.INVISIBLE
         macBadge.setTextColor(
             if (connected) GREEN else RED)
         pcBadge.setTextColor(
@@ -1414,10 +1513,25 @@ open class MainActivity : Activity() {
                 else AppTheme.dangerBg(this@MainActivity),
                 20, if (pcConnected) GREEN else RED)
         }
-        val name = AppState.macName.ifBlank {
-            Hub.prefs(this).getString("mac_name", "MacBook")
-                ?: "MacBook" }
+        val name = cleanDeviceName(
+            AppState.macName.ifBlank {
+                Hub.prefs(this).getString("mac_name", "MacBook")
+                    ?: "MacBook" }, pc = false)
         macNodeName.text = name
+        // PC card par bhi saamne wale device ka asal
+        // naam (v1.0.9 rn), sirf "Windows PC" nahi.
+        pcNodeName.text = cleanDeviceName(
+            AppState.pcName.ifBlank {
+                Hub.prefs(this).getString("pc_name",
+                    "Windows PC") ?: "Windows PC" },
+            pc = true)
+        macLinkIv?.contentDescription =
+            if (connected) "Disconnect $name"
+            else "Connect $name"
+        pcLinkIv?.contentDescription =
+            if (pcConnected)
+                "Disconnect ${pcNodeName.text}"
+            else "Connect ${pcNodeName.text}"
         macNodeSub.text = when {
             !connected -> "Not connected"
             AppState.transport == "Bluetooth" ->
@@ -1476,12 +1590,10 @@ open class MainActivity : Activity() {
             if (pcConnected)
                 AppTheme.greenInk(this@MainActivity)
             else AppTheme.dangerInk(this@MainActivity))
-        // Change 24 (rn): Disconnect sirf connected par.
-        macDisconnectBtn.visibility =
-            if (connected) View.VISIBLE else View.GONE
-        pcDisconnectBtn.visibility =
-            if (pcConnected) View.VISIBLE else View.GONE
-        paintStats()
+        // v1.0.9 (rn): dono cards ke apne CPU/GPU/RAM,
+        // selected ho ya na ho.
+        paintCardStats(macStatsHost, mac = true)
+        paintCardStats(pcStatsHost, mac = false)
         val clipOn = AppState.getBool(this,
             "clipboard_sync", true)
         clipSwitch?.let {
@@ -2060,6 +2172,21 @@ open class MainActivity : Activity() {
         }
     }
 
+    // Percent value int, float ya string — teeno roop
+    // me aa sakta hai; -1 = data nahi (dash). Field
+    // hi na ho to null, purani value bani rahe.
+    private fun parsePct(d: JSONObject, key: String): Int? {
+        if (d.isNull(key)) return null
+        return when (val v = d.opt(key)) {
+            is Number -> Math.round(v.toDouble())
+                .toInt().coerceIn(-1, 100)
+            is String -> v.trim().removeSuffix("%")
+                .toDoubleOrNull()?.let {
+                    Math.round(it).toInt().coerceIn(-1, 100) }
+            else -> null
+        }
+    }
+
     /** PC live status: ping + status/stats poll, Mac wali
      *  connection se alag. PC app mac_status/task_manager
      *  bheje to CPU/GPU/RAM asal values dikhte hain. */
@@ -2097,29 +2224,41 @@ open class MainActivity : Activity() {
                     }
                     Hub.sendCommandTo(host, port, code,
                         "task_manager_request", JSONObject())
+                    // Windows par stats banne me der lag
+                    // sakti hai — jawab ke liye thoda zyada
+                    // intezaar, warna GPU/CPU/RAM agle poll
+                    // tak atke rehte the.
                     for (cmd in Hub.pollCommandsFrom(
-                        host, port, code, waitMs = 2500)) {
+                        host, port, code, waitMs = 4000)) {
                         val d = cmd.data
                         when (cmd.action) {
                             "mac_status", "task_manager" -> {
-                                if (!d.isNull("cpu"))
-                                    AppState.pcCpu =
-                                        d.optInt("cpu", -1)
-                                if (!d.isNull("gpu"))
-                                    AppState.pcGpu =
-                                        d.optInt("gpu", -1)
-                                if (!d.isNull("ram"))
-                                    AppState.pcRam =
-                                        d.optInt("ram", -1)
+                                parsePct(d, "cpu")?.let {
+                                    AppState.pcCpu = it }
+                                parsePct(d, "gpu")?.let {
+                                    AppState.pcGpu = it }
+                                parsePct(d, "ram")?.let {
+                                    AppState.pcRam = it }
                                 if (cmd.action == "mac_status") {
-                                    if (!d.isNull("battery"))
-                                        AppState.pcBattery =
-                                            d.optInt("battery", -1)
-                                    AppState.pcCharging =
-                                        d.optBoolean("charging",
-                                            false)
-                                    AppState.pcStorage =
+                                    parsePct(d, "battery")
+                                        ?.let {
+                                            AppState.pcBattery =
+                                                it }
+                                    // Halka mac_status (sirf
+                                    // naam/version) battery/
+                                    // storage/charging nahi
+                                    // bhejta — usse asal
+                                    // values mitni nahi
+                                    // chahiye.
+                                    if (!d.isNull("charging"))
+                                        AppState.pcCharging =
+                                            d.optBoolean(
+                                                "charging", false)
+                                    val stor =
                                         d.optString("storage")
+                                    if (stor.isNotBlank())
+                                        AppState.pcStorage =
+                                            stor
                                     if (d.has("appVersion"))
                                         AppState.pcVersion =
                                             d.optString("appVersion")
@@ -2138,6 +2277,10 @@ open class MainActivity : Activity() {
                 } else if (AppState.pcConnected) {
                     AppState.pcConnected = false
                     AppState.pcLatencyMs = -1
+                    // Disconnected par purane CPU/GPU/RAM
+                    // nahi — card dash dikhayega (rn).
+                    AppState.pcCpu = -1; AppState.pcGpu = -1
+                    AppState.pcRam = -1
                 }
             } catch (_: Exception) {
             } finally {
@@ -2165,7 +2308,10 @@ open class MainActivity : Activity() {
                 }
             }
         }
-        AppState.connected = false; AppState.notifyChanged()
+        AppState.connected = false
+        AppState.macCpu = -1; AppState.macGpu = -1
+        AppState.macRam = -1
+        AppState.notifyChanged()
         live("Disconnected — new pairing needed. Tap Connect " +
             "and tap Allow on the MacBook, or scan its QR code.")
         refreshUi()

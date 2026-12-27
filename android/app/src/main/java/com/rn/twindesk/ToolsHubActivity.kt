@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -79,6 +80,56 @@ class ToolsHubActivity : Activity() {
             })
         }
 
+    private fun goDashboard() {
+        startActivity(Intent(this,
+            MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    // Left se right swipe = Dashboard wapas (v1.0.9 rn,
+    // dashboard ke right-se-left swipe ka ulta). Sirf
+    // tez, zyada-horizontal swipe — scroll/tap se
+    // takraav nahi, swipe par card click nahi chalta.
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeDownAt = 0L
+    private var swipeFired = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeDownX = ev.x; swipeDownY = ev.y
+                swipeDownAt = ev.eventTime
+                swipeFired = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (swipeFired) return true
+                val dx = ev.x - swipeDownX
+                val dy = ev.y - swipeDownY
+                if (dx > dp(90) &&
+                    kotlin.math.abs(dx) >
+                        2 * kotlin.math.abs(dy) &&
+                    ev.eventTime - swipeDownAt < 800) {
+                    swipeFired = true
+                    goDashboard()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> {
+                if (swipeFired) {
+                    swipeFired = false
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppTheme.applyWindow(this@ToolsHubActivity)
@@ -126,15 +177,7 @@ class ToolsHubActivity : Activity() {
                 .setDuration(220).start()
         }
         root.addView(BottomNav.build(this, "tools",
-            onDashboard = {
-                startActivity(Intent(this,
-                    MainActivity::class.java).addFlags(
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                finish()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
-            },
+            onDashboard = { goDashboard() },
             onTools = { }))
         setContentView(root)
     }

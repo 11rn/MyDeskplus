@@ -257,6 +257,10 @@ fn default_settings() -> Map<String, Value> {
         "showPhone": true,
         "showPc": true,
         "showMac": true,
+        // v1.0.9 (rn): left panel width (drag) + 10
+        // favourite contacts, Settings me save.
+        "leftPanelWidth": 292,
+        "favouriteContacts": [],
         "fileSync": true,
         "notificationsOnHome": true,
         "notificationCount": 50,
@@ -4550,6 +4554,39 @@ fn sanitize_settings_patch(inner: &mut Inner, patch: &Value) {
                     }
                 }
             }
+            "favouriteContacts" => {
+                // Max 10, sirf naam + number; baaki sab ignore.
+                if let Some(list) = value.as_array() {
+                    let clean: Vec<Value> = list
+                        .iter()
+                        .filter_map(|c| {
+                            let name = c.get("name")?.as_str()?.trim();
+                            let number = c.get("number")?.as_str()?.trim();
+                            let digits = number
+                                .chars()
+                                .filter(|ch| ch.is_ascii_digit())
+                                .count();
+                            if name.is_empty()
+                                || name.chars().count() > 60
+                                || !(10..=13).contains(&digits)
+                                || !number.chars().all(|ch| {
+                                    ch.is_ascii_digit() || ch == '+'
+                                })
+                            {
+                                return None;
+                            }
+                            Some(json!({
+                                "name": name,
+                                "number": number,
+                            }))
+                        })
+                        .take(10)
+                        .collect();
+                    inner
+                        .settings
+                        .insert(key.clone(), Value::Array(clean));
+                }
+            }
             "openShortcutStatus" => {
                 if let Some(s) = value.as_str() {
                     inner.settings.insert(
@@ -4571,6 +4608,7 @@ fn sanitize_settings_patch(inner: &mut Inner, patch: &Value) {
                             "cameraMaxWidth" | "cameraMaxHeight" => (50.0, 8000.0),
                             "cameraQuality" => (10.0, 100.0),
                             "cameraTargetKb" => (0.0, 20000.0),
+                            "leftPanelWidth" => (240.0, 380.0),
                             _ => (0.0, 45.0), // camera crop %
                         };
                         if n >= lo && n <= hi {
@@ -5030,6 +5068,16 @@ fn local_state(state: &Arc<ServerState>) -> Value {
             .and_then(|d| d.get("disk")).cloned().unwrap_or(json!(-1)) } else { json!(-1) },
         "battery": if pc_connected { pc_raw.as_ref()
             .and_then(|d| d.get("battery")).cloned().unwrap_or(Value::Null) } else { Value::Null },
+        "charging": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("charging")).cloned().unwrap_or(json!(false)) } else { json!(false) },
+        // v1.0.9 (rn): PC card storage right side — peer ki
+        // asal storage, disconnected par khaali (dash).
+        "storage": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("storage")).cloned().unwrap_or(json!("")) } else { json!("") },
+        "storage_used": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("storage_used")).cloned().unwrap_or(json!(0)) } else { json!(0) },
+        "storage_total": if pc_connected { pc_raw.as_ref()
+            .and_then(|d| d.get("storage_total")).cloned().unwrap_or(json!(0)) } else { json!(0) },
         // v5.0.8 (rn): PC ka asal chalta version About me dikhe.
         "appVersion": if pc_connected { pc_raw.as_ref()
             .and_then(|d| d.get("appVersion").or_else(|| d.get("version"))

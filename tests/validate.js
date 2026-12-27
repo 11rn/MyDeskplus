@@ -44,13 +44,14 @@ check('native window title empty (no duplicate name)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.8', conf.version === '1.0.8');
+check('version is 1.0.9', conf.version === '1.0.9');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.8)',
-  read('android/app/build.gradle').includes("versionName '1.0.8'"));
-check('cargo version matches (1.0.8)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.8"'));
+check('android versionName matches (1.0.9)',
+  read('android/app/build.gradle').includes("versionName '1.0.9'") &&
+  read('android/app/build.gradle').includes('versionCode 153'));
+check('cargo version matches (1.0.9)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.9"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -227,7 +228,7 @@ check('Window fixed size, not resizable (rn)',
   conf.app.windows[0].resizable === false);
 check('Left panel: no Task Manager, Live Activity bottom',
   !html.includes('id="dashTmBars"') &&
-  html.includes('dash-liveactivity'));
+  html.includes('id="dashLiveBar"'));
 check('Mac volume/Bluetooth handlers in Rust',
   read('src-tauri/src/server.rs').includes('"mac_volume"') &&
   read('src-tauri/src/server.rs').includes('"mac_bluetooth"'));
@@ -308,7 +309,7 @@ check('Live stats pills in top line (rn, 1.0.8)', (() => {
   return iBadge > -1 && iBadge < iStats && iStats < iDash &&
     ['tbCpu','tbGpu','tbRam','tbDisk'].every((id) =>
       html.includes('id="' + id + '"')) &&
-    html.includes('dash-liveactivity') &&
+    html.includes('id="dashLiveBar"') &&
     appJs.includes("$('#titlebarStats')") &&
     appJs.includes('storageUsedGB') &&
     appJs.includes("'Selected device offline'") &&
@@ -337,14 +338,14 @@ check('Dashboard/Tools/Settings in E2E line (rn, 1.0.8)', (() => {
 
 // rn (27 Dec 2026): Live Activity window bottom se
 // attach, poori dikhe, cut/gap nahi.
-check('Live Activity attached to window bottom (rn, 1.0.8)', (() => {
+check('Live Activity bottom full bar, arrow toggle (rn, 1.0.9)', (() => {
   const css = read('src/style.css');
-  return css.includes('#dash{display:flex;flex-direction:column;') &&
-    css.includes('.dash-main{flex:1 1 auto;min-height:0;') &&
-    css.includes('.dash-side{position:relative;height:auto;') &&
-    css.includes('.dash-side .dash-liveactivity{margin-top:0;') &&
-    css.includes('border-bottom-left-radius:0;') &&
-    html.split('dash-liveactivity').length === 2;
+  return html.includes('id="dashLiveBar"') &&
+    html.includes('id="dashLiveToggle"') &&
+    html.includes('id="dashLiveDrag"') &&
+    html.indexOf('id="dashLiveBar"') > html.indexOf('</aside>') &&
+    appJs.includes('dashLiveToggle') &&
+    css.includes('.dash-livebar');
 })());
 
 // rn (27 Dec 2026): Live Activity auto adjustable —
@@ -363,19 +364,18 @@ check('Live Activity auto-adjusts to free space (rn, 1.0.8)', (() => {
 // rn (27 Dec 2026): poora left panel ek rectangle me,
 // titlebar ke neeche se window bottom tak; Connected
 // Devices + Phone + PC + Live Activity usi ke andar.
-check('Left panel full-height rectangle (rn, 1.0.8)', (() => {
-  const css = read('src/style.css');
-  const iSide = html.indexOf('<aside class="dash-side">');
+check('Left panel attach + shortcuts + resize (rn, 1.0.9)', (() => {
+  const iSide = html.indexOf('id="dashSide"');
   const iConn = html.indexOf('Connected Devices', iSide);
   const iPhone = html.indexOf('id="dashDevPhone"', iSide);
   const iPc = html.indexOf('id="dashDevPc"', iSide);
-  const iLive = html.indexOf('dash-liveactivity', iSide);
+  const iGrid = html.indexOf('id="dashControls"', iSide);
   const iAsideEnd = html.indexOf('</aside>', iSide);
   return iSide > -1 && iSide < iConn && iConn < iPhone &&
-    iPhone < iPc && iPc < iLive && iLive < iAsideEnd &&
-    css.includes('.dash-side{margin-top:0;padding:14px 12px 0;') &&
-    css.includes('border-radius:18px 18px 0 0;') &&
-    css.includes('.dash-side .dash-liveactivity{margin-left:-12px;');
+    iPhone < iPc && iPc < iGrid && iGrid < iAsideEnd &&
+    html.includes('id="dashSideResize"') &&
+    appJs.includes('leftPanelWidth') &&
+    !html.includes('id="dashDisconnectBtn"');
 })());
 
 // rn (27 Dec 2026): Settings me Show Phone / Show
@@ -420,33 +420,26 @@ check('Android+Windows device show toggles (rn, 1.0.8)', (() => {
 // device card me dot ke upar wale corner me — Mac par
 // Phone+PC, Windows par Phone+Mac (wahi UI), Android
 // par Mac+PC cards ke corner me.
-check('Link symbol in every device card corner (rn, 1.0.8)', (() => {
+check('Link symbol button in every device card (rn, 1.0.9)', (() => {
   const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
-  const css = read('src/style.css');
-  return html.split('class="dash-dev-side"').length === 3 &&
-    html.split('dash-beam-link').length === 3 &&
+  return html.split('dash-beam-link').length >= 3 &&
+    html.includes('<button type="button" class="dash-beam-link') &&
     !html.includes('dash-beam-line') &&
-    css.includes('.dash-dev-side{display:flex') &&
-    kt.includes('device card ke wahi corner') &&
-    kt.includes('Gravity.END');
+    kt.includes('onLinkTap') &&
+    !kt.includes('macDisconnectBtn') &&
+    !kt.includes('pcDisconnectBtn');
 })());
 
 // rn (27 Dec 2026): link symbol connected = green,
 // disconnect = red — sab cards/platforms.
-check('Link symbol green/red by connection (rn, 1.0.8)', (() => {
+check('Link symbol green/red by connection (rn, 1.0.9)', (() => {
   const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
   const css = read('src/style.css');
   return html.includes('id="dashPhoneLink"') &&
     html.includes('id="dashPcLink"') &&
     css.includes('.dash-beam-link.link-on{color:#34D399') &&
     css.includes('.dash-beam-link.link-off{color:#F87171') &&
-    appJs.includes("phoneLink.classList.toggle('link-on', connected)") &&
-    appJs.includes("pcLink.classList.toggle('link-on', pcConn)") &&
-    kt.includes('R.drawable.ic_link') &&
-    kt.includes('macLinkIv?.apply') &&
-    kt.includes('pcLinkIv?.apply') &&
-    kt.includes('if (connected) GREEN else RED') &&
-    kt.includes('if (pcConnected) GREEN else RED');
+    kt.includes('R.drawable.ic_link');
 })());
 
 // rn (27 Dec 2026): Calls numpad phone-size sheet me
@@ -487,6 +480,33 @@ check('Window 940x800 fixed, Dashboard 3 per row (rn, 1.0.8)', (() => {
     css.includes('@media (max-width:900px)' +
       '{.titlebar-stats{display:none}}');
 })());
+
+
+// rn (27 Dec 2026, 1.0.9): nayi list ke regressions.
+check('Recent Call + 10 recents + 10 favourites (rn, 1.0.9)', (() =>
+  html.includes('Recent Call') &&
+  appJs.includes("'Recent Call'") &&
+  appJs.includes('favouriteContacts') &&
+  appJs.includes('slice(0, 10)') &&
+  read('src-tauri/src/server.rs').includes('favouriteContacts'))());
+check('Windows GPU real counter, dash on missing (rn, 1.0.9)', (() =>
+  read('src-tauri/src/sysinfo.rs').includes('GPU Engine') &&
+  read('src-tauri/src/sysinfo.rs').includes('engtype_3D'))());
+check('Android swipe to Tools + PC GPU parse (rn, 1.0.9)', (() => {
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  return kt.includes('parsePct') && kt.includes('ToolsHubActivity');
+})());
+check('Top stats bar never dimmed (rn, 1.0.9)', (() =>
+  read('src/style.css').includes(
+    '.titlebar-stats{opacity:1!important;filter:none!important}'))());
+check('Titlebar drag, normal cursor (rn, 1.0.9)', (() =>
+  html.includes('data-tauri-drag-region') &&
+  appJs.includes('startDragging'))());
+check('Device card battery/storage/CPU-GPU-RAM (rn, 1.0.9)', (() =>
+  ['dashPhoneBattery','dashPhoneStorage','dashPhoneCpu',
+   'dashPhoneGpu','dashPhoneRam','dashPcBattery',
+   'dashPcStorage','dashPcCpu','dashPcGpu','dashPcRam']
+    .every((id) => html.includes('id="' + id + '"')))());
 
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');

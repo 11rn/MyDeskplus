@@ -55,6 +55,12 @@ function applySettings() {
   // tha, aur notification na aane ki wajah kahin dikhti nahi thi.
   const notifCard = $('#notifCard');
   if (notifCard) notifCard.style.display = ''; // panel hidden class se band rehta hai
+  // v1.0.9 (rn): left panel width drag se badle, Settings
+  // me save rahe (240-380px, cards/shortcuts na tutein).
+  const sideW = Math.min(380, Math.max(240,
+    Number(settings.leftPanelWidth) || 292));
+  document.documentElement.style.setProperty(
+    '--side-w', sideW + 'px');
 }
 
 // --- Navigation (rn, 25 Dec 2026): Home tab gaya — MyDesk
@@ -78,8 +84,11 @@ function showPage(page) {
   const inSettings = page === 'settings';
   const dash = document.querySelector('#dash');
   if (dash) {
+    // v1.0.9 (rn): Browser bhi right section ki window hai,
+    // isliye Browser khulne par dashboard (left panel +
+    // shortcuts) dikhta rahe, sirf Settings poori page hai.
     dash.classList.toggle('hidden',
-      page !== 'home' && !inSettings);
+      page !== 'home' && page !== 'browser' && !inSettings);
     dash.classList.toggle('settings-open', inSettings);
   }
   document.body.classList.toggle('settings-open', inSettings);
@@ -124,8 +133,21 @@ if (settingsBtn) settingsBtn.onclick = () =>
   let drag = null, suppressClick = false;
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.pointerType !== 'mouse' ||
-        !bridge() || !e.target?.closest?.('#appTitleBar'))
+        !e.target?.closest?.('#appTitleBar'))
       return;
+    // Buttons/logo/inputs par drag nahi, unka click chale.
+    if (e.target.closest('button,input,select,a,' +
+        '#dashLogoHome,.titlebar-nav')) return;
+    // v1.0.9 (rn): Tauri window title bar drag se move ho
+    // (capability core:window:allow-start-dragging pehle se
+    // hai). Purana webkit bridge sirf fallback hai.
+    const tauriWin = window.__TAURI__?.window
+      ?.getCurrentWindow?.();
+    if (tauriWin && tauriWin.startDragging) {
+      tauriWin.startDragging().catch(() => {});
+      return;
+    }
+    if (!bridge()) return;
     drag = { x: e.screenX, y: e.screenY, moved: false,
       id: e.pointerId, target: e.target };
   }, true);
@@ -1101,7 +1123,7 @@ function paintRecentContacts() {
     const key = numberDigits.slice(-10);
     if (seen.has(key)) continue;
     seen.add(key); top.push({ name, number });
-    if (top.length >= 4) break;
+    if (top.length >= 10) break;
   }
   const typedValue = dialFieldValue();
   const typed = !!typedValue;
@@ -1114,16 +1136,17 @@ function paintRecentContacts() {
     ? top.filter((r) =>
         r.number.replace(/\D/g, '').includes(typedDigits))
     : [];
+  // v1.0.9 (rn): Recent Calls column hamesha dikhe — 10
+  // naam tak; naam na hon to saaf hint, khaali jagah nahi.
   const show = dialModeNow() === 'dial' &&
-    (typed ? matches.length > 0
-      : (top.length > 0 || needsPerm));
+    (typed ? matches.length > 0 : true);
   // Har 300 ms poll par innerHTML dobara banane se click
   // beech mein kho jata tha; sirf badlaav par repaint.
   const shown = typed ? matches : top;
   const sig = show
     ? shown.map((r) => r.name + '|' + r.number).join('~') +
       '|' + typedDigits +
-      (needsPerm && !top.length ? '|perm' : '')
+      (!top.length ? (needsPerm ? '|perm' : '|empty') : '')
     : '';
   if (sig === recentContactsSig) return;
   recentContactsSig = sig;
@@ -1131,8 +1154,10 @@ function paintRecentContacts() {
   if (!show) { box.innerHTML = ''; return; }
   if (!top.length) {
     box.innerHTML = '<div class="recent-contact-hint">' +
-      'Allow Call Control on your phone to see recent ' +
-      'names here.</div>';
+      (needsPerm
+        ? 'Allow Call Control on your phone to see recent ' +
+          'names here.'
+        : 'No recent calls yet.') + '</div>';
     return;
   }
   const highlight = (number) => {
@@ -1310,6 +1335,26 @@ function paintLive(title, sub, ok, filePath) {
   }
   const la = document.querySelector('#dashLiveActivity');
   if (la) la.textContent = title + (sub ? ' — ' + sub : '');
+  // v1.0.9 (rn): bottom Live Activity bar khulne par
+  // pichhli activity bhi dikhe. Ek jaisi lagatar entry
+  // dobara nahi (transfer progress spam na bane).
+  const liveList = document.querySelector('#dashLiveList');
+  if (liveList && title) {
+    const line = title + (sub ? ' — ' + sub : '');
+    if (liveList.firstElementChild?.dataset.line !== line) {
+      const row = document.createElement('div');
+      row.className = 'dash-live-row' + (ok ? '' : ' is-off');
+      row.dataset.line = line;
+      const when = new Date().toLocaleTimeString([], {
+        hour: 'numeric', minute: '2-digit' });
+      row.innerHTML = '<span class="dash-live-when">' +
+        escHtml(when) + '</span><span>' + escHtml(line) +
+        '</span>';
+      liveList.prepend(row);
+      while (liveList.children.length > 30)
+        liveList.lastElementChild.remove();
+    }
+  }
   if (isTransfer) return;
   const toast = document.querySelector('#dashToast');
   if (toast) {
@@ -3764,12 +3809,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       ? dashPeerName() + ' is offline — keep MyDesk Plus ' +
         'open on it on the same Wi-Fi.'
       : dashPeerName() + ' is not connected yet — tap ' +
-        'Connect beside ' + dashPeerName() +
+        'the link symbol beside ' + dashPeerName() +
         ', then Allow on it.');
   const needPhone = () => {
     if (state && state.connected) return false;
-    dashToast('Phone is not connected — tap Connect ' +
-      'beside the phone name, then Allow on the phone.');
+    dashToast('Phone is not connected — tap the link ' +
+      'symbol beside the phone name, then Allow on ' +
+      'the phone.');
     return true;
   };
   const relTime = (ts) => {
@@ -3829,10 +3875,14 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   function dashSelect(dev) {
     if (dev === 'phone' && !dashShowPhone()) return;
     if (dev === 'pc' && !dashShowPc()) return;
+    const changedDevice = dashDevice !== dev;
     dashDevice = dev;
     // Reselect = usi device ka Task Manager wapas (rn).
     dashTmView = 'device';
     dashSig = '';
+    if (changedDevice &&
+        typeof dashCloseAllWindows === 'function')
+      dashCloseAllWindows();
     dashPaint();
   }
   for (const [id, dev] of [['#dashDevPhone', 'phone'],
@@ -3872,12 +3922,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       dashIsWindows() ? 'showMac' : 'showPc',
       dashPeerName())();
 
-  // ---- Selected device: ek hi Connect/Disconnect toggle
-  // naam ke bagal. State sirf selected device ki; Connect
-  // sirf usi device ko request bhejta hai (rn v4.33). ----
-  $('#dashDisconnectBtn').onclick = async (e) => {
-    const btn = e.currentTarget;
-    if (dashDevice === 'pc') {
+  // ---- Link symbol = Connect/Disconnect (v1.0.9, rn):
+  // dashboard par alag Disconnect button nahi. Link click
+  // usi device ko select karke connect/disconnect karta
+  // hai; Allow flow bilkul waisa hi (selected-only). ----
+  async function dashToggleConnect(dev, btn) {
+    dashSelect(dev);
+    if (dev === 'pc') {
       if (!(state && state.pcConnected)) {
         window.__mydeskConnectDevice('pc', btn);
         return;
@@ -3895,8 +3946,17 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     }
     phoneAction('disconnect',
       'Phone disconnected',
-      'Tap Connect and Allow on your phone to reconnect');
-  };
+      'Tap the link symbol and Allow on your phone ' +
+      'to reconnect');
+  }
+  for (const [id, dev] of [['#dashPhoneLink', 'phone'],
+      ['#dashPcLink', 'pc']]) {
+    const el = $(id);
+    if (el) el.onclick = (e) => {
+      e.stopPropagation();
+      dashToggleConnect(dev, el);
+    };
+  }
 
   // ---- overlays band ----
   document.querySelectorAll('[data-dash-close]')
@@ -4389,8 +4449,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       { i: '📁', l: 'Send Files', dis: off,
         fn: dashSendFiles },
       { i: '📷', l: 'Camera', dis: off, fn: dashCamera },
-      { i: '📞', l: 'Calls', dis: off, fn: () => {
-          if (!needPhone()) setDialMode('dial'); } },
+      { i: '📞', l: 'Recent Call', dis: off, fn: () => {
+          if (needPhone()) return;
+          setDialMode('dial');
+          dashRequestPhoneContacts();
+          dashPaintFavContacts(true);
+        } },
       { i: '📋', l: 'Clipboard', dis: off,
         fn: dashOpenClipboard },
       { i: '🔔', l: 'Notifications', dis: off,
@@ -4412,6 +4476,289 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     ];
   }
 
+
+  // ======================================================
+  // v1.0.9 (rn): right section = shortcut window area.
+  // Jo shortcut click ho uski window yahin khule; koi
+  // bottom sheet/overlay top bar ko dim nahi karega.
+  // Ek samay ek hi window; band karne par home state.
+  // ======================================================
+  const dashWindowIds = ['dashNotifOverlay',
+    'dashClipOverlay', 'dashCamOverlay',
+    'dashDesktopOverlay', 'dashCallOverlay',
+    'storageModal', 'mediaSection', 'notifCard',
+    'page-browser'];
+  const dashWindowVisible = (id) => {
+    const el = document.getElementById(id);
+    if (!el || el.classList.contains('hidden')) return false;
+    // Media/Notifications disconnected par CSS se chhupe
+    // hain; unhe khula window mat mano.
+    if ((id === 'mediaSection' || id === 'notifCard') &&
+        !(state && state.connected)) return false;
+    return true;
+  };
+  function dashSyncWindowArea(openedId) {
+    if (openedId && dashWindowVisible(openedId)) {
+      for (const id of dashWindowIds) {
+        if (id === openedId) continue;
+        if (id === 'page-browser') {
+          if (dashWindowVisible(id)) showPage('home');
+        } else if (id === 'dashCallOverlay') {
+          if (dashWindowVisible(id)) setDialMode('home');
+        } else {
+          document.getElementById(id)
+            ?.classList.add('hidden');
+        }
+      }
+    }
+    const anyOpen = dashWindowIds.some(dashWindowVisible);
+    if (!anyOpen)
+      document.querySelectorAll('#dashControls .dash-ctl.on')
+        .forEach((x) => x.classList.remove('on'));
+    const home = $('#dashHomeState');
+    if (home) home.classList.toggle('hidden',
+      anyOpen || !dashShowPhone() && !dashShowPc());
+  }
+  function dashCloseAllWindows() {
+    for (const id of dashWindowIds) {
+      if (id === 'page-browser') continue;
+      document.getElementById(id)?.classList.add('hidden');
+    }
+    if (dialModeNow() !== 'home') setDialMode('home');
+    if (currentPage === 'browser') showPage('home');
+    dashSyncWindowArea(null);
+  }
+  const dashWindowObserver = new MutationObserver(
+    (records) => {
+      for (const r of records) {
+        if (r.target.id &&
+            dashWindowIds.includes(r.target.id) &&
+            dashWindowVisible(r.target.id))
+          dashSyncWindowArea(r.target.id);
+      }
+      dashSyncWindowArea(null);
+    });
+  for (const id of dashWindowIds) {
+    const el = document.getElementById(id);
+    if (el) dashWindowObserver.observe(el,
+      { attributes: true, attributeFilter: ['class'] });
+  }
+
+  // ---- Left panel width: right edge drag, Settings save ----
+  (() => {
+    const handle = $('#dashSideResize');
+    const side = $('#dashSide');
+    if (!handle || !side) return;
+    let drag = null;
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      drag = { x: e.clientX,
+        w: side.getBoundingClientRect().width };
+      handle.setPointerCapture?.(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const w = Math.min(380, Math.max(240,
+        Math.round(drag.w + e.clientX - drag.x)));
+      document.documentElement.style.setProperty(
+        '--side-w', w + 'px');
+      drag.now = w;
+    });
+    const end = () => {
+      if (!drag) return;
+      const w = drag.now || Math.round(
+        side.getBoundingClientRect().width);
+      drag = null;
+      if (Number(settings.leftPanelWidth) !== w)
+        saveSettings({ leftPanelWidth: w });
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  })();
+
+  // ---- Live Activity bottom bar: arrow toggle + drag ----
+  (() => {
+    const bar = $('#dashLiveBar');
+    const toggle = $('#dashLiveToggle');
+    const dragStrip = $('#dashLiveDrag');
+    if (!bar || !toggle) return;
+    const COLLAPSED = 46;
+    let openHeight = 240;
+    const paint = (targetH) => {
+      const h = targetH != null ? targetH
+        : bar.getBoundingClientRect().height;
+      const open = h > COLLAPSED + 20;
+      bar.classList.toggle('open', open);
+      toggle.textContent = open ? '⌄' : '⌃';
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.title = open ? 'Close Live Activity'
+        : 'Open Live Activity';
+      toggle.setAttribute('aria-label', toggle.title);
+    };
+    toggle.onclick = () => {
+      const h = bar.getBoundingClientRect().height;
+      const next = h > COLLAPSED + 20
+        ? COLLAPSED : openHeight;
+      bar.style.height = next + 'px';
+      paint(next);
+    };
+    if (dragStrip) {
+      let drag = null;
+      dragStrip.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        drag = { y: e.clientY,
+          h: bar.getBoundingClientRect().height };
+        dragStrip.setPointerCapture?.(e.pointerId);
+        bar.classList.add('dragging');
+      });
+      dragStrip.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const h = Math.min(340, Math.max(COLLAPSED,
+          Math.round(drag.h + drag.y - e.clientY)));
+        bar.style.height = h + 'px';
+        if (h > COLLAPSED + 20) openHeight = h;
+        paint();
+      });
+      const end = () => {
+        drag = null;
+        bar.classList.remove('dragging');
+        paint();
+      };
+      dragStrip.addEventListener('pointerup', end);
+      dragStrip.addEventListener('pointercancel', end);
+    }
+    paint();
+  })();
+
+  // ======================================================
+  // v1.0.9 (rn): Contacts — 10 favourite, add/remove,
+  // tap = call. Phone contacts existing API se
+  // (/api/local/contacts -> state.contacts); phone na
+  // bheje to naam+number manually add. Fake data kabhi
+  // nahi. Favourites Settings me save.
+  // ======================================================
+  const dashFavourites = () =>
+    (Array.isArray(settings.favouriteContacts)
+      ? settings.favouriteContacts : [])
+      .filter((c) => c && c.name && c.number).slice(0, 10);
+  let dashFavSig = '';
+  let dashContactsAskedAt = 0;
+  function dashRequestPhoneContacts() {
+    if (!(state && state.connected)) return;
+    const now = Date.now();
+    if (now - dashContactsAskedAt < 30000) return;
+    dashContactsAskedAt = now;
+    post('/api/local/contacts', {})
+      .then(() => pollState()).catch(() => {});
+  }
+  function dashSaveFavourites(list) {
+    saveSettings({ favouriteContacts: list.slice(0, 10) });
+    dashFavSig = '';
+    dashPaintFavContacts(true);
+  }
+  function dashAddFavourite(name, number) {
+    const msg = $('#favContactsMsg');
+    const cleanName = String(name || '').trim();
+    const cleanNumber = String(number || '')
+      .replace(/[\s()-]/g, '');
+    const digits = cleanNumber.replace(/\D/g, '');
+    if (!cleanName || digits.length < 10 ||
+        digits.length > 13) {
+      if (msg) msg.textContent =
+        'Enter a name and a valid number.';
+      return false;
+    }
+    const list = dashFavourites();
+    if (list.some((c) => String(c.number)
+        .replace(/\D/g, '').slice(-10) ===
+        digits.slice(-10))) {
+      if (msg) msg.textContent =
+        cleanName + ' is already in favourites.';
+      return false;
+    }
+    if (list.length >= 10) {
+      if (msg) msg.textContent =
+        'Favourites are full (10). Remove one first.';
+      return false;
+    }
+    if (msg) msg.textContent = '';
+    dashSaveFavourites([...list,
+      { name: cleanName, number: cleanNumber }]);
+    return true;
+  }
+  function dashPaintFavContacts(force = false) {
+    const listEl = $('#favContactsList');
+    const phoneEl = $('#phoneContactsList');
+    if (!listEl || !phoneEl) return;
+    const favs = dashFavourites();
+    const phone = ((state && state.contacts &&
+      state.contacts.contacts) || [])
+      .filter((c) => c && c.name && c.number);
+    const sig = JSON.stringify(favs) + '|' +
+      phone.map((c) => c.name + '|' + c.number).join('~');
+    if (!force && sig === dashFavSig) return;
+    dashFavSig = sig;
+    const count = $('#favContactsCount');
+    if (count) count.textContent =
+      favs.length + '/10 favourites';
+    listEl.innerHTML = favs.length ? favs.map((c, i) =>
+      `<div class="fav-row"><button type="button" ` +
+      `class="fav-call" data-fav-call="${i}" ` +
+      `title="Call ${escHtml(c.name)}">⭐ ` +
+      `${escHtml(c.name)}</button>` +
+      `<button type="button" class="fav-remove" ` +
+      `data-fav-remove="${i}" title="Remove" ` +
+      `aria-label="Remove ${escHtml(c.name)}">✕</button>` +
+      `</div>`).join('')
+      : '<div class="recent-contact-hint">No favourites ' +
+        'yet — add up to 10 below.</div>';
+    listEl.querySelectorAll('[data-fav-call]')
+      .forEach((b) => { b.onclick = () =>
+        dialNumber(favs[+b.dataset.favCall].number); });
+    listEl.querySelectorAll('[data-fav-remove]')
+      .forEach((b) => { b.onclick = () => {
+        const next = dashFavourites();
+        next.splice(+b.dataset.favRemove, 1);
+        dashSaveFavourites(next);
+      }; });
+    const favKeys = new Set(favs.map((c) =>
+      String(c.number).replace(/\D/g, '').slice(-10)));
+    const phoneShown = phone.filter((c) => !favKeys.has(
+      String(c.number).replace(/\D/g, '').slice(-10)))
+      .slice(0, 30);
+    phoneEl.innerHTML = phoneShown.length
+      ? '<div class="call-col-sub phone-contacts-head">' +
+        'From your phone — tap + to favourite</div>' +
+        phoneShown.map((c, i) =>
+          `<div class="fav-row"><span class="fav-name">` +
+          `${escHtml(c.name)}</span>` +
+          `<button type="button" class="fav-remove" ` +
+          `data-phone-add="${i}" title="Add to favourites" ` +
+          `aria-label="Add ${escHtml(c.name)} to ` +
+          `favourites">＋</button></div>`).join('')
+      : '<div class="recent-contact-hint">Phone contacts ' +
+        'will appear here when your phone sends them. ' +
+        'You can also add a favourite manually above.</div>';
+    phoneEl.querySelectorAll('[data-phone-add]')
+      .forEach((b) => { b.onclick = () => {
+        const c = phoneShown[+b.dataset.phoneAdd];
+        if (c) dashAddFavourite(c.name, c.number);
+      }; });
+  }
+  const favAddBtn = $('#favAddBtn');
+  if (favAddBtn) favAddBtn.onclick = () => {
+    const nameEl = $('#favNameInput');
+    const numEl = $('#favNumberInput');
+    if (dashAddFavourite(nameEl?.value, numEl?.value)) {
+      if (nameEl) nameEl.value = '';
+      if (numEl) numEl.value = '';
+    }
+  };
+  setInterval(() => {
+    if (dashWindowVisible('dashCallOverlay'))
+      dashPaintFavContacts();
+  }, 1500);
+
   // v1.0.5 (rn): logo click = Dashboard/home wapas.
   const logoHome = $('#dashLogoHome');
   if (logoHome) {
@@ -4421,27 +4768,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       if (g && g.getAttribute('aria-pressed') === 'true')
         g.click();
       closePhonePanels();
-      document.querySelector('#storageModal')
-        ?.classList.add('hidden');
-      setDialMode('home');
+      dashCloseAllWindows();
     };
     logoHome.onclick = goHome;
     logoHome.onkeydown = (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault(); goHome(); } };
-  }
-
-  // Ek hi toggle: disconnected = green Connect,
-  // connected = Disconnect; state selected device ki hi.
-  function paintConnectToggle(isConnected) {
-    const btn = $('#dashDisconnectBtn');
-    btn.textContent = isConnected ? 'Disconnect' : 'Connect';
-    btn.classList.toggle('is-connect', !isConnected);
-    btn.classList.toggle('is-disconnect', !!isConnected);
-    btn.disabled = false;
-    btn.setAttribute('aria-label',
-      (isConnected ? 'Disconnect ' : 'Connect ') +
-      (dashDevice === 'pc' ? dashPeerName() : 'phone'));
   }
 
   // ---- paint (state poll ke saath, sig badle tabhi) ----
@@ -4472,10 +4804,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       connected, phoneName, meta,
       state && state.pcConnected, state && state.pcPaired,
       batt, clipOn, dashTmView,
-      p.cpu, p.gpu, p.ram, p.battery,
+      p.cpu, p.gpu, p.ram, p.battery, p.charging,
       p.storageUsedGB, p.storageTotalGB,
+      p.storage_used, p.storage_total, p.storage,
       (p.processes || p.runningApps || []).length,
       pcSt.cpu, pcSt.gpu, pcSt.ram, pcSt.disk,
+      pcSt.battery, pcSt.charging, pcSt.name,
+      pcSt.storage, pcSt.storage_used, pcSt.storage_total,
       (pcSt.processes || pcSt.runningApps || []).length,
       state && state.computer && state.computer.locked,
       dashTmData && dashTmData.at].join('|');
@@ -4493,7 +4828,8 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     phoneEl.classList.toggle('hidden', !showPhone);
     pcEl.classList.toggle('hidden', !showPc);
     const pcNameEl = $('#dashPcName');
-    if (pcNameEl) pcNameEl.textContent = dashPeerName();
+    if (pcNameEl) pcNameEl.textContent =
+      (pcConn && pcSt.name) || dashPeerName();
     const peerLbl = $('#setShowPeerLabel');
     if (peerLbl) peerLbl.textContent =
       'Show ' + dashPeerName();
@@ -4519,28 +4855,89 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (pcMeta) pcMeta.textContent = pcConn
       ? 'Connected' : pcPaired ? 'Remembered · Offline'
       : 'Not connected';
-    const pcChips = $('#dashPcChips');
-    if (pcChips) pcChips.innerHTML = pcConn
-      ? '<span class="dash-chip chip-on">Online</span>'
-      : '<span class="dash-chip chip-off">Offline</span>' +
-        '<span class="dash-chip chip-off">' +
-        (pcPaired ? 'Remembered' : 'Not connected') + '</span>';
     $('#dashPhoneName').textContent = phoneName;
     $('#dashPhoneMeta').textContent = connected
-      ? 'Android Phone' : 'Android Phone · Not connected';
+      ? [p.network || 'Wi-Fi',
+          p.latencyMs > 0
+            ? Math.round(p.latencyMs) + ' ms' : '']
+          .filter(Boolean).join(' · ')
+      : 'Not connected';
     $('#dashPhoneDot').classList.toggle('off', !connected);
+    // v1.0.9 (rn): card ke neeche CPU/GPU/RAM live asal
+    // value; disconnected/missing = laal dash, stale/fake
+    // kabhi nahi. Phone GPU na aaye to dash hi rahega.
+    // Battery device symbol ke left, storage right side.
+    const statOk = (live, v) => live && v != null &&
+      Number.isFinite(Number(v)) && Number(v) >= 0;
+    const setStat = (id, live, v) => {
+      const el = $(id);
+      if (!el) return;
+      const ok = statOk(live, v);
+      el.textContent = ok
+        ? Math.min(100, Math.round(Number(v))) + '%' : '—';
+      el.classList.toggle('is-off', !ok);
+    };
+    const setBatt = (id, live, v, charging) => {
+      const el = $(id);
+      if (!el) return;
+      const ok = statOk(live, v);
+      el.textContent = ok
+        ? Math.round(Number(v)) + '%' +
+          (charging ? ' ⚡' : '') : '—%';
+      el.title = 'Battery';
+      el.classList.toggle('is-off', !ok);
+    };
+    const fmtGb = (used, total) => {
+      const u = Number(used), t = Number(total);
+      if (!(t > 0) || !(u >= 0)) return '';
+      const f = (n) => n >= 100 ? Math.round(n)
+        : Math.round(n * 10) / 10;
+      return f(u) + '/' + f(t) + ' GB';
+    };
+    const phoneStorage = connected
+      ? (fmtGb(p.storageUsedGB, p.storageTotalGB) ||
+         fmtGb(Number(p.storage_used) / 1073741824,
+           Number(p.storage_total) / 1073741824) ||
+         (p.storage || '')) : '';
+    const pcStorage = pcConn
+      ? (fmtGb(Number(pcSt.storage_used) / 1073741824,
+           Number(pcSt.storage_total) / 1073741824) ||
+         (pcSt.storage || '') ||
+         (statOk(true, pcSt.disk)
+           ? Math.round(Number(pcSt.disk)) +
+             '% used' : '')) : '';
+    const setStorage = (id, text) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = text || '— GB';
+      el.classList.toggle('is-off', !text);
+      el.title = 'Storage used / total';
+    };
+    setBatt('#dashPhoneBattery', connected, batt,
+      p.charging);
+    setStorage('#dashPhoneStorage', phoneStorage);
+    setStat('#dashPhoneCpu', connected, p.cpu);
+    setStat('#dashPhoneGpu', connected, p.gpu);
+    setStat('#dashPhoneRam', connected, p.ram);
+    setBatt('#dashPcBattery', pcConn, pcSt.battery,
+      pcSt.charging);
+    setStorage('#dashPcStorage', pcStorage);
+    setStat('#dashPcCpu', pcConn, pcSt.cpu);
+    setStat('#dashPcGpu', pcConn, pcSt.gpu);
+    setStat('#dashPcRam', pcConn, pcSt.ram);
     // rn (27 Dec 2026): link symbol connected = green,
     // disconnect = red — har card, har platform.
-    const phoneLink = $('#dashPhoneLink');
-    if (phoneLink) {
-      phoneLink.classList.toggle('link-on', connected);
-      phoneLink.classList.toggle('link-off', !connected);
-    }
-    const pcLink = $('#dashPcLink');
-    if (pcLink) {
-      pcLink.classList.toggle('link-on', pcConn);
-      pcLink.classList.toggle('link-off', !pcConn);
-    }
+    // v1.0.9: link click hi Connect/Disconnect hai.
+    const paintLink = (id, live, label) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle('link-on', live);
+      el.classList.toggle('link-off', !live);
+      el.title = (live ? 'Disconnect ' : 'Connect ') + label;
+      el.setAttribute('aria-label', el.title);
+    };
+    paintLink('#dashPhoneLink', connected, 'phone');
+    paintLink('#dashPcLink', pcConn, dashPeerName());
     const meshEl = $('#dashMeshState');
     if (noDevice) {
       meshEl.textContent = '○ No device shown';
@@ -4599,24 +4996,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         ? 'Live stats: ' + (selPc ? dashPeerName() : 'Phone')
         : 'Selected device offline';
     }
-    const activePill = $('#dashActivePill');
-    if (activePill) activePill.textContent =
-      dashDevice === 'pc'
-        ? (dashIsWindows() ? '💻 Mac' : '🖥️ PC')
-        : '📱 Phone';
-    $('#dashPhoneChips').innerHTML = connected
-      ? [batt != null
-            ? `<span class="dash-chip">🔋 ${batt}%` +
-              `${p.charging ? ' ⚡' : ''}</span>` : '',
-          `<span class="dash-chip">${escHtml(
-            p.network || 'Wi-Fi')}${
-            p.latencyMs > 0 ? ' · ' +
-              Math.round(p.latencyMs) + ' ms' : ''}</span>`,
-          '<span class="dash-chip chip-on">Online</span>']
-          .filter(Boolean).join('')
-      : '<span class="dash-chip chip-off">Offline</span>' +
-        '<span class="dash-chip chip-off">' +
-        'Tap device to connect</span>';
     const setClip = $('#setClipToggle');
     if (setClip) {
       setClip.classList.toggle('off', !clipOn);
@@ -4644,44 +5023,41 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (noDevSub) noDevSub.textContent =
       'Phone and ' + dashPeerName() + ' are both turned ' +
       'off in Settings. Turn one on to show it here.';
-    // Dono hide: right panel me saaf message, controls nahi.
+    // Dono hide: right panel me saaf message, shortcuts nahi.
     const noDevEl = $('#dashNoDevice');
     if (noDevEl) noDevEl.classList.toggle('hidden', !noDevice);
-    const activeHead = $('#dashActiveHead');
-    if (activeHead) activeHead.classList.toggle('hidden',
-      noDevice);
-    const sendRowEl = $('#dashSendRow');
-    if (sendRowEl) sendRowEl.classList.toggle('hidden',
-      noDevice);
     const controlsEl = $('#dashControls');
     if (controlsEl) controlsEl.classList.toggle('hidden',
       noDevice);
-
-
+    // v1.0.9 (rn): right section default home state —
+    // selected device summary + shortcut hint. OPPO bar /
+    // Disconnect button wala purana active-head gaya.
+    const homeIc = $('#dashHomeIc');
+    const homeName = $('#dashHomeName');
+    const homeMeta = $('#dashHomeMeta');
+    const homeHint = $('#dashHomeHint');
     if (dashDevice === 'phone') {
-      $('#dashActiveIc').textContent = '📱';
-      $('#dashActiveName').textContent = phoneName;
-      $('#dashActiveMeta').textContent = meta;
-      paintConnectToggle(connected);
-      // v4.30 (rn): Send Files + Camera bhi Call jaise
-      // icon tiles, wide text button nahi — ek hi grid.
-      $('#dashSendRow').innerHTML = '';
+      if (homeIc) homeIc.textContent = '📱';
+      if (homeName) homeName.textContent = phoneName;
+      if (homeMeta) homeMeta.textContent = meta;
     } else {
-      $('#dashActiveIc').textContent = '🖥️';
-      $('#dashActiveName').textContent = dashPeerName();
-      $('#dashActiveMeta').textContent =
-        state && state.pcConnected ? 'Connected'
-        : state && state.pcPaired ? 'Remembered · Offline'
+      if (homeIc) homeIc.textContent = '🖥️';
+      if (homeName) homeName.textContent =
+        (pcConn && pcSt.name) || dashPeerName();
+      if (homeMeta) homeMeta.textContent = pcConn
+        ? 'Connected' : pcPaired ? 'Remembered · Offline'
         : 'Not connected · Offline';
-      paintConnectToggle(!!(state && state.pcConnected));
-      $('#dashSendRow').innerHTML = '';
     }
-
-    const activeMeta = $('#dashActiveMeta');
-    const activeConn = dashDevice === 'pc'
-      ? !!(state && state.pcConnected) : connected;
-    activeMeta.classList.toggle('dev-on', activeConn);
-    activeMeta.classList.toggle('dev-off', !activeConn);
+    const homeConn = dashDevice === 'pc' ? pcConn : connected;
+    if (homeMeta) {
+      homeMeta.classList.toggle('dev-on', homeConn);
+      homeMeta.classList.toggle('dev-off', !homeConn);
+    }
+    if (homeHint) homeHint.textContent = homeConn
+      ? 'Select a shortcut on the left — it will open here.'
+      : 'Tap the link symbol beside the device name to ' +
+        'connect, then Allow on the device.';
+    dashSyncWindowArea(null);
 
     const grid = $('#dashControls');
     grid.innerHTML = '';
@@ -4696,7 +5072,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       b.disabled = !!c.dis;
       if (c.dis) b.title =
         'Connect the device first to use this';
-      b.onclick = c.fn;
+      b.onclick = () => {
+        grid.querySelectorAll('.dash-ctl.on')
+          .forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        c.fn();
+      };
       grid.appendChild(b);
     }
     dashPaintTm();

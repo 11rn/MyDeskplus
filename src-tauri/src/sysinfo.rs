@@ -598,7 +598,29 @@ fn gpu_percent() -> Option<f64> {
         }
         None
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // rn (27 Dec 2026, 1.0.9): PC GPU usage Android par
+        // nahi dikh raha tha kyunki Windows par gpu hamesha
+        // None (-1) jaata tha. Windows GPU Engine 3D counter
+        // ka asal sum; counter na mile (purana Windows /
+        // localized naam) to None = dash, fake number nahi.
+        if let Some(text) = run_capture(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "(Get-Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum",
+            ],
+            9000,
+        ) {
+            if let Ok(v) = text.trim().parse::<f64>() {
+                return Some(v.clamp(0.0, 100.0));
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         None
     }
@@ -782,6 +804,7 @@ fn app_name_from_comm(comm: &str) -> String {
 /// cannot be measured on this machine (UI shows a dash).
 pub fn task_manager(now_ms: u64) -> Value {
     let (used, total, _free) = disk_info();
+    let (battery, charging) = battery_info();
     let disk = if total > 0 {
         Some(used as f64 / total as f64 * 100.0)
     } else {
@@ -792,6 +815,12 @@ pub fn task_manager(now_ms: u64) -> Value {
         "gpu": pct_or_minus1(gpu_percent()),
         "ram": pct_or_minus1(ram_percent()),
         "disk": pct_or_minus1(disk),
+        // v1.0.9 (rn): peer device card ke battery/storage
+        // ke liye asal value; na mile to null/0 = dash.
+        "battery": battery,
+        "charging": charging,
+        "storage_used": used,
+        "storage_total": total,
         "processes": running_apps(),
         "at": now_ms,
     })

@@ -13,17 +13,17 @@
        Window sirf isi title bar ko pakad kar move hogi.
        Traffic lights left overlay rahenge, isliye left
        hissa khaali; MyDesk title exact centre mein. -->
-  <header id="appTitleBar" aria-label="MyDesk Plus title bar">
+  <header id="appTitleBar" data-tauri-drag-region aria-label="MyDesk Plus title bar">
     <!-- rn (27 Dec 2026): MYDESK PLUS upar wali line me,
          red/yellow traffic lights wali row ke beech me
          (titleBarStyle Overlay). Uske neeche wali line
          me bada logo End-to-End Encrypted pill ke LEFT
          side; pills ke beech chhota logo nahi. Logo
          click = Dashboard. Naam sirf ek hi jagah. -->
-    <div class="titlebar-row titlebar-row-top">
+    <div class="titlebar-row titlebar-row-top" data-tauri-drag-region>
       <span class="titlebar-title"><span class="titlebar-name">MYDESK PLUS</span></span>
     </div>
-    <div class="titlebar-row titlebar-row-badges">
+    <div class="titlebar-row titlebar-row-badges" data-tauri-drag-region>
       <span class="titlebar-badges"><img class="dash-logo" id="dashLogoHome" src="logo.svg"
           alt="MyDesk Plus" role="button" tabindex="0"
           title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span></span></span>
@@ -72,164 +72,67 @@
         </div>
     </div>
     <div class="dash-main" id="dashViewDash">
-      <aside class="dash-side">
+      <aside class="dash-side" id="dashSide">
         <div class="dash-sec">Connected Devices
           <span class="dash-sec-ok" id="dashMeshState"></span></div>
         <div class="dash-dev sel dev-offline" id="dashDevPhone" role="button"
           tabindex="0" aria-label="Select phone">
-          <div class="dash-dev-row"><div class="dash-dev-ic">📱</div>
-            <div class="dash-dev-txt">
-              <div class="dash-dev-nm" id="dashPhoneName">Phone</div>
-              <div class="dash-dev-mt" id="dashPhoneMeta">Android Phone</div>
-            </div><span class="dash-dev-side"><span class="dash-beam-link link-off" id="dashPhoneLink" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></span><span class="dash-dot off" id="dashPhoneDot"></span></span></div>
-          <div class="dash-chips" id="dashPhoneChips"></div>
+          <div class="dash-dev-top">
+            <div class="dash-dev-nm" id="dashPhoneName">Phone</div>
+            <span class="dash-dot off" id="dashPhoneDot"></span>
+            <button type="button" class="dash-beam-link link-off" id="dashPhoneLink"
+              title="Connect phone" aria-label="Connect phone"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></button>
+          </div>
+          <div class="dash-dev-mid">
+            <span class="dash-dev-batt is-off" id="dashPhoneBattery">—%</span>
+            <span class="dash-dev-ic">📱</span>
+            <span class="dash-dev-mt" id="dashPhoneMeta">Android Phone</span>
+            <span class="dash-dev-storage is-off" id="dashPhoneStorage">— GB</span>
+          </div>
+          <div class="dash-dev-stats">
+            <span class="dash-dev-stat">CPU <b class="is-off" id="dashPhoneCpu">—</b></span>
+            <span class="dash-dev-stat">GPU <b class="is-off" id="dashPhoneGpu">—</b></span>
+            <span class="dash-dev-stat">RAM <b class="is-off" id="dashPhoneRam">—</b></span>
+          </div>
         </div>
         <div class="dash-dev dev-offline" id="dashDevPc" role="button"
           tabindex="0" aria-label="Select Windows PC">
-          <div class="dash-dev-row"><div class="dash-dev-ic">🖥️</div>
-            <div class="dash-dev-txt">
-              <div class="dash-dev-nm" id="dashPcName">Windows PC</div>
-              <div class="dash-dev-mt" id="dashPcMeta">Not connected</div>
-            </div><span class="dash-dev-side"><span class="dash-beam-link link-off" id="dashPcLink" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></span><span class="dash-dot off" id="dashPcDot"></span></span></div>
-          <div class="dash-chips" id="dashPcChips">
-            <span class="dash-chip chip-off">Offline</span>
-            <span class="dash-chip chip-off">Not connected</span></div>
+          <div class="dash-dev-top">
+            <div class="dash-dev-nm" id="dashPcName">Windows PC</div>
+            <span class="dash-dot off" id="dashPcDot"></span>
+            <button type="button" class="dash-beam-link link-off" id="dashPcLink"
+              title="Connect Windows PC" aria-label="Connect Windows PC"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></button>
+          </div>
+          <div class="dash-dev-mid">
+            <span class="dash-dev-batt is-off" id="dashPcBattery">—%</span>
+            <span class="dash-dev-ic">🖥️</span>
+            <span class="dash-dev-mt" id="dashPcMeta">Not connected</span>
+            <span class="dash-dev-storage is-off" id="dashPcStorage">— GB</span>
+          </div>
+          <div class="dash-dev-stats">
+            <span class="dash-dev-stat">CPU <b class="is-off" id="dashPcCpu">—</b></span>
+            <span class="dash-dev-stat">GPU <b class="is-off" id="dashPcGpu">—</b></span>
+            <span class="dash-dev-stat">RAM <b class="is-off" id="dashPcRam">—</b></span>
+          </div>
         </div>
-        <!-- rn (27 Dec 2026): Auto Clipboard Sync side
-             panel se gaya, sirf Settings mein hai.
-             Task Manager left panel se
-             gaya; Live Activity bottom-attached. -->
-        <div class="dash-card dash-liveactivity">
-          <div class="dash-sec">Live Activity</div>
-          <div class="dash-tm-note" id="dashLiveActivity">Waiting for activity…</div>
-        </div>
+        <div class="dash-sec dash-shortcuts-sec">Shortcuts</div>
+        <div class="dash-grid" id="dashControls"></div>
+        <div class="dash-side-resize" id="dashSideResize" role="separator"
+          aria-orientation="vertical" aria-label="Resize left panel"
+          title="Drag to resize"></div>
       </aside>
       <section class="dash-panel">
-        <div class="dash-card dash-activehead" id="dashActiveHead">
-          <div class="dash-dev-ic big" id="dashActiveIc">📱</div>
-          <div class="dash-dev-txt">
-            <div class="dash-active-nm" id="dashActiveName">Phone</div>
-            <div class="dash-dev-mt" id="dashActiveMeta"></div>
+        <div class="dash-window-area" id="dashWindowArea">
+          <div class="dash-card dash-home-state" id="dashHomeState">
+            <div class="dash-dev-ic big" id="dashHomeIc">📱</div>
+            <div class="dash-home-nm" id="dashHomeName">Phone</div>
+            <div class="dash-dev-mt" id="dashHomeMeta">Not connected</div>
+            <div class="dash-home-hint" id="dashHomeHint">Select a shortcut on the left — it will open here.</div>
           </div>
-          <span class="dash-pill" id="dashActivePill">📱 Phone</span>
-          <button type="button" class="dash-disc dash-connect-toggle"
-            id="dashDisconnectBtn">Connect</button>
-        </div>
-        <div class="dash-card dash-nodevice hidden" id="dashNoDevice">
-          <div class="dash-active-nm">No device shown</div>
-          <div class="dash-dev-mt" id="dashNoDeviceSub">Phone and Windows PC are both turned off in Settings. Turn one on to show it here.</div>
-        </div>
-        <div class="dash-sendrow" id="dashSendRow"></div>
-        <div class="dash-grid" id="dashControls"></div>
-      </section>
-    </div>
-    <div class="dash-tools hidden" id="dashViewTools">
-      <div class="dash-tools-head">
-        <span class="dash-sec">Tools</span>
-        <span class="dash-spacer"></span>
-      </div>
-      <div class="dash-card dash-tools-note" id="dashToolsNote">
-        PDF Tool and Image Tool — Custom KB only,
-        live preview, exact size, works offline and while
-        disconnected.</div>
-<div id="toolsPanel" class="phone-panel hidden" aria-label="PDF Tool">
-  <div class="tools-head">
-    <span id="toolsIcon" class="tools-icon" aria-hidden="true"></span>
-    <span id="toolsTitle" class="image-tool-title">PDF Tool</span>
-    <button class="btn panel-close-btn" id="toolsCloseBtn" type="button" title="Close" aria-label="Close tools">✕</button>
-  </div>
-  <input id="toolsFileInput" type="file" class="hidden" accept=".pdf,application/pdf">
-  <button class="btn tools-upload" id="toolsUploadBtn" type="button">Upload PDF</button>
-  <div class="tools-size-row"><span class="tools-size hidden" id="toolsFileSize"></span><span class="tools-estimate hidden" id="toolsEstimate"></span></div>
-  <div class="tools-preview hidden" id="toolsPreviewWrap">
-    <iframe id="toolsPreview" title="File preview" scrolling="no"></iframe>
-    <div id="toolsLock" class="tools-lock hidden">
-      <div class="tools-lock-icon" aria-hidden="true">🔒</div>
-      <div class="tools-lock-title">This document is password protected.</div>
-      <div class="tools-lock-sub">Please enter the password below.</div>
-      <input id="toolsUnlockPassword" type="password" autocomplete="off" placeholder="Enter password" aria-label="PDF password">
-      <button class="btn primary" id="toolsUnlockBtn" type="button">Unlock</button>
-      <div class="tools-lock-error" id="toolsLockError"></div>
-    </div>
-  </div>
-  <!-- v4.20 (rn): PDF Tool poora UI Image Tool jaisa.
-       Sirf Custom KB box (v4.22 rn: percentage bar gaya).
-       Password wala option nahi. -->
-  <div class="tools-fields" id="toolsFields">
-    <div class="tools-action-label">Compress
-      <div class="image-compress-row"><input id="toolsTargetKb" disabled class="custom-kb-wide" type="number" value="" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
-    </div>
-  </div>
-  <button class="btn primary tools-run" disabled id="toolsRunBtn" type="button">Compress</button>
-  <div class="tools-action-label">Save format
-    <div class="tools-chip-row" id="toolsSaveFormat" role="group" aria-label="Save format"></div></div>
-  <div class="tools-status" id="toolsStatus"></div>
-  <div class="tools-save-row" id="toolsSaveRow">
-    <button class="btn tools-save-btn" id="toolsSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
-    <button class="btn tools-save-btn" id="toolsSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
-  </div>
-</div>
-<div id="imageToolPanel" class="phone-panel hidden" aria-label="Image Tool">
-  <div class="tools-head">
-    <span class="tools-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="3" y="8" width="42" height="32" rx="6" fill="#1473e6"/><circle cx="15" cy="18" r="5" fill="#facc15"/><path d="M7 38 20 24l8 8 5-6 8 12z" fill="#22c55e"/></svg></span>
-    <span class="image-tool-title">Image Tool</span>
-    <button class="btn panel-close-btn" id="imageToolCloseBtn" type="button" title="Close" aria-label="Close Image Tool">✕</button>
-  </div>
-  <input id="imageToolFileInput" type="file" class="hidden" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
-  <button class="btn tools-upload" id="imageToolUploadBtn" type="button">Upload Image</button>
-  <div class="tools-preview hidden" id="imageToolPreviewWrap"><img id="imageToolPreview" alt="Image preview"><div id="imageToolCropBox" class="image-crop-box hidden"></div></div>
-  <div class="image-crop-row hidden" id="imageToolCropRow">
-    <span class="image-crop-hint">Drag on the preview to crop</span>
-    <button class="btn image-crop-btn" id="imageToolCropBtn" type="button" disabled>Crop</button>
-    <button class="btn image-crop-btn" id="imageToolCropResetBtn" type="button" disabled>Reset</button>
-  </div>
-  <div class="tools-size-row"><span class="tools-size" id="imageToolSize"></span><span class="tools-estimate" id="imageToolAfter"></span></div>
-  <div class="tools-fields">
-    <div class="image-size-head"><span>Size</span><select id="imageToolUnit" aria-label="Size unit" disabled><option value="">Select unit</option><option value="px">Pixel px</option><option value="mm">Millimeter mm</option><option value="cm">Centimeter cm</option></select><span id="imageToolSizeState" class="image-size-state">Disable</span><button disabled id="imageToolSizeToggle" class="image-size-toggle" type="button" role="switch" aria-checked="false" aria-label="Size settings enable disable"><span class="image-size-toggle-knob"></span></button></div>
-    <div class="image-dim-row">
-      <label>Height<input id="imageToolHeight" type="number" disabled inputmode="numeric" placeholder="Height"></label>
-      <label>Width<input id="imageToolWidth" type="number" disabled inputmode="numeric" placeholder="Width"></label>
-    </div>
-    <div class="tools-action-label">DPI
-      <div class="tools-chip-row" id="imageToolDpi" role="group" aria-label="DPI">
-        <button type="button" class="tools-chip" data-value="100">100</button>
-        <button type="button" class="tools-chip" data-value="200">200</button>
-        <button type="button" class="tools-chip" data-value="300">300</button>
-        <button type="button" class="tools-chip" data-value="custom">Custom</button>
-      </div>
-      <input id="imageToolDpiCustom" type="number" class="hidden" inputmode="numeric" placeholder="Custom DPI" aria-label="Custom DPI">
-    </div>
-    <div class="tools-action-label">Compress
-      <div class="image-compress-row"><input id="imageToolCustomKb" disabled class="custom-kb-wide" type="number" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
-    </div>
-  </div>
-  <button class="btn primary tools-run" disabled id="imageToolCompressBtn" type="button">Compress</button>
-  <div class="tools-action-label">Save format
-    <div class="tools-chip-row" id="imageToolSaveFormat" role="group" aria-label="Save format">
-      <button type="button" class="tools-chip selected" data-value="jpg">JPG</button>
-      <button type="button" class="tools-chip" data-value="png">PNG</button>
-      <button type="button" class="tools-chip" data-value="pdf">PDF</button>
-    </div></div>
-  <div class="tools-status" id="imageToolStatus"></div>
-  <div class="tools-save-row">
-    <button class="btn tools-save-btn" id="imageToolSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
-    <button class="btn tools-save-btn" id="imageToolSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
-  </div>
-</div>
-    </div>
-    <div class="dash-overlay hidden" id="dashAllowOverlay" role="alertdialog" aria-label="Connect request">
-      <div class="dash-sheet dash-allow-sheet">
-        <div class="dash-sheet-head"><h2>Connect request</h2>
-          <span class="dash-spacer"></span>
-          <button type="button" class="dash-gear"
-            id="dashAllowClose" aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub" id="dashAllowText">A device wants to connect to this Mac.</div>
-        <div class="dash-sheet-btns">
-          <button type="button" class="dash-btn dash-allow-deny" id="dashAllowDenyBtn">Deny</button>
-          <button type="button" class="dash-btn dash-allow-ok" id="dashAllowBtn">Allow</button>
-        </div>
-      </div>
-    </div>
+          <div class="dash-card dash-nodevice hidden" id="dashNoDevice">
+            <div class="dash-active-nm">No device shown</div>
+            <div class="dash-dev-mt" id="dashNoDeviceSub">Phone and Windows PC are both turned off in Settings. Turn one on to show it here.</div>
+          </div>
     <div class="dash-overlay hidden" id="dashNotifOverlay">
       <div class="dash-sheet">
         <div class="dash-sheet-head"><h2>🔔 Notification History</h2>
@@ -330,7 +233,7 @@
     </div>
     <div class="dash-overlay hidden" id="dashCallOverlay">
       <div class="dash-sheet dash-dial-sheet">
-        <div class="dash-sheet-head"><h2>📞 Call</h2>
+        <div class="dash-sheet-head"><h2>📞 Recent Call</h2>
           <span class="dash-spacer"></span>
           <button type="button" class="dash-gear"
             id="dashCallClose"
@@ -369,7 +272,27 @@
             <div class="typed-number" id="typedNumberDisplay"
               title="Typed number"></div>
           </div>
-          <div class="recent-contacts hidden" id="recentContacts"></div>
+          <div class="call-top">
+            <div class="call-col call-recents-col">
+              <div class="call-col-title">Recent Calls</div>
+              <div class="recent-contacts hidden" id="recentContacts"></div>
+            </div>
+            <div class="call-col call-contacts-col">
+              <div class="call-col-title">Contacts
+                <span class="call-col-sub" id="favContactsCount"></span></div>
+              <div class="fav-contacts" id="favContactsList"></div>
+              <div class="fav-add">
+                <input id="favNameInput" type="text" placeholder="Name"
+                  autocomplete="off" aria-label="Favourite contact name">
+                <input id="favNumberInput" type="tel" placeholder="Number"
+                  autocomplete="off" inputmode="tel"
+                  aria-label="Favourite contact number">
+                <button class="btn" id="favAddBtn" type="button">Add</button>
+              </div>
+              <div class="fav-msg" id="favContactsMsg" role="status"></div>
+              <div class="phone-contacts" id="phoneContactsList"></div>
+            </div>
+          </div>
           <div class="dial-sheet" id="dialSheet">
           <div class="dialrow">
             <input id="dialNumber" class="grow" type="text"
@@ -493,11 +416,6 @@
       <button class="btn panel-close-btn" id="secondMonitorHelpClose"
         type="button" title="Close" aria-label="Close">✕</button>
     </div>
-<div class="muted pad hidden" id="homeStatus" role="status"></div>
-<input type="file" id="filePick" class="hidden" multiple>
-    <div class="dash-toast hidden" id="dashToast" role="status"></div>
-  </section>
-  <!-- BROWSER (rn: bilkul naya, simple aur modern UI) -->
   <section class="page hidden" id="page-browser">
     <div class="browser-shell">
       <div class="browser-head">
@@ -560,6 +478,134 @@
     </div>
   </section>
 
+        </div>
+        <div class="dash-livebar" id="dashLiveBar">
+          <div class="dash-livebar-drag" id="dashLiveDrag" title="Drag up or down"></div>
+          <div class="dash-livebar-head">
+            <span class="dash-sec">Live Activity</span>
+            <span class="dash-livebar-latest" id="dashLiveActivity">Waiting for activity…</span>
+            <button type="button" class="dash-livebar-arrow" id="dashLiveToggle"
+              title="Open Live Activity" aria-label="Open Live Activity"
+              aria-expanded="false">⌃</button>
+          </div>
+          <div class="dash-livebar-body" id="dashLiveBody">
+            <div class="dash-live-list" id="dashLiveList"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="dash-tools hidden" id="dashViewTools">
+      <div class="dash-tools-head">
+        <span class="dash-sec">Tools</span>
+        <span class="dash-spacer"></span>
+      </div>
+      <div class="dash-card dash-tools-note" id="dashToolsNote">
+        PDF Tool and Image Tool — Custom KB only,
+        live preview, exact size, works offline and while
+        disconnected.</div>
+<div id="toolsPanel" class="phone-panel hidden" aria-label="PDF Tool">
+  <div class="tools-head">
+    <span id="toolsIcon" class="tools-icon" aria-hidden="true"></span>
+    <span id="toolsTitle" class="image-tool-title">PDF Tool</span>
+    <button class="btn panel-close-btn" id="toolsCloseBtn" type="button" title="Close" aria-label="Close tools">✕</button>
+  </div>
+  <input id="toolsFileInput" type="file" class="hidden" accept=".pdf,application/pdf">
+  <button class="btn tools-upload" id="toolsUploadBtn" type="button">Upload PDF</button>
+  <div class="tools-size-row"><span class="tools-size hidden" id="toolsFileSize"></span><span class="tools-estimate hidden" id="toolsEstimate"></span></div>
+  <div class="tools-preview hidden" id="toolsPreviewWrap">
+    <iframe id="toolsPreview" title="File preview" scrolling="no"></iframe>
+    <div id="toolsLock" class="tools-lock hidden">
+      <div class="tools-lock-icon" aria-hidden="true">🔒</div>
+      <div class="tools-lock-title">This document is password protected.</div>
+      <div class="tools-lock-sub">Please enter the password below.</div>
+      <input id="toolsUnlockPassword" type="password" autocomplete="off" placeholder="Enter password" aria-label="PDF password">
+      <button class="btn primary" id="toolsUnlockBtn" type="button">Unlock</button>
+      <div class="tools-lock-error" id="toolsLockError"></div>
+    </div>
+  </div>
+  <!-- v4.20 (rn): PDF Tool poora UI Image Tool jaisa.
+       Sirf Custom KB box (v4.22 rn: percentage bar gaya).
+       Password wala option nahi. -->
+  <div class="tools-fields" id="toolsFields">
+    <div class="tools-action-label">Compress
+      <div class="image-compress-row"><input id="toolsTargetKb" disabled class="custom-kb-wide" type="number" value="" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
+    </div>
+  </div>
+  <button class="btn primary tools-run" disabled id="toolsRunBtn" type="button">Compress</button>
+  <div class="tools-action-label">Save format
+    <div class="tools-chip-row" id="toolsSaveFormat" role="group" aria-label="Save format"></div></div>
+  <div class="tools-status" id="toolsStatus"></div>
+  <div class="tools-save-row" id="toolsSaveRow">
+    <button class="btn tools-save-btn" id="toolsSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
+    <button class="btn tools-save-btn" id="toolsSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+  </div>
+</div>
+<div id="imageToolPanel" class="phone-panel hidden" aria-label="Image Tool">
+  <div class="tools-head">
+    <span class="tools-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="3" y="8" width="42" height="32" rx="6" fill="#1473e6"/><circle cx="15" cy="18" r="5" fill="#facc15"/><path d="M7 38 20 24l8 8 5-6 8 12z" fill="#22c55e"/></svg></span>
+    <span class="image-tool-title">Image Tool</span>
+    <button class="btn panel-close-btn" id="imageToolCloseBtn" type="button" title="Close" aria-label="Close Image Tool">✕</button>
+  </div>
+  <input id="imageToolFileInput" type="file" class="hidden" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+  <button class="btn tools-upload" id="imageToolUploadBtn" type="button">Upload Image</button>
+  <div class="tools-preview hidden" id="imageToolPreviewWrap"><img id="imageToolPreview" alt="Image preview"><div id="imageToolCropBox" class="image-crop-box hidden"></div></div>
+  <div class="image-crop-row hidden" id="imageToolCropRow">
+    <span class="image-crop-hint">Drag on the preview to crop</span>
+    <button class="btn image-crop-btn" id="imageToolCropBtn" type="button" disabled>Crop</button>
+    <button class="btn image-crop-btn" id="imageToolCropResetBtn" type="button" disabled>Reset</button>
+  </div>
+  <div class="tools-size-row"><span class="tools-size" id="imageToolSize"></span><span class="tools-estimate" id="imageToolAfter"></span></div>
+  <div class="tools-fields">
+    <div class="image-size-head"><span>Size</span><select id="imageToolUnit" aria-label="Size unit" disabled><option value="">Select unit</option><option value="px">Pixel px</option><option value="mm">Millimeter mm</option><option value="cm">Centimeter cm</option></select><span id="imageToolSizeState" class="image-size-state">Disable</span><button disabled id="imageToolSizeToggle" class="image-size-toggle" type="button" role="switch" aria-checked="false" aria-label="Size settings enable disable"><span class="image-size-toggle-knob"></span></button></div>
+    <div class="image-dim-row">
+      <label>Height<input id="imageToolHeight" type="number" disabled inputmode="numeric" placeholder="Height"></label>
+      <label>Width<input id="imageToolWidth" type="number" disabled inputmode="numeric" placeholder="Width"></label>
+    </div>
+    <div class="tools-action-label">DPI
+      <div class="tools-chip-row" id="imageToolDpi" role="group" aria-label="DPI">
+        <button type="button" class="tools-chip" data-value="100">100</button>
+        <button type="button" class="tools-chip" data-value="200">200</button>
+        <button type="button" class="tools-chip" data-value="300">300</button>
+        <button type="button" class="tools-chip" data-value="custom">Custom</button>
+      </div>
+      <input id="imageToolDpiCustom" type="number" class="hidden" inputmode="numeric" placeholder="Custom DPI" aria-label="Custom DPI">
+    </div>
+    <div class="tools-action-label">Compress
+      <div class="image-compress-row"><input id="imageToolCustomKb" disabled class="custom-kb-wide" type="number" inputmode="numeric" placeholder="Custom" aria-label="Custom KB"><span>KB</span></div>
+    </div>
+  </div>
+  <button class="btn primary tools-run" disabled id="imageToolCompressBtn" type="button">Compress</button>
+  <div class="tools-action-label">Save format
+    <div class="tools-chip-row" id="imageToolSaveFormat" role="group" aria-label="Save format">
+      <button type="button" class="tools-chip selected" data-value="jpg">JPG</button>
+      <button type="button" class="tools-chip" data-value="png">PNG</button>
+      <button type="button" class="tools-chip" data-value="pdf">PDF</button>
+    </div></div>
+  <div class="tools-status" id="imageToolStatus"></div>
+  <div class="tools-save-row">
+    <button class="btn tools-save-btn" id="imageToolSaveMacBtn" type="button" disabled><span class="save-sym" aria-hidden="true">💻</span> Save to Mac</button>
+    <button class="btn tools-save-btn" id="imageToolSavePhoneBtn" type="button" disabled><span class="save-sym" aria-hidden="true">📱</span> Save to Phone</button>
+  </div>
+</div>
+    </div>
+    <div class="dash-overlay hidden" id="dashAllowOverlay" role="alertdialog" aria-label="Connect request">
+      <div class="dash-sheet dash-allow-sheet">
+        <div class="dash-sheet-head"><h2>Connect request</h2>
+          <span class="dash-spacer"></span>
+          <button type="button" class="dash-gear"
+            id="dashAllowClose" aria-label="Close">✕</button></div>
+        <div class="dash-sheet-sub" id="dashAllowText">A device wants to connect to this Mac.</div>
+        <div class="dash-sheet-btns">
+          <button type="button" class="dash-btn dash-allow-deny" id="dashAllowDenyBtn">Deny</button>
+          <button type="button" class="dash-btn dash-allow-ok" id="dashAllowBtn">Allow</button>
+        </div>
+      </div>
+    </div>
+<div class="muted pad hidden" id="homeStatus" role="status"></div>
+<input type="file" id="filePick" class="hidden" multiple>
+    <div class="dash-toast hidden" id="dashToast" role="status"></div>
+  </section>
+  <!-- BROWSER (rn: bilkul naya, simple aur modern UI) -->
   <!-- SETTINGS -->
   <section class="page hidden" id="page-settings">
     <div class="card">
