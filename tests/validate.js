@@ -520,5 +520,14 @@ check('Latency lite ping + keep-alive + nodelay (rn, 1.0.9)', (() => {
     hub.includes('/api/ping?lite=1');
 })());
 
+check('Mac menu bar own live stats + speed (rn, 1.0.9)', (() => {
+  const lib = read('src-tauri/src/lib.rs');
+  const sys = read('src-tauri/src/sysinfo.rs');
+  return lib.includes('mydesk-stats') &&
+    lib.includes('menu_bar_title') &&
+    sys.includes('netstat') &&
+    read('src-tauri/Cargo.toml').includes('tray-icon');
+})());
+
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);

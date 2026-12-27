@@ -983,3 +983,97 @@ pub fn dir_size(path: &Path) -> u64 {
     }
     total
 }
+
+/// rn (27 Dec 2026, 1.0.9): Mac menu bar me live stats —
+/// CPU/GPU/RAM/Disk % + internet download/upload speed.
+/// Compact format (notch/jagah kam): "C12% G- R70% D53%
+/// v1.2M ^340K" jahan v=download, ^ = upload, M=MB/s,
+/// K=KB/s. Speed asal interface bytes ke delta se; value
+/// na mile to dash, fake number kabhi nahi.
+#[cfg(target_os = "macos")]
+pub fn menu_bar_title() -> String {
+    fn pct(v: Option<f64>) -> String {
+        match v {
+            Some(x) if x.is_finite() => {
+                format!("{}%", x.round().clamp(0.0, 100.0) as i64)
+            }
+            _ => "-".to_string(),
+        }
+    }
+    fn speed(bps: Option<f64>) -> String {
+        match bps {
+            Some(v) if v >= 1_000_000.0 => {
+                format!("{:.1}M", v / 1_000_000.0)
+            }
+            Some(v) if v >= 1_000.0 => {
+                format!("{}K", (v / 1_000.0).round() as i64)
+            }
+            Some(_) => "0K".to_string(),
+            None => "-".to_string(),
+        }
+    }
+    // Interface bytes (en* = Wi-Fi/Ethernet), netstat se.
+    fn net_bytes() -> Option<(u64, u64)> {
+        let text = run_capture("netstat", &["-ibn"], 4000)?;
+        let mut seen: Vec<String> = Vec::new();
+        let (mut rx, mut tx) = (0u64, 0u64);
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 10 || !f[0].starts_with("en") {
+                continue;
+            }
+            if seen.iter().any(|n| n == f[0]) {
+                continue;
+            }
+            // <Link#..> wali row me Ibytes/Obytes hote hain.
+            if let (Ok(i), Ok(o)) =
+                (f[6].parse::<u64>(), f[9].parse::<u64>())
+            {
+                seen.push(f[0].to_string());
+                rx += i;
+                tx += o;
+            }
+        }
+        if seen.is_empty() { None } else { Some((rx, tx)) }
+    }
+    static PREV: std::sync::Mutex<Option<(u64, u64, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
+    let (down, up) = match net_bytes() {
+        Some((rx, tx)) => {
+            let now = std::time::Instant::now();
+            let mut prev = PREV.lock().unwrap();
+            let out = match *prev {
+                Some((prx, ptx, at)) => {
+                    let secs = now.duration_since(at).as_secs_f64();
+                    if secs > 0.2 {
+                        (
+                            Some(rx.saturating_sub(prx) as f64 / secs),
+                            Some(tx.saturating_sub(ptx) as f64 / secs),
+                        )
+                    } else {
+                        (None, None)
+                    }
+                }
+                None => (None, None),
+            };
+            *prev = Some((rx, tx, now));
+            out
+        }
+        None => (None, None),
+    };
+    let (used, total, _free) = disk_info();
+    let disk = if total > 0 {
+        Some(used as f64 / total as f64 * 100.0)
+    } else {
+        None
+    };
+    format!(
+        "C{} G{} R{} D{} \u{2193}{} \u{2191}{}",
+        pct(cpu_percent()),
+        pct(gpu_percent()),
+        pct(ram_percent()),
+        pct(disk),
+        speed(down),
+        speed(up)
+    )
+}

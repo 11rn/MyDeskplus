@@ -254,6 +254,43 @@ pub fn run() {
                     }
                 });
             }
+            // rn (27 Dec 2026, 1.0.9): Mac menu bar me live
+            // stats (CPU/GPU/RAM/Disk % + download/upload).
+            // Compact tray title, har 2 second update, window
+            // hide ho tab bhi dikhe, click par window khule.
+            // Windows tray me aisa text nahi hota — wahan nahi.
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::tray::{MouseButton, MouseButtonState,
+                    TrayIconBuilder, TrayIconEvent};
+                let tray = TrayIconBuilder::with_id("mydesk-stats")
+                    .title("MyDesk")
+                    .tooltip("MyDesk Plus")
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(window) =
+                                app.get_webview_window("main")
+                            {
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                    })
+                    .build(app)?;
+                std::thread::spawn(move || loop {
+                    let title = sysinfo::menu_bar_title();
+                    let _ = tray.set_title(Some(title.as_str()));
+                    std::thread::sleep(
+                        std::time::Duration::from_secs(2));
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
