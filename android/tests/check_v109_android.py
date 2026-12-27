@@ -326,6 +326,18 @@ check("Files category me duplicate search nahi",
       and 'remote("search")' not in tools)
 check("results screen me dusra search bar nahi",
       "queryBox" not in remote)
+check("encrypted pill patla, text saaf",
+      "LinearLayout.LayoutParams(-2, dp(24))" in main
+      and "setPadding(dp(10), dp(2), dp(10), dp(2))"
+          in main
+      and "includeFontPadding = false" in main
+      and '11f, GREEN, true' in main)
+check("universal search bagal me waisa hi",
+      'hint = "Universal Search"' in main
+      and "setPadding(dp(12), dp(7), dp(12), dp(7))"
+          in main
+      and "LinearLayout.LayoutParams(0, -2, 1f)"
+          in main)
 check("browser par search row bhi hide",
       "encryptedSearchRow?.visibility = chromeVis"
           in main)
@@ -341,11 +353,54 @@ check("Temp/Save active mode green",
           in browser
       and '"#16A34A"' in browser
       and "paintModeSwitch" in browser)
+# Temp/Save sirf Browser khula ho tab dikhe (rn):
+# band hote hi GONE, khulte hi VISIBLE, repaint/
+# rebuild bahar use wapas nahi la sakta, aur
+# BrowserSection ke bahar koi Temp switch nahi.
+check("Temp/Save browserOpen gate",
+      "private var browserOpen = false" in browser
+      and "btn.visibility = if (browserOpen) View.VISIBLE"
+          in browser)
+check("Temp/Save band hote hi GONE",
+      "browserOpen = false" in browser
+      and "modeSwitchBtn?.visibility = View.GONE"
+          in browser)
+check("Temp/Save khulte hi VISIBLE",
+      "browserOpen = true" in browser
+      and browser.index("browserOpen = true")
+          < browser.index("paintModeSwitch()",
+              browser.index("fun onBrowserOpened")))
+check("Temp/Save bante hi gate se band",
+      "visibility = if (browserOpen) View.VISIBLE"
+          in browser)
+others = [f for f in SRC.glob("*.kt")
+          if f.name != "BrowserSection.kt"]
+check("Temp switch Browser ke bahar kahin nahi",
+      all('"Temp"' not in f.read_text()
+          and "modeSwitch" not in f.read_text()
+          for f in others))
 check("purana Temp/Save design kahin nahi",
       'row("Temp / Save"' not in browser
       and "paintModeButtons" not in browser
       and "tempBtn" not in browser
       and "saveBtn" not in browser)
+
+# 17. Title bar patla (rn): poore upar wale bar ki
+# height kam, naam 20sp bold saaf/kata nahi
+check("title bar padding patla",
+      "setPadding(dp(16), dp(6), dp(16), dp(4))" in main
+      and "setPadding(dp(16), dp(14), dp(16), dp(8))"
+          not in main)
+check("title bar logo chhota",
+      "LinearLayout.LayoutParams(dp(40), dp(40))" in main)
+check("title naam saaf 20sp bold kata nahi",
+      'label("MyDesk Plus by RN", 20f, INK, true)' in main
+      and main.count("ellipsize = null") >= 2)
+check("title tagline+pill compact",
+      'label("Phone + Computer + PC, One Desk", 10f, MUTED)'
+          in main
+      and "setPadding(dp(8), dp(1), dp(8), dp(1))" in main
+      and ".apply { topMargin = dp(2) }" in main)
 
 print()
 if fails:

@@ -4413,12 +4413,16 @@ body.browser-open #appTitleBar .titlebar-title{
 
 /* Temp/Save switch (rn, 1.0.9): alag button nahi, ek
    hi chhota switch naam ke neeche right corner me.
-   Ek tap Temp, dusra tap Save; chalu hissa green. */
+   Ek tap Temp, dusra tap Save; chalu hissa green.
+   Sirf Browser khula ho tab dikhe (body.browser-open
+   showPage/moveBrowserBar lagata hai); Browser band/
+   Dashboard/Settings/Tools par gayab. */
 #tempSaveBtn{position:absolute;right:14px;top:17px;
-  z-index:5;display:inline-flex;align-items:stretch;
+  z-index:5;display:none;align-items:stretch;
   padding:1px;gap:0;border:1px solid var(--border);
   border-radius:999px;background:var(--tile);
   cursor:pointer;line-height:1}
+body.browser-open #tempSaveBtn{display:inline-flex}
 .temp-save-side{font-size:9.5px;font-weight:700;
   color:var(--muted);padding:1px 7px;border-radius:999px}
 #tempSaveBtn.temp-on .temp-side,
@@ -4602,3 +4606,64 @@ body.light .titlebar-search{
 body.light .titlebar-search input{color:#17203A}
 @media (max-width:760px){
   #titlebarDeviceBadge{display:none}}
+
+/* End-to-End Encrypted bar patla (rn, 1.0.9): height
+   kam, text size wahi taaki saaf padha jaye. Bagal
+   wala Universal Search bilkul waisa hi. */
+.titlebar-badge-e2ee{padding:2px 9px;line-height:1.2}
+
+/* Poora title bar patla (rn, 1.0.9): upar wali row
+   (MyDesk Plus by RN + Temp/Save) 32->28px aur
+   End-to-End Encrypted wali poori row 42->32px,
+   kul 74->60px. Sirf pill nahi, dono row kam hui.
+   Text size lagbhag wahi (naam 12.5px, switch 9.5px,
+   tab/search 12px) taaki saaf padha jaye; logo,
+   voice button aur tab padding hi chhote hue, isliye
+   Universal Search bagal me aur tab/stats bina
+   takraaye 32px row me fit hain. */
+#appTitleBar{flex:0 0 60px;height:60px}
+.titlebar-row-top{flex:0 0 28px;height:28px}
+.titlebar-row-badges{flex:0 0 32px;height:32px;
+  padding:0 14px;gap:10px}
+.titlebar-badges{gap:7px}
+.titlebar-badges .dash-logo{width:28px;height:28px;
+  border-radius:8px}
+.titlebar-badge{padding:3px 9px}
+.titlebar-badge-e2ee{padding:2px 9px}
+.titlebar-search{padding:3px 11px}
+.titlebar-stat{padding:3px 8px}
+.titlebar-nav .dash-tabs{padding:2px}
+.titlebar-nav .dash-tab{padding:4px 9px}
+.voice-cmd-btn{width:28px;height:28px}
+.voice-cmd-btn svg{width:16px;height:16px}
+@media (max-width:860px){
+  .titlebar-nav .dash-tab{padding:4px 6px;font-size:11px}}
+/* Naam hamesha "MyDesk Plus by RN" right corner me
+   saaf dikhe. Browser band ho to row ke beech me;
+   Browser khula ho to bhi naam upar dikhe aur
+   Temp/Save ek hi switch sirf Browser me uske theek
+   neeche — browser bar naam/switch wale hisse se
+   pehle rukti hai, takraav nahi. */
+#appTitleBar .titlebar-title{right:14px;font-size:12.5px;
+  line-height:1.05}
+body:not(.browser-open) #appTitleBar .titlebar-title{
+  top:50%;transform:translateY(-50%)}
+body.browser-open #appTitleBar .titlebar-title{
+  display:flex;top:0;transform:none}
+#tempSaveBtn{top:14px;right:14px;padding:0}
+.temp-save-side{padding:1px 7px;line-height:1}
+body.browser-open #titlebarBrowser{right:150px;
+  height:24px}
+#titlebarBrowser .browser-bar{height:24px;padding:1px 4px}
+#titlebarBrowser .browser-icon{width:22px;height:22px;
+  flex:0 0 22px}
+#titlebarBrowser .browser-engine-select{
+  padding:2px 20px 2px 8px}
+#titlebarBrowser .browser-go{padding:3px 12px}
+#titlebarBrowser .browser-link{padding:3px 7px}
+#titlebarBrowser #browserFullscreenBtn{width:24px;
+  height:24px;line-height:24px}
+#titlebarBrowser #browserCloseBtn{width:24px!important;
+  height:24px!important;min-width:24px!important}
+/* Allow overlay naye 60px title bar ke theek neeche. */
+#dashAllowOverlay{top:60px!important}

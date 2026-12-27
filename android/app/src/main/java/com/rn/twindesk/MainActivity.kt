@@ -330,15 +330,17 @@ open class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
         }
-        // Header
+        // Header / title bar patla (rn): poore upar
+        // wale bar ki height kam — padding aur logo
+        // chhote, naam waisa hi bada/saaf (neeche).
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(8))
+            setPadding(dp(16), dp(6), dp(16), dp(4))
         }
         headerLogo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             contentDescription = "MyDesk Plus logo"
-            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         }
         header.addView(headerLogo)
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -364,22 +366,30 @@ open class MainActivity : Activity() {
         // Title bar ka naam exact (rn sudhaar):
         // "MyDesk Plus by RN" — Browser screen par
         // header hi hide rehta hai, naam wahan nahi.
+        // Naam saaf (rn): 20sp bold waisa hi, kata
+        // nahi; sirf font padding hataya taaki bar
+        // patla ho, akshar chhote nahi hue.
         titleRow.addView(label("MyDesk Plus by RN", 20f, INK, true).apply {
             maxLines = 1
+            ellipsize = null
+            includeFontPadding = false
             gravity = Gravity.END
             textAlignment = View.TEXT_ALIGNMENT_VIEW_END
         })
         titles.addView(titleRow)
-        titles.addView(label("Phone + Computer + PC, One Desk", 11f, MUTED).apply {
-            maxLines = 2
+        titles.addView(label("Phone + Computer + PC, One Desk", 10f, MUTED).apply {
+            maxLines = 1
+            ellipsize = null
+            includeFontPadding = false
         })
         connPill = label("○ 1 Mac + 1 PC", 10f, MUTED, true).apply {
             background = rounded(AppTheme.pillBg(this@MainActivity), 20,
                 AppTheme.stroke(this@MainActivity))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setPadding(dp(8), dp(1), dp(8), dp(1))
             maxLines = 1
+            includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { topMargin = dp(4) }
+                .apply { topMargin = dp(2) }
         }
         titles.addView(connPill)
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -390,14 +400,20 @@ open class MainActivity : Activity() {
         // Files category me duplicate search nahi hai;
         // yahin type karke Search dabane par results
         // khulte hain (Phone + connected Mac/PC).
+        // Encrypted pill patla (rn): height kam,
+        // text bada/saaf, kata nahi. Bagal wala
+        // Universal Search waisa hi rehta hai.
         val encryptedPill = label(
             "\uD83D\uDD12 End-to-End Encrypted",
-            10f, GREEN, true).apply {
+            11f, GREEN, true).apply {
             maxLines = 1
+            ellipsize = null
+            includeFontPadding = false
+            gravity = Gravity.CENTER
             background = rounded(
                 AppTheme.pillBg(this@MainActivity), 20,
                 GREEN)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
             contentDescription = "End-to-End Encrypted"
         }
         val universalSearchBox = EditText(this).apply {
@@ -442,7 +458,7 @@ open class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(2), dp(16), dp(8))
             addView(encryptedPill,
-                LinearLayout.LayoutParams(-2, -2))
+                LinearLayout.LayoutParams(-2, dp(24)))
             addView(universalSearchBox,
                 LinearLayout.LayoutParams(0, -2, 1f)
                     .apply { leftMargin = dp(8) })

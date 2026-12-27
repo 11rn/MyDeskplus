@@ -235,6 +235,10 @@ class BrowserSection(
     private lateinit var backBtn: Button
     private lateinit var fwdBtn: Button
     private var modeSwitchBtn: Button? = null
+    // Temp/Save switch sirf Browser khula ho tab
+    // dikhe (rn) — Browser band hote hi GONE,
+    // bahar (Dashboard/Settings/category) kahin nahi.
+    private var browserOpen = false
     private var sendBtn: Button? = null
     private var sendTabBtn: Button? = null
     private var bookmarkBtn: Button? = null
@@ -291,6 +295,8 @@ class BrowserSection(
      */
     private fun paintModeSwitch() {
         val btn = modeSwitchBtn ?: return
+        btn.visibility = if (browserOpen) View.VISIBLE
+            else View.GONE
         val temp = isTempMode()
         btn.text = if (temp) "Temp" else "Save"
         btn.setTextColor(Color.WHITE)
@@ -371,6 +377,8 @@ class BrowserSection(
      * kahin nahi hai. Temp ho to data delete.
      */
     fun onBrowserClosed() {
+        browserOpen = false
+        modeSwitchBtn?.visibility = View.GONE
         deepSeekPanel?.visibility = View.GONE
         try { deepSeekWeb?.onPause() }
         catch (_: Exception) {}
@@ -380,6 +388,7 @@ class BrowserSection(
 
     /** Browser dobara khula: tabs na hon (Temp clear ke baad) to fresh tab. */
     fun onBrowserOpened() {
+        browserOpen = true
         // Follow app me app theme badla ho (ya browser
         // mode alag ho) to chrome naye rang me bane.
         if (rootView != null &&
@@ -389,6 +398,7 @@ class BrowserSection(
         paintPdfButton()
         refreshConnected()
         paintDeepSeekVisibility()
+        paintModeSwitch()
         if (::host.isInitialized && tabs.isEmpty()) {
             openTab(HOME_URL)
         } else if (tabs.isNotEmpty()) {
@@ -4169,6 +4179,8 @@ class BrowserSection(
             setPadding(dp(12), dp(6), dp(12), dp(6))
             layoutParams =
                 LinearLayout.LayoutParams(-2, -2)
+            visibility = if (browserOpen) View.VISIBLE
+                else View.GONE
             setOnClickListener {
                 setTempMode(!isTempMode())
             }
