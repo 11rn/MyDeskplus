@@ -1309,10 +1309,33 @@ class SyncService : Service() {
         }
     }
 
+    @Volatile private var lastBrowserTabLaunchUrl = ""
+    @Volatile private var lastBrowserTabLaunchAt = 0L
+
     private fun commandLoop() {
         while (syncRunning.get()) {
             try {
                 val commands = Hub.pollCommandsLong(this, "phone", 20_000L)
+                // Desktop se tab aaya ho aur app saamne
+                // na ho to Browser ke liye app kholo;
+                // MainActivity page kholkar ack karega.
+                // Background start block ho jaye to tab
+                // queue me rehta hai (ack nahi gaya),
+                // app khulte hi khul jayega.
+                val pendingTab = AppState.peekBrowserTab()
+                if (pendingTab != null &&
+                        !AppState.uiVisible) {
+                    val now = System.currentTimeMillis()
+                    if (pendingTab.second !=
+                            lastBrowserTabLaunchUrl ||
+                            now - lastBrowserTabLaunchAt >
+                            15_000L) {
+                        lastBrowserTabLaunchUrl =
+                            pendingTab.second
+                        lastBrowserTabLaunchAt = now
+                        openMainActivity("open_browser_tab")
+                    }
+                }
                 if (commands.isEmpty()) {
                     sleepInterruptibly(100L)
                     continue

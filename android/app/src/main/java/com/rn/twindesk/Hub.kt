@@ -875,6 +875,11 @@ object Hub {
                 connectTimeoutMs = if (BtLink.connected) 1500 else 4000,
                 readTimeoutMs = if (BtLink.connected) 2000 else 4000)
             val obj = resp.json()
+            // Send Tab: ping response me queued tab bhi
+            // aa sakta hai (browserTabUrl) — queue karo,
+            // MainActivity Browser me kholkar ack karega.
+            AppState.offerBrowserTab(
+                "mac", obj.optString("browserTabUrl"))
             val name = obj.optString("name").ifBlank { "Computer" }
             val mac = obj.optString("mac")
             if (mac.isNotBlank()) {
@@ -925,6 +930,94 @@ object Hub {
             Result.Ok
         } catch (e: Exception) {
             Result.Err(e.message ?: "Could not send clipboard to the computer.")
+        }
+    }
+
+    // ------------------------------------------------------- browser tab
+    // Send Tab contract (1.0.9): desktop hub par
+    // POST /api/browser/open-tab {"url":"..."} wahi
+    // X-Auth auth ke saath jo baaki hub use karta hai.
+    // Phone par tab mile (browserTabUrl) to Browser me
+    // kholkar POST /api/browser/tab-ack {"url":"..."} —
+    // jawab me agla queued tab (browserTabUrl) aa sakta
+    // hai, wo bhi queue ho jata hai.
+
+    private fun validTabUrl(url: String): Boolean {
+        val clean = url.trim()
+        return clean.startsWith("http://", true) ||
+            clean.startsWith("https://", true)
+    }
+
+    /** Current tab/link Mac (primary slot) ko bhejo. */
+    fun sendBrowserTab(ctx: Context, url: String): Result {
+        if (!validTabUrl(url)) return Result.Err(
+            "Only an http/https page can be sent as a tab.")
+        return try {
+            request(ctx, "POST", "/api/browser/open-tab",
+                JSONObject().put("url", url.trim())
+                    .toString().toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 4000,
+                readTimeoutMs = 8000)
+            Result.Ok
+        } catch (e: Exception) {
+            Result.Err(e.message
+                ?: "Tab could not be sent to the computer.")
+        }
+    }
+
+    /** Current tab/link Windows PC slot ko bhejo. */
+    fun sendBrowserTabTo(host: String, port: Int,
+                         code: String, url: String): Result {
+        if (!validTabUrl(url)) return Result.Err(
+            "Only an http/https page can be sent as a tab.")
+        return try {
+            httpAt(host, port, code, "POST",
+                "/api/browser/open-tab",
+                JSONObject().put("url", url.trim())
+                    .toString().toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 4000,
+                readTimeoutMs = 8000)
+            Result.Ok
+        } catch (e: Exception) {
+            Result.Err(e.message
+                ?: "Tab could not be sent to the computer.")
+        }
+    }
+
+    /** Mac ka queued tab khul gaya — ack; agla tab queue. */
+    fun ackBrowserTab(ctx: Context, url: String): Boolean {
+        return try {
+            val obj = request(ctx, "POST",
+                "/api/browser/tab-ack",
+                JSONObject().put("url", url.trim())
+                    .toString().toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 4000,
+                readTimeoutMs = 8000).json()
+            AppState.offerBrowserTab(
+                "mac", obj.optString("browserTabUrl"))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "ackBrowserTab failed: ${e.message}")
+            false
+        }
+    }
+
+    /** PC ka queued tab khul gaya — ack; agla tab queue. */
+    fun ackBrowserTabTo(host: String, port: Int,
+                        code: String, url: String): Boolean {
+        return try {
+            val obj = httpAt(host, port, code, "POST",
+                "/api/browser/tab-ack",
+                JSONObject().put("url", url.trim())
+                    .toString().toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 4000,
+                readTimeoutMs = 8000).json()
+            AppState.offerBrowserTab(
+                "pc", obj.optString("browserTabUrl"))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "ackBrowserTabTo failed: ${e.message}")
+            false
         }
     }
 
@@ -1018,6 +1111,8 @@ object Hub {
             val obj = request(ctx, "GET", path,
                 connectTimeoutMs = 5000,
                 readTimeoutMs = (wait + 10000).toInt()).json()
+            AppState.offerBrowserTab(
+                "mac", obj.optString("browserTabUrl"))
             val items = commandItems(ctx, obj)
             items.mapNotNull { item ->
                 val action = item.optString("action")
@@ -1157,8 +1252,12 @@ object Hub {
             if (!payload.has("ts")) payload.put("ts", nowSeconds())
             val deviceId = hmacHex(key(ctx), "device:${payload.optString("name")}")
                 .substring(0, 32)
-            postEnc(ctx, "/api/device", payload,
+            val resp = postEnc(ctx, "/api/device", payload,
                 JSONObject().put("id", deviceId).put("deviceId", deviceId))
+            try {
+                AppState.offerBrowserTab("mac",
+                    resp.json().optString("browserTabUrl"))
+            } catch (_: Exception) {}
             true
         } catch (e: Exception) {
             Log.w(TAG, "reportDevice failed: ${e.message}")
@@ -2227,6 +2326,8 @@ object Hub {
                 "/api/commands?target=phone&wait=$wait",
                 connectTimeoutMs = 4000,
                 readTimeoutMs = (wait + 6000).toInt()).json()
+            AppState.offerBrowserTab(
+                "pc", obj.optString("browserTabUrl"))
             val key = keyForCode(code)
             val wrapped = obj.optString("enc")
             val array: JSONArray? = when {

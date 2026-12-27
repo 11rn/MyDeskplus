@@ -8,7 +8,10 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
+import android.app.AlertDialog
+import android.widget.Button
 import android.widget.ImageView
+import android.widget.Toast
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -80,6 +83,80 @@ class ToolsHubActivity : Activity() {
             })
         }
 
+    // Voice (v1.0.9): Tools par bhi mic + AI Chat.
+    // Screen/search/tab command MainActivity ko
+    // voice_command extra se jaata hai; PDF/Image
+    // tool yahin khulta hai.
+    private var speechVoice: SpeechVoice? = null
+
+    private fun startVoice() {
+        if (speechVoice == null) {
+            speechVoice = SpeechVoice(this,
+                onHeard = { heard ->
+                    val cmd = heard.firstNotNullOfOrNull {
+                        parseVoiceCommand(it) }
+                    if (cmd == null) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Voice control")
+                            .setMessage(
+                                voiceUnknownMessage(
+                                    heard.firstOrNull()
+                                        .orEmpty()))
+                            .setPositiveButton("OK", null)
+                            .show()
+                    } else when (cmd.kind) {
+                        VoiceKind.TOOLS -> Toast.makeText(
+                            this, "Tools khula hai",
+                            Toast.LENGTH_SHORT).show()
+                        VoiceKind.PDF_TOOL ->
+                            startActivity(Intent(this,
+                                ToolsActivity::class.java)
+                                .putExtra("mode", "pdf"))
+                        VoiceKind.IMAGE_TOOL ->
+                            startActivity(Intent(this,
+                                ImageToolActivity::class.java))
+                        VoiceKind.AI_CHAT ->
+                            AiChat.show(this)
+                        else -> {
+                            val intent = Intent(this,
+                                MainActivity::class.java)
+                                .addFlags(Intent
+                                    .FLAG_ACTIVITY_CLEAR_TOP
+                                    or Intent
+                                    .FLAG_ACTIVITY_SINGLE_TOP)
+                                .putExtra("voice_command",
+                                    cmd.kind.name)
+                                .putExtra("voice_arg",
+                                    cmd.arg)
+                            startActivity(intent)
+                            finish()
+                            @Suppress("DEPRECATION")
+                            overridePendingTransition(0, 0)
+                        }
+                    }
+                },
+                onMessage = {
+                    Toast.makeText(this, it,
+                        Toast.LENGTH_LONG).show() })
+        }
+        speechVoice?.start()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults)
+        speechVoice?.handlePermissionResult(
+            requestCode, grantResults)
+    }
+
+    override fun onDestroy() {
+        speechVoice?.destroy(); speechVoice = null
+        super.onDestroy()
+    }
+
     private fun goDashboard() = goMain(null)
 
     // Browser / Settings tab: MainActivity ke usi
@@ -150,6 +227,41 @@ class ToolsHubActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(4) }
         })
+        // AI Chat + Voice row (v1.0.9).
+        val aiRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(14) }
+        }
+        fun aiBtn(text: String, desc: String,
+                  click: () -> Unit) =
+            Button(this).apply {
+                this.text = text; isAllCaps = false
+                textSize = 14f
+                contentDescription = desc
+                setTextColor(ink)
+                background = rounded(card2, 14,
+                    AppTheme.stroke(this@ToolsHubActivity))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { click() }
+            }
+        aiRow.addView(aiBtn("AI Chat",
+            "AI Chat — internet required") {
+            AiChat.show(this@ToolsHubActivity)
+        }.apply {
+            layoutParams =
+                LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        aiRow.addView(aiBtn("\uD83C\uDFA4 Voice",
+            "Voice control — bolkar command do") {
+            startVoice()
+        }.apply {
+            layoutParams =
+                LinearLayout.LayoutParams(0, -2, 1f)
+                    .apply { leftMargin = dp(8) }
+        })
+        col.addView(aiRow)
         col.addView(toolCard(R.drawable.pdf_symbol, "PDF Tool",
             "Compress PDF to your Custom KB size") {
             startActivity(Intent(this, ToolsActivity::class.java)

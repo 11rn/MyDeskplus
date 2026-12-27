@@ -8,6 +8,9 @@ let settings = {};
 // tha, poll kabhi chalta hi nahi tha (rn photo: dialpad
 // upar).
 let state = null;
+// Send Tab: dusre device se aaya tab ek hi baar khule.
+let lastBrowserTabSeq = 0;
+let browserListKind = '';
 const $ = (s) => document.querySelector(s);
 // Jad (rn photo 25 Dec 02:35): escHtml define hi nahi tha —
 // storage/contacts/notification/log sab "Can't find
@@ -45,6 +48,12 @@ async function saveSettings(patch) {
   applySettings(); renderSettings(); renderEngines();
 }
 function applySettings() {
+  if (typeof paintTempSave === 'function') paintTempSave();
+  // Browser mode app appearance ke saath badle jab
+  // mode "app" ho; plugins ke button bhi sync rahein.
+  if (typeof applyBrowserMode === 'function')
+    applyBrowserMode();
+  if (typeof paintPlugins === 'function') paintPlugins();
   const dark = settings.appearance !== 'light';
   document.body.classList.toggle('dark', dark);
   document.body.classList.toggle('light', !dark);
@@ -133,6 +142,9 @@ function showPage(page) {
     settingsTab.classList.toggle('on', inSettings);
   const pg = document.querySelector('#page-' + page);
   if (pg) pg.classList.remove('hidden');
+  if (page === 'browser' &&
+      typeof paintBookmarkBar === 'function')
+    paintBookmarkBar();
   if (typeof showPanel === 'function') showPanel(null);
 }
 document.querySelectorAll('[data-page]').forEach((b) => {
@@ -220,15 +232,27 @@ if (settingsBtn) settingsBtn.onclick = () =>
 })();
 
 // --- Browser search engine: dropdown, search ke left mein (rn) ---
-const ENGINES = [['duckduckgo', 'DuckDuckGo'], ['google', 'Google'],
-                 ['bing', 'Bing'], ['brave', 'Brave']];
+// Search engine (rn, 1.0.9): default Google, order
+// Google, Brave, DuckDuckGo, Firefox; Mac par extra
+// Safari, Windows par Safari nahi.
+const ENGINES = [['google', 'Google'], ['brave', 'Brave'],
+                 ['duckduckgo', 'DuckDuckGo'],
+                 ['firefox', 'Firefox']]
+  .concat(/windows/i.test(navigator.userAgent || '')
+    ? [] : [['safari', 'Safari']]);
 function renderEngines() {
-  const sel = $('#engines');
-  sel.innerHTML = ENGINES.map(([id, name]) =>
-    `<option value="${id}">${name}</option>`).join('');
-  sel.value = settings.browserSearchEngine || 'duckduckgo';
-  sel.onchange = () =>
-    saveSettings({ browserSearchEngine: sel.value });
+  const current = ENGINES.some(
+    ([id]) => id === settings.browserSearchEngine)
+    ? settings.browserSearchEngine : 'google';
+  for (const sel of [$('#engines'),
+                     $('#browserSettingsEngine')]) {
+    if (!sel) continue;
+    sel.innerHTML = ENGINES.map(([id, name]) =>
+      `<option value="${id}">${name}</option>`).join('');
+    sel.value = current;
+    sel.onchange = () =>
+      saveSettings({ browserSearchEngine: sel.value });
+  }
 }
 
 // --- Settings page: every feature, controlled by rn ---
@@ -917,6 +941,156 @@ function notifColor(n) {
     if (app.includes(name)) return hex;
   return 'var(--accent2,#7dd3fc)';
 }
+
+// WhatsApp / Instagram / Facebook web (rn, 1.0.9):
+// shortcut se web version Browser window me khule —
+// phone connected ho ya na ho, login wahi karna hoga.
+// Chupke se message bhejna mumkin nahi: draft bhara
+// mil sakta hai, SEND rn khud dabayega.
+const SOCIAL_WEB = {
+  whatsapp: { label: 'WhatsApp', icon: '💬',
+    url: 'https://web.whatsapp.com/' },
+  instagram: { label: 'Instagram', icon: '📸',
+    url: 'https://www.instagram.com/' },
+  facebook: { label: 'Facebook', icon: '👍',
+    url: 'https://www.facebook.com/' },
+};
+function socialKeyOf(value) {
+  const v = String(value || '').toLowerCase();
+  if (/whatsapp|com\.whatsapp/.test(v)) return 'whatsapp';
+  if (/instagram|com\.instagram/.test(v)) return 'instagram';
+  if (/facebook|com\.facebook|katana/.test(v))
+    return 'facebook';
+  return '';
+}
+// Notification me app ka saaf naam (rn): package naam
+// (com.whatsapp / com.instagram.android /
+// com.facebook.katana) kabhi na dikhe.
+function notifAppLabel(n) {
+  const key = socialKeyOf(n && (n.package || '')) ||
+    socialKeyOf(n && (n.app || ''));
+  if (key) return SOCIAL_WEB[key].label;
+  const app = cleanNotifText(n && n.app);
+  if (/telegram|org\.telegram|thunderdog/i
+      .test(String((n && n.package) || '') + ' ' + app))
+    return 'Telegram';
+  if (/messenger|com\.facebook\.orca/i
+      .test(String((n && n.package) || '') + ' ' + app))
+    return 'Messenger';
+  if (app && !/^[a-z][\w]*(\.[\w]+)+$/i.test(app))
+    return app;
+  const pkg = String((n && n.package) || app || '')
+    .split('.').filter(Boolean).pop() || '';
+  return pkg ? pkg.charAt(0).toUpperCase() + pkg.slice(1)
+    : 'Phone';
+}
+function openSocialWeb(key, urlOverride, note) {
+  const app = SOCIAL_WEB[key];
+  if (!app) return false;
+  const tabBtn = $('#dashTabBrowser');
+  if (tabBtn && currentPage !== 'browser') tabBtn.click();
+  else if (typeof showPage === 'function')
+    showPage('browser');
+  const addr = $('#addr');
+  const url = urlOverride || app.url;
+  if (addr) addr.value = url;
+  openPage(url, { newTab: true });
+  status(note || (app.label + ' Web opening in Browser — ' +
+    'log in there if it asks.'));
+  return true;
+}
+function socialShortcutControls() {
+  return Object.keys(SOCIAL_WEB).map((key) => ({
+    i: SOCIAL_WEB[key].icon, l: SOCIAL_WEB[key].label,
+    cls: 'social-' + key,
+    title: 'Open ' + SOCIAL_WEB[key].label + ' Web',
+    fn: () => openSocialWeb(key),
+  }));
+}
+// Voice draft ke liye naam -> number: favourites, phone
+// contacts, recent calls — jo pehle se app me hai wahi.
+// Ek se zyada alag number mile to guess nahi.
+function findContactNumber(name) {
+  const want = String(name || '').toLowerCase()
+    .replace(/\s+/g, ' ').trim();
+  if (!want) return { matches: [] };
+  const pool = [
+    ...((settings && settings.favouriteContacts) || []),
+    ...((state && state.contacts &&
+      state.contacts.contacts) || []),
+    ...((state && state.recents &&
+      state.recents.recents) || []),
+  ].filter((c) => c && c.name && c.number);
+  const norm = (v) => String(v).toLowerCase()
+    .replace(/\s+/g, ' ').trim();
+  let hits = pool.filter((c) => norm(c.name) === want);
+  if (!hits.length)
+    hits = pool.filter((c) =>
+      norm(c.name).startsWith(want + ' ') ||
+      norm(c.name).split(' ')[0] === want);
+  if (!hits.length)
+    hits = pool.filter((c) => norm(c.name).includes(want));
+  const byNumber = new Map();
+  for (const c of hits) {
+    const d = String(c.number).replace(/\D/g, '');
+    if (d.length >= 10) byNumber.set(d.slice(-10), c);
+  }
+  return { matches: [...byNumber.values()] };
+}
+function whatsappIntlNumber(number) {
+  let d = String(number || '').replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  // 10 ank ka number: India ka maan kar 91 jodo, warna
+  // WhatsApp Web chat khol hi nahi payega.
+  if (d.length === 10) d = '91' + d;
+  return d.length >= 11 ? d : '';
+}
+// Draft bhara WhatsApp Web kholo; SEND rn khud dabayega.
+// Number na mile / kai mile to saaf batao, message copy
+// karne ki koshish karo — jhootha "bhej diya" kabhi nahi.
+async function openWhatsAppDraft(name, message) {
+  const text = String(message || '').trim();
+  const { matches } = findContactNumber(name);
+  if (matches.length === 1) {
+    const phone = whatsappIntlNumber(matches[0].number);
+    if (phone) {
+      const url = 'https://web.whatsapp.com/send?phone=' +
+        phone + (text
+          ? '&text=' + encodeURIComponent(text) : '');
+      openSocialWeb('whatsapp', url,
+        'WhatsApp Web: ' + matches[0].name +
+        ' ki chat khul rahi hai, message bhara milega — ' +
+        'check karke SEND aap khud dabayein. ' +
+        'Message abhi bheja nahi gaya hai.');
+      return 'draft';
+    }
+  }
+  let copied = false;
+  if (text && navigator.clipboard &&
+      navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch { copied = false; }
+  }
+  const why = matches.length > 1
+    ? '"' + name + '" naam ke ' + matches.length +
+      ' alag number mile, isliye chat khud nahi chuni gayi.'
+    : '"' + name + '" ka number contacts / favourites / ' +
+      'recent calls me nahi mila.';
+  openSocialWeb('whatsapp', null,
+    'WhatsApp Web khul raha hai. ' + why + ' Chat khud ' +
+    'chunein' + (text
+      ? (copied
+        ? ', message copy ho gaya hai — paste karke ' +
+          'SEND aap khud dabayein.'
+        : ', message "' + text + '" likh kar SEND aap ' +
+          'khud dabayein.')
+      : ' aur SEND aap khud dabayein.') +
+    ' Message abhi bheja nahi gaya hai.');
+  return copied ? 'copied' : 'manual';
+}
+
 // Mac se reply (rn): box khule, draft poll par na ude,
 // Send asal notification action se phone se jaye.
 let openReplyKey = '';
@@ -1467,6 +1641,25 @@ async function pollState() {
   try { state = await (await fetch('/api/local/state', {cache:'no-store'})).json(); }
   catch { pollInFlight = false; status('MyDesk Plus is restarting or reconnecting…'); return; }
   pollInFlight = false;
+  // Send Tab buttons sirf connected device ke dikhein.
+  paintSendTabButtons();
+  // Dusre device se aaya tab: Browser section khule aur
+  // wahi page load ho (seq se ek hi baar; purana atka tab
+  // app dobara khulne par phir nahi khulega).
+  const incomingTab = state.browserOpenTab;
+  if (incomingTab && incomingTab.url &&
+      Number(incomingTab.seq) > lastBrowserTabSeq) {
+    lastBrowserTabSeq = Number(incomingTab.seq);
+    if (Date.now() - Number(incomingTab.at || 0) < 120000 &&
+        /^https?:\/\//i.test(incomingTab.url)) {
+      showPage('browser');
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (invoke) invoke('open_main_window').catch(() => {});
+      openPage(incomingTab.url);
+      status('Tab received — opening in Browser: ' +
+        incomingTab.url);
+    }
+  }
   const p = state.phone, c = state.computer;
   const connected = !!state.connected;
   // v3.96 (rn): connect hote hi phone visual default home
@@ -1634,8 +1827,8 @@ async function pollState() {
       seenNotif.add(k); return true;
     });
     const sig = notifs.map((n) =>
-      [n.app, n.sender, n.title, n.text, n.ts, n.key,
-       n.color, n.canReply].join('|'))
+      [n.app, n.package, n.sender, n.title, n.text, n.ts,
+       n.key, n.color, n.canReply].join('|'))
       .join('~') + '#' + notifAccess + '#' + notifListener +
       '#' + state.connected + '#' + openReplyKey +
       '#' + histMode;
@@ -1668,7 +1861,7 @@ async function pollState() {
             'data-notif-text="' + escHtml(n.text || '') + '" ' +
             'style="--notif-color:' + color + '">' +
             '<div class="notif-head"><span class="notif-app">' +
-            escHtml(n.app || 'Phone') + '</span>' +
+            escHtml(notifAppLabel(n)) + '</span>' +
             '<span class="notif-time">' +
             escHtml(fmtTime(n.ts)) + '</span></div>' +
             (n.title ? '<div class="notif-title">' +
@@ -2139,8 +2332,13 @@ let currentUrl = '';
 const browserTabs = [];
 let activeTab = -1;
 function paintTabs() {
+  // New tab plus hamesha aakhiri tab ke bagal me — tab
+  // badhne par plus aage badhta rahe, fixed jagah nahi.
   $('#browserTabs').innerHTML = browserTabs.map((t, i) =>
-    `<button class="browser-tab${i === activeTab ? ' on' : ''}" data-tab="${i}" type="button"><span>${escHtml(t.title || 'New page')}</span><i data-close-tab="${i}" title="Close">✕</i></button>`).join('');
+    `<button class="browser-tab${i === activeTab ? ' on' : ''}" data-tab="${i}" type="button"><span>${escHtml(t.title || 'Welcome to MyDesk Browser')}</span><i data-close-tab="${i}" title="Close">✕</i></button>`).join('') +
+    '<button class="browser-tab browser-tab-plus" id="newTabBtn" type="button" title="New tab" aria-label="New tab">+</button>';
+  const plus = $('#newTabBtn');
+  if (plus) plus.onclick = () => newBrowserTab();
   document.querySelectorAll('[data-tab]').forEach(b =>
     b.onclick = (e) => {
       const close = e.target.closest('[data-close-tab]');
@@ -2149,17 +2347,79 @@ function paintTabs() {
     });
   const t = browserTabs[activeTab];
   $('#pageZoomLabel').textContent = (t ? t.zoom : 100) + '%';
+  paintBrowserPagebar();
+}
+// Back/forward/refresh/home control bar (rn, 1.0.9):
+// website khuli ho tabhi dikhe, home/new tab par bilkul
+// nahi. Mac+PC dono par yahi rule.
+function paintBrowserPagebar() {
+  const bar = $('#browserPagebar');
+  if (!bar) return;
+  const t = browserTabs[activeTab];
+  const open = !!(t && t.url) || !!currentUrl;
+  bar.classList.toggle('show', open);
+  const back = $('#pageBackBtn');
+  const fwd = $('#pageForwardBtn');
+  if (back) back.disabled = !(t && t.at > 0);
+  if (fwd) fwd.disabled =
+    !(t && t.at >= 0 && t.at < t.stack.length - 1);
+}
+// Address bar me pura full URL (rn): short/hostname
+// nahi; lamba ho to font chhota, title me bhi pura.
+function setAddrFullUrl(url) {
+  const addr = $('#addr');
+  if (!addr) return;
+  addr.value = url || '';
+  addr.title = url || '';
+  addr.style.fontSize = !url ? ''
+    : url.length > 110 ? '10px'
+    : url.length > 75 ? '11px'
+    : url.length > 52 ? '12px' : '';
+  addr.scrollLeft = 0;
+}
+function tabTitleFor(url) {
+  if (!url) return 'Welcome to MyDesk Browser';
+  try { return new URL(url).hostname || url; }
+  catch { return url; }
 }
 function showTab(t) {
-  currentUrl = t.url;
-  $('#addr').value = t.url;
-  $('#browserStatus').textContent = t.title;
-  $('#browserView').classList.add('loaded');
-  $('#pageView').innerHTML = t.html;
-  $('#pageView').style.zoom = t.zoom + '%';
-  document.querySelectorAll('[data-link]').forEach(a => a.onclick = (e) => {
-    e.preventDefault(); openPage(decodeURIComponent(a.dataset.link)); });
+  // Tab badalna sirf Browser section ke andar hai — alag
+  // window nahi banti, tab/page waisa ka waisa rehta hai.
+  currentUrl = t.url || '';
+  setAddrFullUrl(t.url || '');
+  $('#browserStatus').textContent = t.url
+    ? t.url : 'Welcome to MyDesk Browser';
+  $('#pageView').innerHTML = t.html || '';
+  $('#pageView').style.zoom = (t.zoom || 100) + '%';
+  $('#browserView').classList.toggle('loaded', !!t.html);
+  paintBrowserPagebar();
   refreshBookmark();
+}
+function goBrowserHome() {
+  const t = browserTabs[activeTab];
+  if (!t) return;
+  // Home bhi tab history me rahe taaki Forward se wapas
+  // website par ja sakein; bar home par hide ho jata hai.
+  if (t.stack[t.at] !== '') {
+    t.stack = t.stack.slice(0, t.at + 1);
+    t.stack.push('');
+    t.at = t.stack.length - 1;
+  }
+  t.url = '';
+  t.title = 'Welcome to MyDesk Browser';
+  showTab(t);
+  paintTabs();
+  $('#addr').focus();
+}
+function newBrowserTab() {
+  const t = browserTabs[activeTab];
+  if (t && !t.url) { $('#addr').focus(); return; }
+  browserTabs.push({ url: '', title: 'Welcome to MyDesk Browser', zoom: 100,
+    html: '', stack: [], at: -1 });
+  activeTab = browserTabs.length - 1;
+  showTab(browserTabs[activeTab]);
+  paintTabs();
+  $('#addr').focus();
 }
 function switchTab(i) {
   if (!browserTabs[i]) return;
@@ -2169,25 +2429,21 @@ function closeTab(i) {
   browserTabs.splice(i, 1);
   if (!browserTabs.length) {
     activeTab = -1; currentUrl = '';
-    $('#browserStatus').textContent = 'Search results open in a new window.';
+    setAddrFullUrl('');
+    $('#browserStatus').textContent = 'Welcome to MyDesk Browser';
     $('#pageView').innerHTML = '';
     $('#browserView').classList.remove('loaded');
-    paintTabs(); return;
+    paintTabs(); refreshBookmark(); return;
   }
   switchTab(Math.min(i, browserTabs.length - 1));
 }
-async function fetchPage(input) {
-  const d = await post('/api/browser/open', { input });
-  return { input, url: d.url, title: d.title, zoom: 100,
-    html: (d.image ? `<img src="${d.image}" style="max-width:100%;border-radius:10px">` : '') +
-      '<div class="card-title pad">Links on this page</div>' +
-      d.links.map(l => `<div><a href="#" data-link="${encodeURIComponent(l.href)}">${escHtml(l.text)}</a></div>`).join('') };
-}
+paintTabs();
 const ENGINE_URLS = {
-  duckduckgo: 'https://duckduckgo.com/?q={q}',
   google: 'https://www.google.com/search?q={q}',
-  bing: 'https://www.bing.com/search?q={q}',
-  brave: 'https://search.brave.com/search?q={q}' };
+  brave: 'https://search.brave.com/search?q={q}',
+  duckduckgo: 'https://duckduckgo.com/?q={q}',
+  firefox: 'https://www.google.com/search?client=firefox-b-d&q={q}',
+  safari: 'https://www.google.com/search?client=safari&q={q}' };
 function resolveBrowserUrl(input) {
   const q = String(input || '').trim();
   if (!q) return '';
@@ -2195,11 +2451,12 @@ function resolveBrowserUrl(input) {
   if (!/\s/.test(q) && q.includes('.') && !q.includes('://'))
     return 'https://' + q;
   const tpl = ENGINE_URLS[settings.browserSearchEngine] ||
-    ENGINE_URLS.duckduckgo;
+    ENGINE_URLS.google;
   return tpl.replace('{q}',
     encodeURIComponent(q).replace(/%20/g, '+'));
 }
-function openPage(input) {
+function openPage(input, opts) {
+  opts = opts || {};
   // Search result nayi window mein (rn): page/tab mein nahi.
   // Asli web page nayi window mein khulta hai — Mac aur
   // Windows PC dono par (rn, 1.0.9). Tauri window pakki
@@ -2207,6 +2464,26 @@ function openPage(input) {
   const url = resolveBrowserUrl(input);
   if (!url) return;
   currentUrl = url;
+  setAddrFullUrl(url);
+  // Section tab me ye page record karo taaki tab badalna/
+  // band karna/back-forward/shortcuts asal me chalein.
+  // Reload ya back/forward par history stack dobara nahi
+  // badhta (opts.keepStack).
+  let tab = browserTabs[activeTab];
+  if (!tab || opts.newTab) {
+    tab = { url: '', title: 'Welcome to MyDesk Browser', zoom: 100, html: '',
+      stack: [], at: -1 };
+    browserTabs.push(tab);
+    activeTab = browserTabs.length - 1;
+  }
+  tab.url = url;
+  tab.title = tabTitleFor(url);
+  if (!opts.keepStack && tab.stack[tab.at] !== url) {
+    tab.stack = tab.stack.slice(0, tab.at + 1);
+    tab.stack.push(url);
+    tab.at = tab.stack.length - 1;
+  }
+  paintTabs();
   const invoke = window.__TAURI__?.core?.invoke;
   if (invoke) {
     $('#browserStatus').textContent =
@@ -2227,31 +2504,42 @@ function openPage(input) {
       ? 'Opened in a new window: ' + url
       : 'New window could not open — try Go again.';
   }
-  post('/api/browser/history', { url }).catch(() => {});
+  if (settings.browserDataMode !== 'temp')
+    post('/api/browser/history', { url }).catch(() => {});
   refreshBookmark();
 }
 function tabNav(dir) {
   const t = browserTabs[activeTab]; if (!t) return;
   const next = t.at + dir;
-  if (next < 0 || next >= t.stack.length) return;
+  if (next < 0 || next >= t.stack.length) {
+    $('#browserStatus').textContent = dir < 0
+      ? 'No earlier page in this tab.'
+      : 'No later page in this tab.';
+    return;
+  }
   t.at = next;
-  const zoom = t.zoom;
-  Object.assign(t, t.stack[next], { zoom, stack: t.stack, at: next });
-  showTab(t); paintTabs();
+  if (!t.stack[next]) {
+    t.url = '';
+    t.title = 'Welcome to MyDesk Browser';
+    showTab(t);
+    paintTabs();
+    return;
+  }
+  openPage(t.stack[next], { keepStack: true });
 }
+$('#pageHomeBtn').onclick = goBrowserHome;
 $('#pageBackBtn').onclick = () => tabNav(-1);
 $('#pageForwardBtn').onclick = () => tabNav(1);
-$('#pageReloadBtn').onclick = async () => {
-  const t = browserTabs[activeTab]; if (!t) return;
-  $('#browserStatus').textContent = 'Loading…';
-  try {
-    const page = await fetchPage(t.url);
-    const zoom = t.zoom;
-    t.stack[t.at] = page;
-    Object.assign(t, page, { zoom, stack: t.stack, at: t.at });
-    showTab(t); paintTabs();
-  } catch (e) { $('#browserStatus').textContent = e.message; }
-};
+function reloadBrowserTab() {
+  const url = currentUrl || ($('#addr').value || '').trim();
+  if (!url) {
+    $('#browserStatus').textContent =
+      'Open a page first — then reload it.';
+    return;
+  }
+  openPage(url, { keepStack: true });
+}
+$('#pageReloadBtn').onclick = reloadBrowserTab;
 function tabZoom(delta) {
   const t = browserTabs[activeTab]; if (!t) return;
   t.zoom = Math.min(200, Math.max(50, t.zoom + delta));
@@ -2271,7 +2559,112 @@ $('#pageBookmarkBtn').onclick = () => $('#bookmarkBtn').click();
 $('#openBtn').onclick = () => openPage($('#addr').value);
 $('#searchBtn').onclick = () => openPage($('#addr').value);
 $('#addr').onkeydown = (e) => { if (e.key === 'Enter') openPage($('#addr').value); };
-$('#onPhoneBtn').onclick = () => cmd('open_link', { url: currentUrl || $('#addr').value });
+// Send Tab (rn, 1.0.9): ek click me current tab dusre
+// connected device ko. Mac par Send Tab to Phone /
+// Send Tab to PC, PC par Send Tab to Mac / Send Tab to
+// Phone. Disconnected device ka button hide rehta hai.
+function sendTabPeerLabel() {
+  return /windows/i.test(navigator.userAgent || '')
+    ? 'Mac' : 'PC';
+}
+function paintSendTabButtons() {
+  const phoneBtn = $('#sendTabPhoneBtn');
+  const peerBtn = $('#sendTabPeerBtn');
+  if (phoneBtn)
+    phoneBtn.classList.toggle('hidden', !(state && state.connected));
+  if (peerBtn) {
+    peerBtn.textContent = 'Send Tab to ' + sendTabPeerLabel();
+    peerBtn.classList.toggle('hidden', !(state && state.pcConnected));
+  }
+}
+async function sendTabTo(target, linkUrl) {
+  const label = target === 'phone' ? 'Phone' : sendTabPeerLabel();
+  const typed = ($('#addr')?.value || '').trim();
+  const url = resolveBrowserUrl(linkUrl || typed || currentUrl);
+  const note = (m) => {
+    const el = $('#browserStatus');
+    if (el) el.textContent = m;
+    status(m);
+  };
+  if (!url || !/^https?:\/\//i.test(url)) {
+    note('Open a page first — then send its tab to ' + label + '.');
+    return;
+  }
+  note('Sending tab to ' + label + '…');
+  try {
+    const d = await post('/api/local/browser/send-tab',
+      { target, url });
+    note(d.message || ('Tab sent to ' + label + ' ✓'));
+  } catch (e) {
+    note('Tab could not be sent to ' + label + ': ' + e.message);
+  }
+}
+const sendTabPhoneBtn = $('#sendTabPhoneBtn');
+if (sendTabPhoneBtn)
+  sendTabPhoneBtn.onclick = () => sendTabTo('phone');
+const sendTabPeerBtn = $('#sendTabPeerBtn');
+if (sendTabPeerBtn)
+  sendTabPeerBtn.onclick = () => sendTabTo('pc');
+paintSendTabButtons();
+// Link par right-click: wahi link bhejo (Bookmarks/
+// History/page links/shortcut tiles/browser tabs).
+// Sirf connected device ke option menu me aayenge; koi
+// connected na ho to aam right-click hi rahega. Alag
+// Browser window ke andar ka right-click webview ka apna
+// hai, wahan ye menu nahi banta.
+let sendTabMenu = null;
+function closeSendTabMenu() {
+  if (sendTabMenu) { sendTabMenu.remove(); sendTabMenu = null; }
+}
+document.addEventListener('click', closeSendTabMenu);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeSendTabMenu();
+});
+document.addEventListener('contextmenu', (e) => {
+  if (e.defaultPrevented) return;
+  const phoneOn = !!(state && state.connected);
+  const peerOn = !!(state && state.pcConnected);
+  if (!phoneOn && !peerOn) return;
+  let linkUrl = '';
+  const a = e.target.closest?.(
+    '#page-browser a[data-open], #page-browser a[data-link], ' +
+    '#page-browser a[href^="http"]');
+  const tabBtn = e.target.closest?.('#browserTabs [data-tab]');
+  const tile = e.target.closest?.(
+    '#browserQuick [data-shortcut]');
+  if (a) {
+    linkUrl = a.dataset.open || a.dataset.link
+      ? decodeURIComponent(a.dataset.open || a.dataset.link)
+      : a.href;
+  } else if (tabBtn) {
+    linkUrl = browserTabs[+tabBtn.dataset.tab]?.url || '';
+  } else if (tile) {
+    const all = [...DEFAULT_SHORTCUTS, ...userShortcuts()];
+    linkUrl = all[+tile.dataset.shortcut]?.url || '';
+  }
+  if (!linkUrl) return;
+  e.preventDefault();
+  closeSendTabMenu();
+  sendTabMenu = document.createElement('div');
+  sendTabMenu.className = 'send-tab-menu';
+  const addItem = (text, target) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.onclick = () => { closeSendTabMenu(); sendTabTo(target, linkUrl); };
+    sendTabMenu.appendChild(b);
+  };
+  if (phoneOn) addItem('Send Tab to Phone', 'phone');
+  if (peerOn)
+    addItem('Send Tab to ' + sendTabPeerLabel(), 'pc');
+  document.body.appendChild(sendTabMenu);
+  const w = sendTabMenu.offsetWidth || 200;
+  const h = sendTabMenu.offsetHeight || 90;
+  sendTabMenu.style.left =
+    Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + 'px';
+  sendTabMenu.style.top =
+    Math.max(8, Math.min(e.clientY, innerHeight - h - 8)) + 'px';
+});
 // Browser full screen (rn, 1.0.9): Mac + PC dono par.
 // Button dabane par poori screen, wapas dabane ya Esc
 // par right section size (940x800 fixed wapas). Asal
@@ -2307,6 +2700,19 @@ const setBrowserFullscreen = async (on) => {
     browserFullscreen = false;
   }
   paintFullscreenBtn();
+  // AI extension sirf full screen par (rn): full
+  // screen band = DeepSeek panel + side window band.
+  if (typeof syncDeepSeekFullscreen === 'function')
+    syncDeepSeekFullscreen();
+  if (!on && currentPage === 'browser') {
+    // Full screen se wapas: usi app window ke right
+    // section me Browser khula rahe, tab/page waisa ka
+    // waisa — alag window bilkul nahi banti (openPage
+    // yahan jaan-boojh kar nahi chalta).
+    showPage('browser');
+    if (currentUrl) setAddrFullUrl(currentUrl);
+    paintTabs();
+  }
 };
 const browserFsBtn = $('#browserFullscreenBtn');
 if (browserFsBtn) browserFsBtn.onclick = () =>
@@ -2324,12 +2730,119 @@ setInterval(async () => {
   try {
     const actual = await win.isFullscreen();
     if (actual !== browserFullscreen) {
+      const wasFullscreen = browserFullscreen;
       browserFullscreen = actual;
       paintFullscreenBtn();
+      if (typeof syncDeepSeekFullscreen === 'function')
+        syncDeepSeekFullscreen();
+      if (wasFullscreen && !actual &&
+          currentPage === 'browser') {
+        showPage('browser');
+        if (currentUrl) setAddrFullUrl(currentUrl);
+        paintTabs();
+      }
     }
   } catch { /* capability na ho to button hi sach hai */ }
 }, 1500);
 paintFullscreenBtn();
+// Full screen Browser minimize/hide ho (Mac yellow/red
+// se hide, Windows minimize) to restore par wapas usi
+// app window ke right section me khule — full screen
+// band, tab/page waisa ka waisa, alag window nahi.
+// Sirf focus badalna (dusri app par jana) isme nahi
+// aata: visibility sirf minimize/hide par badalti hai.
+let browserHiddenFullscreen = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (browserFullscreen && currentPage === 'browser')
+      browserHiddenFullscreen = true;
+    return;
+  }
+  if (!browserHiddenFullscreen) return;
+  browserHiddenFullscreen = false;
+  if (currentPage !== 'browser') return;
+  showPage('browser');
+  if (currentUrl) setAddrFullUrl(currentUrl);
+  paintTabs();
+  setBrowserFullscreen(false);
+});
+// Browser keyboard shortcuts (rn, 1.0.9): Mac Cmd /
+// Windows Ctrl ke saath, sirf Browser khula ho tab.
+// Baaki app shortcuts (open shortcut record, Settings
+// Esc, typing) isse nahi tutte — modifier zaroori hai
+// aur Browser band ho to handler kuch nahi karta.
+// Alag page window focused ho to ye shortcuts wahan
+// nahi lagte (wo webview/OS ke hain); Mac Cmd+Tab OS ka
+// app-switcher hai, app use rok hi nahi sakti — tab
+// badalne ko Ctrl+Tab / Cmd+number hai.
+document.addEventListener('keydown', (e) => {
+  if (currentPage !== 'browser') return;
+  const mod = e.metaKey || e.ctrlKey;
+  const key = (e.key || '').toLowerCase();
+  const digit = /^Digit([1-9])$/.exec(e.code || '');
+  // Tab badalna: Ctrl+Tab / Ctrl+Shift+Tab, Cmd/Ctrl+1..9
+  if (e.ctrlKey && key === 'tab') {
+    e.preventDefault();
+    if (!browserTabs.length) return;
+    const dir = e.shiftKey ? -1 : 1;
+    switchTab((activeTab + dir + browserTabs.length) %
+      browserTabs.length);
+    return;
+  }
+  if (mod && digit && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    const n = Number(digit[1]);
+    const i = n === 9 ? browserTabs.length - 1 : n - 1;
+    if (browserTabs[i]) switchTab(i);
+    return;
+  }
+  // Back/forward: Cmd/Ctrl+[ ] , Cmd/Ctrl+←/→, Alt+←/→
+  if ((mod && (key === '[' || key === 'arrowleft')) ||
+      (e.altKey && key === 'arrowleft')) {
+    e.preventDefault(); tabNav(-1); return;
+  }
+  if ((mod && (key === ']' || key === 'arrowright')) ||
+      (e.altKey && key === 'arrowright')) {
+    e.preventDefault(); tabNav(1); return;
+  }
+  if (!mod || e.altKey) return;
+  // Full screen: Cmd/Ctrl+F ya Ctrl+Cmd+F
+  if (key === 'f' && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) setBrowserFullscreen(!browserFullscreen);
+    return;
+  }
+  if (e.shiftKey) return;
+  switch (key) {
+    case 't':
+      e.preventDefault();
+      if (!e.repeat) newBrowserTab();
+      break;
+    case 'w':
+      e.preventDefault();
+      if (!e.repeat && browserTabs[activeTab])
+        closeTab(activeTab);
+      break;
+    case 'l': {
+      e.preventDefault();
+      const addr = $('#addr');
+      if (addr) { addr.focus(); addr.select(); }
+      break;
+    }
+    case 'r':
+      e.preventDefault();
+      if (!e.repeat) reloadBrowserTab();
+      break;
+    case 'd':
+      e.preventDefault();
+      if (!e.repeat) {
+        if (currentUrl) $('#bookmarkBtn').click();
+        else $('#browserStatus').textContent =
+          'Open a page first — then bookmark it.';
+      }
+      break;
+  }
+});
 // Shortcuts 6x9 grid (rn): chaar hain to baaki blank,
 // + tile se naya shortcut, grid automatically adjust.
 const DEFAULT_SHORTCUTS = [
@@ -2374,6 +2887,45 @@ function renderShortcuts() {
   };
 }
 renderShortcuts();
+// Temp/Save (rn, 1.0.9): exact naam "Temp/Save", naam
+// ke neeche right corner me. Temp on = browser band
+// hone par history/cookies/cache/site data delete;
+// Save = data bacha rahe. Setting saved rehti hai.
+function paintTempSave() {
+  const temp = settings.browserDataMode === 'temp';
+  for (const b of [$('#tempSaveBtn'),
+                   $('#browserSettingsTempSave')]) {
+  if (!b) continue;
+  // Ek hi chhota switch: ek tap Temp, dusra tap Save;
+  // jo chalu hai wo hissa green dikhta hai.
+  b.classList.toggle('temp-on', temp);
+  b.classList.toggle('save-on', !temp);
+  b.setAttribute('aria-checked', String(temp));
+  b.title = temp
+    ? 'Temp/Save: Temp — browser band hone par history, cookies, cache aur site data delete hoga. Save ke liye dabao.'
+    : 'Temp/Save: Save — browser data bacha rahega. Temp ke liye dabao.';
+  }
+}
+async function toggleTempSave() {
+  const next = settings.browserDataMode === 'temp'
+    ? 'save' : 'temp';
+  await saveSettings({ browserDataMode: next });
+  paintTempSave();
+  const m = next === 'temp'
+    ? 'Temp/Save: Temp — browser band hone par history, cookies, cache aur site data delete hoga.'
+    : 'Temp/Save: Save — browser data bacha rahega.';
+  $('#browserStatus').textContent = m;
+  status(m);
+}
+for (const b of [$('#tempSaveBtn'),
+                 $('#browserSettingsTempSave')])
+  if (b) b.onclick = toggleTempSave;
+paintTempSave();
+function faviconFor(url, saved) {
+  if (saved && /^https?:\/\//i.test(saved)) return saved;
+  try { return new URL(url).origin + '/favicon.ico'; }
+  catch { return ''; }
+}
 async function refreshBookmark() {
   const list = await (await fetch('/api/browser/bookmarks')).json();
   $('#bookmarkBtn').textContent = list.some(b => b.url === currentUrl) ? '★' : '☆';
@@ -2381,21 +2933,40 @@ async function refreshBookmark() {
 $('#bookmarkBtn').onclick = async () => {
   if (!currentUrl) return;
   const d = await post('/api/browser/bookmarks',
-    { title: $('#browserStatus').textContent, url: currentUrl });
+    { title: tabTitleFor(currentUrl), url: currentUrl,
+      favicon: faviconFor(currentUrl) });
   $('#bookmarkBtn').textContent = d.bookmarked ? '★' : '☆';
+  if (browserListKind === 'bookmarks')
+    showBrowserListTracked('bookmarks');
 };
 $('#pdfBtn').onclick = async () => {
-  if (!currentUrl) return;
-  $('#browserStatus').textContent = 'Saving PDF…';
-  try { const d = await post('/api/browser/pdf', { url: currentUrl });
-    $('#browserStatus').textContent = `Saved ${d.path} (${Math.round(d.size/1024)} KB)`; }
-  catch (e) { $('#browserStatus').textContent = e.message; }
+  // PDF plugin (rn, 1.0.9): page ka print dialog khulta
+  // hai, wahan Save as PDF chunein. WebView seedha PDF
+  // file save nahi kar sakta — purana /api/browser/pdf
+  // stub tha, isliye woh raasta hata diya.
+  if (settings.pluginPdf === false) return;
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    $('#browserStatus').textContent =
+      'PDF needs the MyDesk Plus app page window.';
+    return;
+  }
+  try {
+    await invoke('browser_print');
+    $('#browserStatus').textContent =
+      'Print dialog is open — choose Save as PDF there.';
+  } catch (e) {
+    $('#browserStatus').textContent =
+      'PDF could not start: ' + (e.message || e);
+  }
 };
 const showBrowserList = async (kind) => {
   const list = await (await fetch('/api/browser/' + kind)).json();
-  $('#browserList').innerHTML = list.length ? list.map(x =>
-    `<div class="browser-row"><a href="#" data-open="${encodeURIComponent(x.url)}">${escHtml(x.title || x.url)}</a>
-     ${kind === 'bookmarks' ? `<button class="browser-link" data-del="${encodeURIComponent(x.url)}">Remove</button>` : ''}</div>`).join('')
+  $('#browserList').innerHTML = list.length ? list.map(x => {
+    const fav = faviconFor(x.url, x.favicon);
+    return `<div class="browser-row"><a href="#" data-open="${encodeURIComponent(x.url)}" title="${escHtml(x.url)}">${fav ? `<img class="bookmark-favicon" src="${escHtml(fav)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<span>${escHtml(x.title || x.url)}</span></a>
+     ${kind === 'bookmarks' ? `<button class="browser-link" data-del="${encodeURIComponent(x.url)}">Remove</button>` : ''}</div>`;
+  }).join('')
     : '<div class="muted">Nothing here yet.</div>';
   document.querySelectorAll('[data-open]').forEach(a => a.onclick = (e) => {
     e.preventDefault(); openPage(decodeURIComponent(a.dataset.open)); });
@@ -2403,10 +2974,1023 @@ const showBrowserList = async (kind) => {
     await post('/api/browser/bookmarks/delete', { url: decodeURIComponent(b.dataset.del) });
     showBrowserList('bookmarks'); refreshBookmark(); });
 };
-$('#bookmarksBtn').onclick = () => showBrowserList('bookmarks');
-$('#historyBtn').onclick = () => showBrowserList('history');
-$('#clearHistoryBtn').onclick = async () => {
-  await post('/api/browser/history/clear'); showBrowserList('history'); };
+const showBrowserListTracked = async (kind) => {
+  browserListKind = kind;
+  await showBrowserList(kind);
+};
+$('#bookmarksBtn').onclick = () => {
+  if (browserListKind === 'bookmarks' &&
+      settings.browserBookmarkBar === false) {
+    browserListKind = '';
+    $('#browserList').innerHTML = '';
+    return;
+  }
+  showBrowserListTracked('bookmarks');
+};
+$('#historyBtn').onclick = () =>
+  showBrowserListTracked('history');
+async function clearBrowserHistory() {
+  await post('/api/browser/history/clear');
+  $('#browserStatus').textContent = 'History cleared.';
+  if (browserListKind === 'history')
+    showBrowserListTracked('history');
+}
+$('#clearHistoryBtn').onclick = clearBrowserHistory;
+// Bookmark bar setting: on ho to bookmarks title bar ke
+// neeche bar ki tarah dikhte rahein, off ho to list band
+// (Bookmarks button se tab bhi khul sakti hai).
+function paintBookmarkBar() {
+  if (settings.browserBookmarkBar === false) {
+    if (browserListKind === 'bookmarks') {
+      browserListKind = '';
+      $('#browserList').innerHTML = '';
+    }
+  } else if (currentPage === 'browser' &&
+             browserListKind !== 'history') {
+    showBrowserListTracked('bookmarks');
+  }
+}
+// Browser ki apni Settings (rn, 1.0.9): search engine,
+// Temp/Save, ad-block, bookmark bar, downloads folder,
+// history clear, Extensions — sab saved.
+function paintBrowserSettings() {
+  renderEngines();
+  paintTempSave();
+  const modeSel = $('#browserModeSelect');
+  if (modeSel)
+    modeSel.value = settings.browserMode || 'app';
+  paintPlugins();
+  const bar = $('#browserBookmarkBarToggle');
+  if (bar) bar.classList.toggle('on',
+    settings.browserBookmarkBar !== false);
+  paintAiExtensionToggles();
+  const folder = $('#browserDownloadFolder');
+  const custom = $('#browserDownloadCustom');
+  if (folder && custom) {
+    const v = settings.browserDownloadFolder || 'downloads';
+    if (['downloads', 'desktop', 'documents'].includes(v)) {
+      folder.value = v;
+      custom.classList.add('hidden');
+    } else {
+      folder.value = 'custom';
+      custom.value = v;
+      custom.classList.remove('hidden');
+    }
+  }
+}
+const browserSettingsBtn = $('#browserSettingsBtn');
+if (browserSettingsBtn) browserSettingsBtn.onclick = () => {
+  const panel = $('#browserSettingsPanel');
+  panel.classList.toggle('hidden');
+  if (!panel.classList.contains('hidden')) {
+    paintBrowserSettings();
+    loadExtensionsList();
+  }
+};
+const bookmarkBarToggle = $('#browserBookmarkBarToggle');
+if (bookmarkBarToggle)
+  bookmarkBarToggle.onclick = async () => {
+    await saveSettings({
+      browserBookmarkBar:
+        settings.browserBookmarkBar === false });
+    paintBrowserSettings();
+    paintBookmarkBar();
+  };
+const downloadFolderSel = $('#browserDownloadFolder');
+if (downloadFolderSel) downloadFolderSel.onchange = async () => {
+  const custom = $('#browserDownloadCustom');
+  if (downloadFolderSel.value === 'custom') {
+    custom.classList.remove('hidden');
+    custom.focus();
+    return;
+  }
+  custom.classList.add('hidden');
+  await saveSettings({
+    browserDownloadFolder: downloadFolderSel.value });
+  $('#browserStatus').textContent =
+    'Downloads folder saved: ' +
+    downloadFolderSel.options[
+      downloadFolderSel.selectedIndex].text;
+};
+const downloadCustom = $('#browserDownloadCustom');
+if (downloadCustom) downloadCustom.onchange = async () => {
+  const path = downloadCustom.value.trim();
+  if (!path) return;
+  await saveSettings({ browserDownloadFolder: path });
+  paintBrowserSettings();
+  $('#browserStatus').textContent =
+    'Downloads folder saved: ' + path;
+};
+const clearHistorySettingsBtn = $('#browserClearHistoryBtn');
+if (clearHistorySettingsBtn)
+  clearHistorySettingsBtn.onclick = clearBrowserHistory;
+// Extensions: Chrome Web Store khul sakta hai, .crx/.zip
+// file save ho sakti hai — par Chrome extension is
+// WebView me chal hi nahi sakta, message saaf hai.
+async function loadExtensionsList() {
+  const el = $('#extensionsList');
+  if (!el) return;
+  try {
+    const d = await (await fetch(
+      '/api/local/browser/extensions')).json();
+    el.textContent = d.extensions && d.extensions.length
+      ? 'Saved extension files (not active):\n' +
+        d.extensions.join('\n')
+      : 'No extension files saved yet.';
+  } catch {
+    el.textContent = 'Extension files could not be listed.';
+  }
+}
+document.querySelectorAll('[data-ext-download]')
+  .forEach((b) => {
+    b.onclick = () => {
+      // AI extension (ChatGPT) sirf full screen
+      // Browser par (rn); baaki default extension
+      // download page waise hi khulega. Claude ka
+      // download button hai hi nahi.
+      if (/chatgpt/i.test(b.dataset.extDownload) &&
+          !aiFullscreenGate()) return;
+      openPage(b.dataset.extDownload);
+    };
+  });
+document.querySelectorAll('[data-ext-activate]')
+  .forEach((b) => {
+    b.onclick = () => {
+      const m = b.dataset.extActivate +
+        ' cannot be activated: Chrome extensions cannot ' +
+        "run in this app's WebView (WKWebView on Mac, " +
+        'WebView2 on Windows). It is not active.';
+      const note = $('#extensionsNote');
+      if (note) note.textContent = m;
+      $('#browserStatus').textContent = m;
+    };
+  });
+// AI extensions (ChatGPT/Gemini) by default list me
+// hain, har ek ka on/off switch hai — par switch sirf
+// pasand save karta hai (localStorage; settings backend
+// unknown key nahi rakhta). Sach saaf dikhta hai: on
+// hone par bhi extension is WebView me active NAHI hota,
+// site/browser data read/write asal me nahi hota.
+const AI_EXT_KEY = 'mydeskAiExtensions';
+function aiExtensionPrefs() {
+  let saved = {};
+  try {
+    saved = JSON.parse(
+      localStorage.getItem(AI_EXT_KEY) || '{}') || {};
+  } catch { saved = {}; }
+  // Claude yahan nahi hai (rn): paid plan hai, download
+  // nahi hoga — na button, na switch, na saved pasand.
+  return {
+    chatgpt: saved.chatgpt !== false,
+    gemini: saved.gemini !== false,
+  };
+}
+function paintAiExtensionToggles() {
+  const prefs = aiExtensionPrefs();
+  document.querySelectorAll('[data-ai-ext-toggle]')
+    .forEach((b) => {
+      const on = prefs[b.dataset.aiExtToggle] !== false;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+      const status = document.querySelector(
+        '[data-ai-ext-status="' +
+        b.dataset.aiExtToggle + '"]');
+      if (status) status.textContent = on
+        ? 'On (saved preference) — not active: this ' +
+          'WebView cannot run Chrome extensions, so it ' +
+          'cannot read or write site or browser data here.'
+        : 'Off — not active in this WebView.';
+    });
+}
+document.querySelectorAll('[data-ai-ext-toggle]')
+  .forEach((b) => {
+    b.onclick = () => {
+      // AI extension option sirf full screen Browser
+      // par kaam karega (rn).
+      if (!aiFullscreenGate()) return;
+      const prefs = aiExtensionPrefs();
+      const key = b.dataset.aiExtToggle;
+      prefs[key] = prefs[key] === false;
+      try {
+        localStorage.setItem(AI_EXT_KEY,
+          JSON.stringify(prefs));
+      } catch { /* pasand save na ho to bhi message saaf */ }
+      paintAiExtensionToggles();
+      const m = prefs[key]
+        ? b.dataset.aiExtName + ' is on as a saved ' +
+          'preference only — it is NOT active: Chrome ' +
+          "extensions cannot run in this app's WebView " +
+          '(WKWebView on Mac, WebView2 on Windows), so ' +
+          'it cannot read or write site or browser data ' +
+          'here. ' + (key === 'gemini'
+            ? 'Gemini is built into Google Chrome itself, ' +
+              'so there is no extension to download.'
+            : 'Use Download to open its Chrome Web ' +
+              'Store page for Google Chrome.')
+        : b.dataset.aiExtName + ' is off. It was not ' +
+          'active in this WebView.';
+      const note = $('#extensionsNote');
+      if (note) note.textContent = m;
+      $('#browserStatus').textContent = m;
+    };
+  });
+paintAiExtensionToggles();
+// DeepSeek built-in extension (rn, 1.0.9): apna side
+// panel Browser me, website bagal wali side window me
+// (chat.deepseek.com iframe embed mana karta hai:
+// frame-ancestors 'none' — panel ke andar website
+// dikhana jhooth hota). Read/write asal hai: Rust
+// command page window me script chala kar title/URL/
+// text laata hai aur focused text box me text bharta
+// hai; DeepSeek ke chat box me bhi wahi tareeka hai,
+// Send nahi dabta. Login rn khud site par karega,
+// password yahan kabhi nahi maanga/store hota.
+// AI extension sirf full screen Browser par kaam
+// karte hain (rn): full screen na ho to panel/option
+// kaam nahi karega, saaf message dikhega.
+const DEEPSEEK_EXT_KEY = 'mydeskDeepSeekExtension';
+const AI_FULLSCREEN_MSG = 'AI Chat (DeepSeek) works ' +
+  'only in full-screen Browser. Tap Full Screen ' +
+  'first, then tap AI Chat. Internet is required.';
+function deepseekExtensionOn() {
+  try {
+    return localStorage.getItem(DEEPSEEK_EXT_KEY) !== 'off';
+  } catch { return true; }
+}
+function aiFullscreenGate() {
+  if (browserFullscreen) return true;
+  const note = $('#extensionsNote');
+  if (note) note.textContent = AI_FULLSCREEN_MSG;
+  const ds = $('#deepseekStatus');
+  if (ds) ds.textContent = AI_FULLSCREEN_MSG;
+  $('#browserStatus').textContent = AI_FULLSCREEN_MSG;
+  return false;
+}
+function paintDeepSeekExtension() {
+  const on = deepseekExtensionOn();
+  const toggle = $('#deepseekExtToggle');
+  if (toggle) {
+    toggle.classList.toggle('on', on);
+    toggle.setAttribute('aria-checked', String(on));
+  }
+  const st = $('#deepseekExtStatus');
+  if (st) st.textContent = on
+    ? 'On — AI Chat button in the full-screen ' +
+      'Browser toolbar. Internet required; no API key.'
+    : 'Off — AI Chat panel is hidden.';
+  const btn = $('#deepseekBtn');
+  if (btn) btn.classList.toggle('hidden', !on);
+  if (!on) hideDeepSeekPanel(true);
+}
+function hideDeepSeekPanel(closeWindow) {
+  const panel = $('#deepseekPanel');
+  if (panel) panel.classList.add('hidden');
+  const btn = $('#deepseekBtn');
+  if (btn) btn.setAttribute('aria-pressed', 'false');
+  if (closeWindow) {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke)
+      invoke('deepseek_panel', { open: false })
+        .catch(() => {});
+  }
+}
+// Full screen band hote hi panel band + side window
+// band, taaki AI extension full screen ke bahar kaam
+// na kare. Full screen khulne par panel khud nahi
+// khulta — DeepSeek button dabana hoga.
+function syncDeepSeekFullscreen() {
+  if (!browserFullscreen) hideDeepSeekPanel(true);
+}
+function deepseekStatus(m) {
+  const el = $('#deepseekStatus');
+  if (el) el.textContent = m;
+  $('#browserStatus').textContent = m;
+}
+async function openDeepSeekSite() {
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke) {
+    await invoke('deepseek_panel', { open: true });
+    return true;
+  }
+  // Plain browser fallback: alag window hi khul sakti
+  // hai, page read/write wahan mumkin nahi.
+  return !!window.open('https://chat.deepseek.com/',
+    '_blank', 'width=430,height=820');
+}
+const deepseekBtn = $('#deepseekBtn');
+if (deepseekBtn) deepseekBtn.onclick = async () => {
+  if (!deepseekExtensionOn()) return;
+  if (!aiFullscreenGate()) return;
+  const panel = $('#deepseekPanel');
+  const showing = panel &&
+    !panel.classList.contains('hidden');
+  if (showing) { hideDeepSeekPanel(false); return; }
+  if (panel) panel.classList.remove('hidden');
+  deepseekBtn.setAttribute('aria-pressed', 'true');
+  try {
+    const ok = await openDeepSeekSite();
+    deepseekStatus(ok
+      ? 'AI Chat (DeepSeek) is open in the side ' +
+        'window. Log in there if needed, then type ' +
+        'your question here or use Read current page.'
+      : 'AI Chat window could not open — check the ' +
+        'internet connection and try again.');
+  } catch (e) {
+    deepseekStatus('DeepSeek could not open: ' + e);
+  }
+};
+const deepseekPanelClose = $('#deepseekPanelClose');
+if (deepseekPanelClose)
+  deepseekPanelClose.onclick = () =>
+    hideDeepSeekPanel(false);
+const deepseekOpenBtn = $('#deepseekOpenBtn');
+if (deepseekOpenBtn) deepseekOpenBtn.onclick = async () => {
+  if (!aiFullscreenGate()) return;
+  try {
+    const ok = await openDeepSeekSite();
+    deepseekStatus(ok
+      ? 'AI Chat side window is open.'
+      : 'AI Chat window could not open — check the ' +
+        'internet connection and try again.');
+  } catch (e) {
+    deepseekStatus('DeepSeek could not open: ' + e);
+  }
+};
+const deepseekReadBtn = $('#deepseekReadBtn');
+if (deepseekReadBtn) deepseekReadBtn.onclick = async () => {
+  if (!aiFullscreenGate()) return;
+  const invoke = window.__TAURI__?.core?.invoke;
+  const box = $('#deepseekText');
+  if (!invoke) {
+    // Plain browser: dusri window ka page padhna
+    // cross-origin ki wajah se mumkin nahi — sirf
+    // current URL/title jo app ko pata hai.
+    if (box) box.value = (currentUrl || '') +
+      '\n\n(Page text cannot be read in a plain ' +
+      'browser window — open MyDesk Plus app for ' +
+      'page read/write.)';
+    deepseekStatus('Only the page URL is available ' +
+      'here; page text read needs the MyDesk Plus app.');
+    return;
+  }
+  deepseekStatus('Reading current page…');
+  try {
+    const d = await invoke('browser_page_read');
+    if (!d || d.ok === false)
+      throw new Error((d && d.error) ||
+        'Page could not be read.');
+    const parts = [d.title || '', d.url || ''];
+    if (d.selection)
+      parts.push('Selected text:\n' + d.selection);
+    if (d.text) parts.push(d.text);
+    if (box) box.value = parts.filter(Boolean)
+      .join('\n\n');
+    deepseekStatus('Page read ✓ — check the text, ' +
+      'then Send text to DeepSeek.');
+  } catch (e) {
+    deepseekStatus('Page could not be read: ' +
+      (e.message || e));
+  }
+};
+const deepseekSendBtn = $('#deepseekSendBtn');
+if (deepseekSendBtn) deepseekSendBtn.onclick = async () => {
+  if (!aiFullscreenGate()) return;
+  const text = ($('#deepseekText')?.value || '').trim();
+  if (!text) {
+    deepseekStatus('Nothing to send — read the page ' +
+      'or type text first.');
+    return;
+  }
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    try {
+      await navigator.clipboard.writeText(text);
+      deepseekStatus('Text copied ✓ — paste it into ' +
+        'DeepSeek (a plain browser cannot fill the ' +
+        'DeepSeek chat box directly).');
+    } catch {
+      deepseekStatus('Copy the text and paste it into ' +
+        'DeepSeek.');
+    }
+    return;
+  }
+  deepseekStatus('Sending text to DeepSeek…');
+  try {
+    await openDeepSeekSite();
+    // Side window abhi khuli ho to page load/login me
+    // time lag sakta hai — chat box milne tak kuch
+    // baar try karo, phir saaf message.
+    let lastErr = '';
+    for (let i = 0; i < 10; i++) {
+      const d = await invoke('deepseek_fill', { text });
+      if (d && d.ok) {
+        deepseekStatus('Text is in DeepSeek\'s chat ' +
+          'box ✓ — check it and press Send there.');
+        return;
+      }
+      lastErr = (d && d.error) || lastErr;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    throw new Error(lastErr ||
+      'DeepSeek chat box not found.');
+  } catch (e) {
+    deepseekStatus('Text could not be sent to ' +
+      'DeepSeek: ' + (e.message || e));
+  }
+};
+const deepseekInsertBtn = $('#deepseekInsertBtn');
+if (deepseekInsertBtn)
+  deepseekInsertBtn.onclick = async () => {
+    if (!aiFullscreenGate()) return;
+    const text = $('#deepseekText')?.value || '';
+    if (!text.trim()) {
+      deepseekStatus('Nothing to insert — type or ' +
+        'read text first.');
+      return;
+    }
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) {
+      try {
+        await navigator.clipboard.writeText(text);
+        deepseekStatus('Text copied ✓ — paste it into ' +
+          'the page (a plain browser cannot insert ' +
+          'into another window\'s page).');
+      } catch {
+        deepseekStatus('Copy the text and paste it ' +
+          'into the page.');
+      }
+      return;
+    }
+    deepseekStatus('Inserting into page…');
+    try {
+      const d = await invoke('browser_page_write',
+        { text });
+      if (!d || d.ok === false)
+        throw new Error((d && d.error) ||
+          'Text could not be inserted.');
+      deepseekStatus('Inserted into the page ✓' +
+        (d.target ? ' (' + d.target + ')' : '') +
+        ' — check the page window.');
+    } catch (e) {
+      deepseekStatus('Text could not be inserted: ' +
+        (e.message || e));
+    }
+  };
+const deepseekExtToggle = $('#deepseekExtToggle');
+if (deepseekExtToggle)
+  deepseekExtToggle.onclick = () => {
+    if (!aiFullscreenGate()) return;
+    const next = !deepseekExtensionOn();
+    try {
+      localStorage.setItem(DEEPSEEK_EXT_KEY,
+        next ? 'on' : 'off');
+    } catch { /* pasand save na ho to bhi toggle chale */ }
+    paintDeepSeekExtension();
+    const m = next
+      ? 'AI Chat (DeepSeek) is on. Use the AI Chat ' +
+        'button in full-screen Browser (internet ' +
+        'required).'
+      : 'AI Chat (DeepSeek) is off. Panel and side ' +
+        'window are closed.';
+    const note = $('#extensionsNote');
+    if (note) note.textContent = m;
+    $('#browserStatus').textContent = m;
+  };
+paintDeepSeekExtension();
+
+// Voice control (rn, 1.0.9): mic button title bar me.
+// Bolne se isi device par app ke command chalte hain —
+// Dashboard/Tools/Browser/Settings, naya tab, tab band,
+// search, AI Chat, back/forward/reload. Web Speech API
+// (SpeechRecognition) jahan uplabdh hai wahi chalega;
+// WKWebView (Mac) / WebView2 (Windows) me ye aam taur
+// par uplabdh nahi hota — wahan mic dabane par saaf
+// message dikhega, jhootha "listening" nahi. Chrome me
+// recognition ke liye internet bhi lagta hai.
+function voiceCommandFor(raw) {
+  const orig = String(raw || '')
+    .replace(/[.!?।]/g, ' ').replace(/\s+/g, ' ')
+    .trim();
+  const t = orig.toLowerCase()
+    .replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  // WhatsApp draft (rn, 1.0.9): "WhatsApp par <naam> ko
+  // Hello message karo" — chat/message bhara khule jahan
+  // mumkin, SEND rn khud dabayega. Naam/message asal
+  // case me rakho, isliye orig par match.
+  const cleanName = (v) => String(v || '').trim()
+    .replace(/\s+(ji|bhaiya|bhai|didi|sir|madam|जी)$/i, '')
+    .trim();
+  const cleanMsg = (v) => {
+    const m = String(v || '').trim()
+      .replace(/^(?:ki|that)\s+/i, '');
+    return m ? m.charAt(0).toUpperCase() + m.slice(1) : m;
+  };
+  const WA = '(?:whatsapp|व्हाट्सएप|वाट्सएप)';
+  const KO = '\\s+(?:ko|को)\\s+';
+  const MSG = '\\s+(?:message|msg|मैसेज|संदेश)\\s+' +
+    '(?:karo|kar do|bhejo|bhej do|करो|भेजो)$';
+  let w = orig.match(new RegExp('^' + WA +
+      '(?:\\s+web)?(?:\\s+(?:par|पर))?\\s+(.+?)' + KO +
+      '(.+?)' + MSG, 'i')) ||
+    orig.match(new RegExp('^(.+?)' + KO + WA +
+      '(?:\\s+(?:par|पर))?\\s+(.+?)' + MSG, 'i')) ||
+    orig.match(new RegExp('^' + WA +
+      '(?:\\s+web)?(?:\\s+(?:par|पर))?\\s+(.+?)' + KO +
+      '(.+?)\\s+(?:bhejo|bhej do|भेजो)$', 'i'));
+  if (w && cleanName(w[1]) && cleanMsg(w[2]))
+    return { action: 'whatsapp-draft',
+      name: cleanName(w[1]), message: cleanMsg(w[2]) };
+  w = orig.match(/^message\s+(.+?)\s+on\s+whatsapp(?:\s+(?:saying|with))?\s*(.*)$/i) ||
+    orig.match(/^send\s+(.+?)\s+to\s+(.+?)\s+on\s+whatsapp$/i);
+  if (w) {
+    const sendForm = /^send\s/i.test(orig);
+    const name = cleanName(sendForm ? w[2] : w[1]);
+    const message = cleanMsg(sendForm ? w[1] : w[2]);
+    if (name)
+      return { action: 'whatsapp-draft', name, message };
+  }
+  // Social web kholo: "WhatsApp kholo" / "Instagram open".
+  const socialOf = (v) => /whatsapp|व्हाट्सएप|वाट्सएप/.test(v)
+    ? 'whatsapp'
+    : /instagram|इंस्टाग्राम|इन्स्टाग्राम/.test(v)
+    ? 'instagram'
+    : /facebook|फेसबुक/.test(v) ? 'facebook' : '';
+  const SOC = '(?:whatsapp|instagram|facebook|' +
+    'व्हाट्सएप|वाट्सएप|इंस्टाग्राम|इन्स्टाग्राम|फेसबुक)';
+  if (new RegExp('^' + SOC + '(?:\\s+web)?' +
+        '(?:\\s+(?:kholo|khol do|open karo|open|' +
+        'खोलो|चलाओ))?$').test(t) ||
+      new RegExp('^(?:kholo|khol do|open|खोलो)\\s+' +
+        SOC + '(?:\\s+web)?$').test(t)) {
+    const key = socialOf(t);
+    if (key) return { action: 'social-open', key };
+  }
+  let m = t.match(/^(?:search for|search|google|खोजो|सर्च करो|सर्च)\s+(.+)$/) ||
+    t.match(/^(.+?)\s+(?:search karo|search kar do|search|खोजो|सर्च करो)$/);
+  if (m && m[1].trim())
+    return { action: 'search', query: m[1].trim() };
+  if (/new tab|naya tab|नया टैब|tab kholo|tab banao|टैब खोलो/.test(t))
+    return { action: 'new-tab' };
+  if (/close tab|tab band|tab close|टैब बंद/.test(t))
+    return { action: 'close-tab' };
+  if (/ai chat|deepseek|एआई चैट|डीपसीक/.test(t))
+    return { action: 'ai-chat' };
+  if (/pdf tool|पीडीएफ/.test(t))
+    return { action: 'pdf-tool' };
+  if (/image tool|photo tool|इमेज टूल/.test(t))
+    return { action: 'image-tool' };
+  if (/dashboard|home|डैशबोर्ड|होम/.test(t))
+    return { action: 'dashboard' };
+  if (/tools|टूल्स|टूल/.test(t))
+    return { action: 'tools' };
+  if (/browser|ब्राउज़र|ब्राउजर/.test(t))
+    return { action: 'browser' };
+  if (/settings|सेटिंग/.test(t))
+    return { action: 'settings' };
+  if (/^(back|peeche|पीछे|वापस)/.test(t))
+    return { action: 'back' };
+  if (/^(forward|aage|आगे)/.test(t))
+    return { action: 'forward' };
+  if (/reload|refresh|रीलोड/.test(t))
+    return { action: 'reload' };
+  return null;
+}
+let voiceStatusTimer = null;
+function voiceStatus(m, holdMs) {
+  const el = $('#voiceCmdStatus');
+  if (!el) return;
+  el.textContent = m;
+  el.classList.remove('hidden');
+  clearTimeout(voiceStatusTimer);
+  voiceStatusTimer = setTimeout(() =>
+    el.classList.add('hidden'), holdMs || 4200);
+}
+function runVoiceCommand(cmd, heard) {
+  const click = (sel) => { const b = $(sel);
+    if (b) b.click(); return !!b; };
+  const toBrowser = () => {
+    if (currentPage !== 'browser')
+      click('#dashTabBrowser');
+  };
+  switch (cmd.action) {
+    case 'dashboard':
+      click('#dashTabDash');
+      voiceStatus('Dashboard open ✓'); break;
+    case 'tools':
+      click('#dashTabTools');
+      voiceStatus('Tools open ✓'); break;
+    case 'browser':
+      click('#dashTabBrowser');
+      voiceStatus('Browser open ✓'); break;
+    case 'settings':
+      if (currentPage !== 'settings')
+        click('#dashTabSettings');
+      voiceStatus('Settings open ✓'); break;
+    case 'pdf-tool':
+      click('#dashTabTools'); click('#dashToolPdfBtn');
+      voiceStatus('PDF Tool open ✓'); break;
+    case 'image-tool':
+      click('#dashTabTools'); click('#dashToolImgBtn');
+      voiceStatus('Image Tool open ✓'); break;
+    case 'new-tab':
+      toBrowser(); newBrowserTab();
+      voiceStatus('New tab ✓ — say "search …" or type ' +
+        'in the address bar.'); break;
+    case 'close-tab':
+      if (activeTab < 0 || !browserTabs.length) {
+        voiceStatus('No browser tab is open to close.');
+      } else {
+        toBrowser(); closeTab(activeTab);
+        voiceStatus('Tab closed ✓');
+      } break;
+    case 'search': {
+      toBrowser();
+      const addr = $('#addr');
+      if (addr) addr.value = cmd.query;
+      openPage(cmd.query);
+      voiceStatus('Searching: ' + cmd.query + ' ✓');
+      break;
+    }
+    case 'ai-chat': {
+      toBrowser();
+      const panel = $('#deepseekPanel');
+      if (panel && !panel.classList.contains('hidden')) {
+        voiceStatus('AI Chat is already open ✓');
+      } else if (!click('#deepseekBtn')) {
+        voiceStatus('AI Chat is off — turn it on in ' +
+          'Browser Settings > AI Chat (DeepSeek).');
+      }
+      // Full screen na ho to AI Chat button khud saaf
+      // message deta hai (aiFullscreenGate).
+      break;
+    }
+    case 'social-open':
+      openSocialWeb(cmd.key);
+      voiceStatus(SOCIAL_WEB[cmd.key].label +
+        ' Web opening in Browser — log in there if ' +
+        'it asks.', 7000);
+      break;
+    case 'whatsapp-draft':
+      // Draft hi bharega, bhejna rn ka kaam — success
+      // ka jhootha daava kabhi nahi.
+      voiceStatus('WhatsApp Web khul raha hai — ' +
+        'message abhi bheja nahi gaya hai. Chat check ' +
+        'karke SEND aap khud dabayein.', 9000);
+      openWhatsAppDraft(cmd.name, cmd.message);
+      break;
+    case 'back':
+      toBrowser(); tabNav(-1);
+      voiceStatus('Back ✓'); break;
+    case 'forward':
+      toBrowser(); tabNav(1);
+      voiceStatus('Forward ✓'); break;
+    case 'reload':
+      toBrowser(); reloadBrowserTab();
+      voiceStatus('Reloading ✓'); break;
+    default:
+      voiceStatus('Heard: "' + heard + '" — command ' +
+        'not recognised. Try: "Dashboard kholo", ' +
+        '"WhatsApp kholo", "WhatsApp par <naam> ko ' +
+        'Hello message karo", "search …".', 7000);
+  }
+}
+const VOICE_UNAVAILABLE_MSG = 'Voice recognition is ' +
+  'not available on this device, so voice control ' +
+  'cannot run here. It works only where the Web ' +
+  'Speech API is supported (for example Chrome).';
+let voiceRec = null;
+let voiceListening = false;
+function paintVoiceBtn() {
+  const b = $('#voiceCmdBtn');
+  if (!b) return;
+  b.classList.toggle('listening', voiceListening);
+  b.setAttribute('aria-pressed', String(voiceListening));
+  b.title = voiceListening
+    ? 'Listening… tap to stop'
+    : 'Voice control — tap and speak a command';
+}
+const voiceCmdBtn = $('#voiceCmdBtn');
+if (voiceCmdBtn) voiceCmdBtn.onclick = () => {
+  const Rec = window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
+  if (!Rec) { voiceStatus(VOICE_UNAVAILABLE_MSG, 7000);
+    return; }
+  if (voiceListening && voiceRec) {
+    try { voiceRec.stop(); } catch { /* band ho raha */ }
+    return;
+  }
+  const rec = new Rec();
+  voiceRec = rec;
+  rec.lang = 'hi-IN';
+  rec.interimResults = false;
+  rec.maxAlternatives = 3;
+  rec.continuous = false;
+  rec.onstart = () => {
+    voiceListening = true; paintVoiceBtn();
+    voiceStatus('Listening… say a command: ' +
+      '"Dashboard kholo", "WhatsApp kholo", ' +
+      '"search …"', 8000);
+  };
+  rec.onresult = (e) => {
+    const alts = [];
+    for (const r of e.results)
+      for (let i = 0; i < r.length; i++)
+        alts.push(r[i].transcript);
+    for (const a of alts) {
+      const cmd = voiceCommandFor(a);
+      if (cmd) { runVoiceCommand(cmd, a); return; }
+    }
+    runVoiceCommand({ action: 'unknown' },
+      alts[0] || '');
+  };
+  rec.onerror = (e) => {
+    const err = (e && e.error) || '';
+    if (err === 'not-allowed' ||
+        err === 'service-not-allowed')
+      voiceStatus('Microphone permission is blocked. ' +
+        'Allow the microphone for MyDesk Plus, then ' +
+        'tap the mic again.', 7000);
+    else if (err === 'no-speech')
+      voiceStatus('Nothing heard — tap the mic and ' +
+        'speak again.');
+    else if (err === 'network')
+      voiceStatus('Voice recognition needs an ' +
+        'internet connection here — check the ' +
+        'connection and try again.', 7000);
+    else if (err !== 'aborted')
+      voiceStatus('Voice recognition could not run ' +
+        'on this device (' + (err || 'unknown') + ').',
+        7000);
+  };
+  rec.onend = () => {
+    voiceListening = false; voiceRec = null;
+    paintVoiceBtn();
+  };
+  try { rec.start(); } catch {
+    voiceListening = false; paintVoiceBtn();
+    voiceStatus(VOICE_UNAVAILABLE_MSG, 7000);
+  }
+};
+paintVoiceBtn();
+// Browser mode (rn, 1.0.9): by default app ke dark/
+// light jaisa; Browser Settings se Dark/Light chunein
+// to Browser usi mode me rahe, saved (browserMode).
+// Page windows ka theme Rust badalta hai.
+function resolvedBrowserMode() {
+  const mode = settings.browserMode || 'app';
+  if (mode === 'dark' || mode === 'light') return mode;
+  return settings.appearance === 'light'
+    ? 'light' : 'dark';
+}
+function applyBrowserMode() {
+  const page = $('#page-browser');
+  if (!page) return;
+  const mode = resolvedBrowserMode();
+  page.classList.toggle('browser-dark', mode === 'dark');
+  page.classList.toggle('browser-light',
+    mode === 'light');
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke)
+    invoke('browser_set_mode').catch(() => {});
+}
+const browserModeSelect = $('#browserModeSelect');
+if (browserModeSelect)
+  browserModeSelect.onchange = async () => {
+    await saveSettings({
+      browserMode: browserModeSelect.value });
+    applyBrowserMode();
+    paintBrowserSettings();
+    $('#browserStatus').textContent =
+      browserModeSelect.value === 'app'
+        ? 'Browser mode: follows the app (saved).'
+        : 'Browser mode: ' + browserModeSelect.value +
+          ' (saved).';
+  };
+// Plugins (rn, 1.0.9): ad block, password manager,
+// dark mode, video download, screenshot, translate,
+// PDF — sab built-in, har ek on/off saved. Jo plugin
+// off hai uska button hide. Seema har plugin ke neeche
+// Browser Settings me saaf likhi hai; password manager
+// asal password store nahi karta.
+function pluginOn(key) {
+  return settings[key] !== false;
+}
+function paintPlugins() {
+  document.querySelectorAll('[data-plugin-key]')
+    .forEach((b) => {
+      const on = pluginOn(b.dataset.pluginKey);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+  const buttons = {
+    pluginTranslate: '#pluginTranslateBtn',
+    pluginScreenshot: '#pluginScreenshotBtn',
+    pluginVideoDownload: '#pluginVideoBtn',
+    pluginPasswordManager: '#pluginPasswordBtn',
+    pluginDarkMode: '#pluginDarkBtn',
+    pluginPdf: '#pdfBtn',
+  };
+  for (const [key, sel] of Object.entries(buttons)) {
+    const el = $(sel);
+    if (el) el.classList.toggle('hidden', !pluginOn(key));
+  }
+  const darkBtn = $('#pluginDarkBtn');
+  if (darkBtn) darkBtn.setAttribute('aria-pressed',
+    String(pluginOn('pluginDarkMode')));
+}
+function pluginStatus(m) {
+  const note = $('#pluginsNote');
+  if (note) note.textContent = m;
+  $('#browserStatus').textContent = m;
+}
+async function setPlugin(key, on, name) {
+  await saveSettings({ [key]: on });
+  paintPlugins();
+  let m = name + (on ? ' plugin is on.' :
+    ' plugin is off — its button is hidden.');
+  if (key === 'browserAdBlock')
+    m = on
+      ? 'Ad block on — common ad spaces will be ' +
+        'hidden on new pages.'
+      : 'Ad block off — new pages will show ad spaces.';
+  if (key === 'pluginDarkMode') {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        await invoke('browser_dark_mode_apply', { on });
+        m = on
+          ? 'Dark mode on — light pages turn dark.'
+          : 'Dark mode off — pages keep their colours.';
+      } catch (e) {
+        m = (on ? 'Dark mode on for new pages. '
+          : 'Dark mode off for new pages. ') +
+          (e.message || e);
+      }
+    }
+  }
+  pluginStatus(m);
+}
+document.querySelectorAll('[data-plugin-key]')
+  .forEach((b) => {
+    b.onclick = () => setPlugin(b.dataset.pluginKey,
+      !pluginOn(b.dataset.pluginKey),
+      b.dataset.pluginName);
+  });
+const pluginDarkBtn = $('#pluginDarkBtn');
+if (pluginDarkBtn) pluginDarkBtn.onclick = () =>
+  setPlugin('pluginDarkMode',
+    !pluginOn('pluginDarkMode'), 'Dark mode');
+const pluginTranslateBtn = $('#pluginTranslateBtn');
+if (pluginTranslateBtn)
+  pluginTranslateBtn.onclick = async () => {
+    if (!pluginOn('pluginTranslate')) return;
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) {
+      pluginStatus('Translate needs the MyDesk Plus ' +
+        'app page window.');
+      return;
+    }
+    pluginStatus('Reading page for translate…');
+    try {
+      const d = await invoke('browser_page_read');
+      if (!d || d.ok === false)
+        throw new Error((d && d.error) ||
+          'Page could not be read.');
+      const text = (d.selection || d.text || '')
+        .slice(0, 1500);
+      if (!text.trim())
+        throw new Error('No page text found to ' +
+          'translate.');
+      openPage('https://translate.google.com/' +
+        '?sl=auto&tl=hi&op=translate&text=' +
+        encodeURIComponent(text));
+      pluginStatus('Opened in Google Translate ' +
+        '(Hindi). Page text was sent to Google ' +
+        'Translate.');
+    } catch (e) {
+      pluginStatus('Translate could not start: ' +
+        (e.message || e));
+    }
+  };
+const pluginScreenshotBtn = $('#pluginScreenshotBtn');
+if (pluginScreenshotBtn)
+  pluginScreenshotBtn.onclick = async () => {
+    if (!pluginOn('pluginScreenshot')) return;
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) {
+      pluginStatus('Screenshot needs the MyDesk Plus ' +
+        'app.');
+      return;
+    }
+    pluginStatus('Screenshot: select the area…');
+    try {
+      const d = await invoke('browser_screenshot');
+      if (!d || d.ok === false)
+        throw new Error((d && d.error) ||
+          'Screenshot could not be taken.');
+      pluginStatus(d.message ||
+        ('Screenshot saved: ' + d.path));
+    } catch (e) {
+      pluginStatus('Screenshot failed: ' +
+        (e.message || e));
+    }
+  };
+const pluginVideoBtn = $('#pluginVideoBtn');
+if (pluginVideoBtn) pluginVideoBtn.onclick = async () => {
+  if (!pluginOn('pluginVideoDownload')) return;
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    pluginStatus('Video download needs the MyDesk ' +
+      'Plus app page window.');
+    return;
+  }
+  pluginStatus('Looking for a direct video file…');
+  try {
+    const d = await invoke('browser_video_download');
+    if (!d || d.ok === false)
+      throw new Error((d && d.error) ||
+        'Video could not be downloaded.');
+    pluginStatus('Downloading ' + d.name + ' to ' +
+      d.folder + ' — Live Activity will show when ' +
+      'it finishes.');
+  } catch (e) {
+    pluginStatus('Video download: ' + (e.message || e));
+  }
+};
+const pluginPasswordBtn = $('#pluginPasswordBtn');
+if (pluginPasswordBtn)
+  pluginPasswordBtn.onclick = async () => {
+    if (!pluginOn('pluginPasswordManager')) return;
+    // Strong password banao + copy karo; store kahin
+    // nahi hota. Page par login form hai ya nahi, bas
+    // ye check hota hai — password padha nahi jata.
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ' +
+      'abcdefghijkmnpqrstuvwxyz23456789' +
+      '!@#$%^&*()-_=+';
+    const buf = new Uint32Array(20);
+    crypto.getRandomValues(buf);
+    const pwd = [...buf]
+      .map((n) => chars[n % chars.length]).join('');
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(pwd);
+      copied = true;
+    } catch { /* clipboard na mile to message saaf */ }
+    let loginNote = '';
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      try {
+        const d = await invoke('browser_login_check');
+        if (d && d.ok)
+          loginNote = d.passwordFields > 0
+            ? ' This page (' + d.host + ') has a ' +
+              'login form — paste the password there ' +
+              'and save it in your system keychain ' +
+              'or password manager.'
+            : ' No login form found on this page.';
+      } catch { /* page na ho to sirf generator */ }
+    }
+    pluginStatus((copied
+      ? 'Strong password copied ✓ — paste it where ' +
+        'you need it.'
+      : 'Password could not be copied — clipboard ' +
+        'is not available here.') +
+      ' MyDesk does not store passwords.' + loginNote);
+  };
+paintPlugins();
+const chromeWebStoreBtn = $('#chromeWebStoreBtn');
+if (chromeWebStoreBtn) chromeWebStoreBtn.onclick = () =>
+  openPage('https://chromewebstore.google.com/');
+const extensionFileBtn = $('#extensionFileBtn');
+const extensionFileInput = $('#extensionFileInput');
+if (extensionFileBtn && extensionFileInput) {
+  extensionFileBtn.onclick = () => extensionFileInput.click();
+  extensionFileInput.onchange = async () => {
+    const file = extensionFileInput.files &&
+      extensionFileInput.files[0];
+    extensionFileInput.value = '';
+    if (!file) return;
+    const note = $('#extensionsNote');
+    try {
+      const r = await fetch('/api/local/browser/extension', {
+        method: 'POST',
+        headers: { 'X-File-Name':
+          encodeURIComponent(file.name) },
+        body: file,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error ||
+        'Extension file could not be saved.');
+      if (note) note.textContent = d.message;
+      $('#browserStatus').textContent = d.message;
+    } catch (e) {
+      if (note) note.textContent = e.message;
+      $('#browserStatus').textContent = e.message;
+    }
+    loadExtensionsList();
+  };
+}
 // engine change re-runs current search immediately
 const oldRenderEngines = renderEngines;
 renderEngines = function() { oldRenderEngines();
@@ -2440,11 +4024,13 @@ document.querySelector('#permAccessBtn')?.addEventListener('click', () => openPe
 // Settings: sync + updates
 document.querySelector('#syncBtn')?.addEventListener('click', async () => {
   await post('/api/local/sync', { on: !state.syncEnabled }); pollState(); });
-// v5.0.7 (rn): Check for Updates = sirf check, batao
-// update available hai ya nahi — download/install usse
-// shuru NA ho, confirmation dialog bhi wahi se na khule.
-// Download & Install Update = confirmation poochh kar
-// download+install, progress bar percent ke saath saamne.
+// rn sudhaar (27 Dec 2026): alag "Check for Updates"
+// button gaya — sirf ek "Check and Install Updates"
+// button: dabane par pehle check, naya ho to confirmation
+// ke baad download+install (progress bar percent ke saath
+// saamne), naya na ho to up to date dikhe. Purana
+// sirf-check wala rule supersede. Bagal me Previous
+// Version (rollback) option.
 function setUpdateInfo(text) {
   window.__updateSticky = text;
   const el = $('#updateInfo');
@@ -2469,36 +4055,24 @@ function hideUpdateProgress() {
   const wrap = $('#updateProgressWrap');
   if (wrap) wrap.classList.add('hidden');
 }
-async function checkUpdateOnly() {
-  setUpdateInfo('Checking for updates…');
-  try {
-    const d = await post('/api/local/update-check');
-    if (d.newer) {
-      setUpdateInfo(`Update available: ${d.versionName} ` +
-        `(you have ${d.currentVersion}). ` +
-        'Press Download & Install Update to install it.');
-    } else {
-      setUpdateInfo(d.message ||
-        `MyDesk Plus is up to date (${d.currentVersion}).`);
-    }
-  } catch (e) {
-    setUpdateInfo('⚠ Update check failed: ' + e.message);
-  }
-}
 // App ke andar ka confirmation dialog (OK/Cancel).
 // Dialog na mile to false — bina confirmation kabhi aage nahi.
-function askUpdateConfirm(versionName) {
+function askUpdateConfirm(versionName, opts) {
+  const o = opts || {};
   return new Promise((resolve) => {
     const overlay = $('#updateConfirmOverlay');
     const okBtn = $('#updateConfirmOk');
     const cancelBtn = $('#updateConfirmCancel');
     const text = $('#updateConfirmText');
+    const title = $('#updateConfirmTitle');
     if (!overlay || !okBtn || !cancelBtn) {
       resolve(false); return;
     }
-    if (text) text.textContent =
-      `Update ${versionName} is available. Download and ` +
-      'install it now? The app will restart after installing.';
+    if (title) title.textContent = o.title || 'Install update?';
+    okBtn.textContent = o.okLabel || 'OK — Download & Install';
+    if (text) text.textContent = o.text ||
+      (`Update ${versionName} is available. Download and ` +
+      'install it now? The app will restart after installing.');
     const done = (v) => {
       overlay.classList.add('hidden');
       okBtn.onclick = null; cancelBtn.onclick = null;
@@ -2512,21 +4086,63 @@ function askUpdateConfirm(versionName) {
     cancelBtn.focus();
   });
 }
+// Download/install progress poll — update aur Previous
+// Version dono ka ek hi rasta, ek hi progress bar.
+function pollUpdateProgress(label) {
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    try {
+      const p = await post('/api/local/update-progress');
+      if (p.phase === 'downloading' || p.phase === 'installing') {
+        showUpdateProgress(p.percent, p.message);
+        setUpdateInfo(p.message);
+      } else if (p.phase === 'error') {
+        clearInterval(timer);
+        window.__updateBusy = false;
+        hideUpdateProgress();
+        setUpdateInfo(p.message);
+      } else if (p.phase === 'done') {
+        clearInterval(timer);
+        window.__updateBusy = false;
+        showUpdateProgress(100, p.message);
+        setUpdateInfo(p.message);
+      }
+    } catch (e) {
+      // App restart ke liye band ho rahi ho sakti hai.
+      if (Date.now() - started > 20000) {
+        clearInterval(timer);
+        window.__updateBusy = false;
+        setUpdateInfo(`Installing ${label} — the app will restart…`);
+      }
+    }
+    if (Date.now() - started > 5 * 60 * 1000) {
+      clearInterval(timer);
+      window.__updateBusy = false;
+      hideUpdateProgress();
+      setUpdateInfo(`⚠ ${label} is taking too long — check the internet connection and try again.`);
+    }
+  }, 400);
+}
 async function downloadInstallUpdate() {
+  if (window.__updateBusy) return;
+  window.__updateBusy = true;
   setUpdateInfo('Checking for updates…');
   let d;
   try {
     d = await post('/api/local/update-check');
   } catch (e) {
+    window.__updateBusy = false;
     setUpdateInfo('⚠ Update check failed: ' + e.message);
     return;
   }
   if (!d.newer) {
+    window.__updateBusy = false;
     setUpdateInfo(d.message ||
       `MyDesk Plus is up to date (${d.currentVersion}).`);
     return;
   }
   if (!d.downloadReady) {
+    window.__updateBusy = false;
     setUpdateInfo('⚠ ' + (d.message ||
       `Update ${d.versionName} is published, but this platform's file is not in the release yet.`));
     return;
@@ -2540,6 +4156,7 @@ async function downloadInstallUpdate() {
   // nahi hota.
   const confirmed = await askUpdateConfirm(d.versionName);
   if (!confirmed) {
+    window.__updateBusy = false;
     setUpdateInfo('Update cancelled — nothing was downloaded.');
     return;
   }
@@ -2550,44 +4167,72 @@ async function downloadInstallUpdate() {
       { confirm: true });
     if (r.ok === false) throw new Error(r.error || 'Update failed');
   } catch (e) {
+    window.__updateBusy = false;
     hideUpdateProgress();
     setUpdateInfo('⚠ Update failed: ' + e.message);
     return;
   }
   // Progress bar percent ke saath, install step bhi dikhe.
-  const started = Date.now();
-  const timer = setInterval(async () => {
-    try {
-      const p = await post('/api/local/update-progress');
-      if (p.phase === 'downloading' || p.phase === 'installing') {
-        showUpdateProgress(p.percent, p.message);
-        setUpdateInfo(p.message);
-      } else if (p.phase === 'error') {
-        clearInterval(timer);
-        hideUpdateProgress();
-        setUpdateInfo(p.message);
-      } else if (p.phase === 'done') {
-        clearInterval(timer);
-        showUpdateProgress(100, p.message);
-        setUpdateInfo(p.message);
-      }
-    } catch (e) {
-      // App restart ke liye band ho rahi ho sakti hai.
-      if (Date.now() - started > 20000) {
-        clearInterval(timer);
-        setUpdateInfo('Installing update — the app will restart…');
-      }
-    }
-    if (Date.now() - started > 5 * 60 * 1000) {
-      clearInterval(timer);
-      hideUpdateProgress();
-      setUpdateInfo('⚠ Update is taking too long — check the internet connection and try again.');
-    }
-  }, 400);
+  pollUpdateProgress('update');
 }
-$('#updateCheckBtn').onclick = checkUpdateOnly;
+// Previous Version (rollback, rn): ek click -> pehle
+// GitHub releases se current se pehle wala version dhundo,
+// confirmation dikhao, OK par hi wahi download+install
+// rasta chale jo update ka hai (uninstall kabhi nahi,
+// pairing/settings bache rehte hain). Previous na mile ya
+// download fail ho to saaf error — jhootha success nahi.
+async function previousVersion() {
+  if (window.__updateBusy) return;
+  window.__updateBusy = true;
+  setUpdateInfo('Checking for previous version…');
+  let d;
+  try {
+    d = await post('/api/local/update-previous-check');
+  } catch (e) {
+    window.__updateBusy = false;
+    setUpdateInfo('⚠ Previous Version failed: ' + e.message);
+    return;
+  }
+  if (!d.found || !d.downloadReady) {
+    window.__updateBusy = false;
+    setUpdateInfo('⚠ ' + (d.message ||
+      'No previous version found — nothing was installed.'));
+    return;
+  }
+  const confirmed = await askUpdateConfirm(d.versionName, {
+    title: 'Go back to previous version?',
+    text: `Go back to previous version ${d.versionName}? ` +
+      `You have ${d.currentVersion}. Pairing and settings ` +
+      'will be kept. The app will restart after installing.',
+    okLabel: `OK — Install ${d.versionName}`,
+  });
+  if (!confirmed) {
+    window.__updateBusy = false;
+    setUpdateInfo('Previous Version cancelled — nothing was downloaded.');
+    return;
+  }
+  showUpdateProgress(0,
+    `Downloading previous version ${d.versionName}… 0%`);
+  setUpdateInfo(`Downloading previous version ${d.versionName}…`);
+  try {
+    const r = await post('/api/local/update-rollback',
+      { confirm: true, versionName: d.versionName });
+    if (r.ok === false) throw new Error(r.error || 'Previous Version failed');
+  } catch (e) {
+    window.__updateBusy = false;
+    hideUpdateProgress();
+    setUpdateInfo('⚠ Previous Version failed: ' + e.message);
+    return;
+  }
+  pollUpdateProgress(`previous version ${d.versionName}`);
+}
 const openActionsBtn = document.querySelector('#openActionsBtn');
 if (openActionsBtn) openActionsBtn.onclick = downloadInstallUpdate;
+const previousVersionBtn =
+  document.querySelector('#previousVersionBtn');
+if (previousVersionBtn) {
+  previousVersionBtn.onclick = previousVersion;
+}
 // v1.0.5 ke baad ka fix (rn, 27 Dec 2026): Update from
 // File option hataya gaya tha, lekin yahan uske
 // #updatePick input ka onchange handler bacha reh gaya.
@@ -4189,8 +5834,19 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   if (smClose) smClose.onclick = () =>
     $('#secondMonitorHelp')?.classList.add('hidden');
   const browserClose = $('#browserCloseBtn');
-  if (browserClose) browserClose.onclick = () =>
+  if (browserClose) browserClose.onclick = () => {
+    // Temp/Save = Temp ho to Browser band hote hi
+    // history/cookies/cache/site data saaf; Save par
+    // kuch nahi mitta. Khuli page window band hone par
+    // Rust phir se saaf karta hai.
+    if (settings.browserDataMode === 'temp') {
+      post('/api/browser/history/clear').catch(() => {});
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (invoke) invoke('clear_temp_browser').catch(() => {});
+      status('Temp/Save: Temp browser data cleared.');
+    }
     showPage('home');
+  };
   const settingsClose = $('#settingsCloseBtn');
   if (settingsClose) settingsClose.onclick = () =>
     showPage('home');
@@ -4212,9 +5868,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         'your phone');
     const msgApp = /whatsapp|instagram|telegram/i;
     list.innerHTML = all.length ? all.map((n) => {
-      const app = cleanNotifText(n.app) || 'App';
+      const app = notifAppLabel(n);
       const title = cleanNotifText(n.title);
       const text = cleanNotifText(n.text);
+      const sender = cleanNotifText(n.sender);
+      const social = socialKeyOf(n.package || '') ||
+        socialKeyOf(n.app || '');
       const when = n.ts ? relTime(Number(n.ts) * 1000) : '';
       const canReply = !!(n.key && (n.canReply || msgApp.test(app)));
       const reply = canReply
@@ -4224,12 +5883,22 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
           `<button type="button" class="dash-end" ` +
           `data-hist-reply="${escHtml(n.key)}">Send</button></div>`
         : '';
+      const openWeb = social
+        ? `<div class="notif-reply-row">` +
+          `<button type="button" class="dash-end" ` +
+          `data-open-social="${social}">Open ` +
+          `${escHtml(SOCIAL_WEB[social].label)} Web` +
+          `</button></div>`
+        : '';
       return `<div class="dash-srow dash-notif-row"><span ` +
-        `style="font-size:18px">🔔</span><div style="flex:1;min-width:0">` +
+        `style="font-size:18px">${social
+          ? SOCIAL_WEB[social].icon : '🔔'}</span>` +
+        `<div style="flex:1;min-width:0">` +
         `<div>${escHtml(app)}</div>` +
         `<div class="mt">${escHtml(
-          [title, text].filter(Boolean).join(': '))}</div>` +
-        reply +
+          [sender && sender !== title ? sender : '',
+           title, text].filter(Boolean).join(': '))}</div>` +
+        reply + openWeb +
         `</div><span class="right">${escHtml(when)}` +
         `</span></div>`;
     }).join('')
@@ -4256,6 +5925,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       const input = b.parentElement.querySelector('.notif-reply-input');
       if (input) input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
     });
+    list.querySelectorAll('[data-open-social]')
+      .forEach((b) => { b.onclick = () =>
+        openSocialWeb(b.dataset.openSocial); });
     $('#dashNotifOverlay').classList.remove('hidden');
   }
   $('#dashNotifClear').onclick = async () => {
@@ -4655,6 +6327,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       if (!(settings && settings.shelfOn === false))
         pcList.push({ i: '🗂️', l: 'Shelf',
           fn: () => dashAction('shelf') });
+      // Social web is machine ka apna hai — PC connected
+      // ho ya na ho, shortcut chale.
+      pcList.push(...socialShortcutControls());
       return pcList;
     }
     const off = !(state && state.connected);
@@ -4689,6 +6364,10 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         ? [{ i: '🗂️', l: 'Shelf',
             fn: () => dashAction('shelf') }]
         : []),
+      // WhatsApp/Instagram/Facebook web (rn, 1.0.9):
+      // phone connected ho ya na ho khule; unke phone
+      // notification Notification History me aate hain.
+      ...socialShortcutControls(),
       // v4.33 (rn): Lock Phone gaya. Lock Mac / Lock PC
       // apne sahi context mein rehte hain.
     ];
@@ -5331,7 +7010,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     for (const c of dashControls()) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'dash-ctl';
+      b.className = 'dash-ctl' +
+        (c.cls ? ' ' + c.cls : '');
+      if (c.title) b.title = c.title;
       b.innerHTML = `<span class="i">${c.i}</span>` +
         `<span class="l">${escHtml(c.l)}</span>`;
       // v4.29 (rn): device connected na ho to uske features

@@ -27,6 +27,13 @@
          jagah), band hote hi naam wapas. -->
     <div class="titlebar-row titlebar-row-top" data-tauri-drag-region>
       <span class="titlebar-title"><span class="titlebar-name">MyDesk Plus by RN</span></span>
+      <!-- Temp/Save naam ke theek neeche, right corner
+           me hi (rn): naam thoda upar, ye uske neeche. -->
+      <button class="temp-save-switch save-on" id="tempSaveBtn"
+        type="button" role="switch" aria-checked="false"
+        aria-label="Temp/Save" title="Temp/Save"><span
+        class="temp-save-side temp-side">Temp</span><span
+        class="temp-save-side save-side">Save</span></button>
       <div id="titlebarBrowser" class="hidden"
         aria-label="Browser bar"></div>
     </div>
@@ -48,11 +55,23 @@
           <button type="button" class="dash-tab"
             id="dashTabSettings">Settings</button>
         </nav>
+        <!-- Voice control (rn, 1.0.9): mic dabao, bolo —
+             Dashboard/Tools/Browser/Settings, naya tab,
+             tab band, search. Web Speech API jahan chale
+             wahan; na chale to saaf message. -->
+        <button type="button" class="voice-cmd-btn"
+          id="voiceCmdBtn" aria-pressed="false"
+          title="Voice control — tap and speak a command"
+          aria-label="Voice control"><svg viewBox="0 0 24 24"
+          aria-hidden="true"><path fill="currentColor"
+          d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></button>
         <!-- rn (27 Dec 2026, 1.0.9): Settings chautha
              tab hai, alag gear duplicate nahi. -->
       </span>
     </div>
   </header>
+  <div class="voice-cmd-status hidden" id="voiceCmdStatus"
+    role="status" aria-live="polite"></div>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
        Sirf Phone + PC cards, beech mein link symbol — Mac
        card nahi (yeh Mac khud hai). Phone Settings nahi,
@@ -457,14 +476,335 @@
             type="button">History</button>
           <button class="browser-link" id="clearHistoryBtn"
             type="button">Clear</button>
-          <button class="browser-link" id="onPhoneBtn"
-            type="button">Open on Phone</button>
+          <!-- Send Tab (1.0.9): sirf connected device ka
+               button dikhe, disconnected hide (app.js
+               pollState se paint hota hai). -->
+          <button class="browser-link hidden" id="sendTabPhoneBtn"
+            type="button">Send Tab to Phone</button>
+          <button class="browser-link hidden" id="sendTabPeerBtn"
+            type="button">Send Tab to PC</button>
           <button class="browser-link hidden" id="searchBtn"
             type="button">Search</button>
+          <button class="browser-link" id="deepseekBtn"
+            type="button" aria-pressed="false"
+            title="AI Chat — DeepSeek (full-screen Browser only; internet required)">AI Chat</button>
+          <!-- Plugins (rn, 1.0.9): jo plugin off hai uska
+               button hide rehta hai (Browser Settings >
+               Plugins, sab saved). -->
+          <button class="browser-link" id="pluginTranslateBtn"
+            type="button">Translate</button>
+          <button class="browser-link" id="pluginScreenshotBtn"
+            type="button">Screenshot</button>
+          <button class="browser-link" id="pluginVideoBtn"
+            type="button">Video Download</button>
+          <button class="browser-link" id="pluginPasswordBtn"
+            type="button">Passwords</button>
+          <button class="browser-link" id="pluginDarkBtn"
+            type="button" aria-pressed="false">Page Dark</button>
+          <button class="browser-link" id="browserSettingsBtn"
+            type="button">Browser Settings</button>
         </span>
+      </div>
+      <!-- Bookmarks/History list title bar ke bilkul
+           neeche attach (rn): upar/neeche line ya gap nahi. -->
+      <div id="browserList" class="browser-list"></div>
+      <!-- Browser ki apni Settings (rn, 1.0.9): sab
+           setting saved rehti hai. -->
+      <div id="browserSettingsPanel" class="browser-settings hidden">
+        <div class="browser-settings-row">
+          <span>Search engine</span>
+          <select id="browserSettingsEngine"
+            aria-label="Search engine"></select>
+        </div>
+        <div class="browser-settings-row">
+          <span>Browser mode
+            <small>By default the Browser follows the
+            app's dark/light mode. Choose Dark or Light
+            here to keep the Browser in that mode —
+            saved.</small></span>
+          <select id="browserModeSelect"
+            aria-label="Browser mode">
+            <option value="app">App mode (default)</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </div>
+        <div class="browser-settings-row">
+          <span>Temp/Save</span>
+          <button class="temp-save-switch save-on"
+            id="browserSettingsTempSave" type="button"
+            role="switch" aria-checked="false"
+            aria-label="Temp/Save"><span
+            class="temp-save-side temp-side">Temp</span><span
+            class="temp-save-side save-side">Save</span></button>
+        </div>
+        <div class="browser-settings-row">
+          <span>Bookmark bar</span>
+          <button class="switch" id="browserBookmarkBarToggle"
+            type="button" aria-label="Bookmark bar"></button>
+        </div>
+        <div class="browser-settings-row">
+          <span>Downloads folder</span>
+          <span class="browser-settings-download">
+            <select id="browserDownloadFolder"
+              aria-label="Downloads folder">
+              <option value="downloads">Downloads</option>
+              <option value="desktop">Desktop</option>
+              <option value="documents">Documents</option>
+              <option value="custom">Custom folder…</option>
+            </select>
+            <input id="browserDownloadCustom" class="hidden"
+              placeholder="Full folder path"
+              aria-label="Custom downloads folder path">
+          </span>
+        </div>
+        <div class="browser-settings-row">
+          <span>History</span>
+          <button class="browser-link" id="browserClearHistoryBtn"
+            type="button">Clear history</button>
+        </div>
+        <!-- Plugins (rn, 1.0.9): sab built-in, har ek ka
+             on/off saved. Jo sach me nahi ho sakta woh
+             har plugin ke neeche saaf likha hai. -->
+        <div class="browser-settings-plugins">
+          <div class="browser-settings-row">
+            <span>Plugins
+              <small>Built into MyDesk Plus. Turn any
+              plugin off here — the choice is saved and
+              its button hides.</small></span>
+          </div>
+          <div class="browser-settings-row">
+            <span>Ad block
+              <small>Common ad spaces are hidden on new
+              pages. Network-level ad/tracker blocking is
+              not available in this WebView, so some ads
+              can still appear.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true" aria-label="Ad block plugin"
+              data-plugin-key="browserAdBlock"
+              data-plugin-name="Ad block"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>Password manager
+              <small>Generates a strong password and checks
+              whether the current page has a login form.
+              MyDesk does NOT store your passwords — there
+              is no safe built-in vault here yet, so keep
+              passwords in your system keychain or a
+              dedicated password manager.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true"
+              aria-label="Password manager plugin"
+              data-plugin-key="pluginPasswordManager"
+              data-plugin-name="Password manager"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>Dark mode (pages)
+              <small>Makes light pages dark. Photos and
+              videos keep their colours; already-dark
+              pages are left alone. Some sites may look
+              odd — turn it off for those.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true" aria-label="Dark mode plugin"
+              data-plugin-key="pluginDarkMode"
+              data-plugin-name="Dark mode"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>Video download
+              <small>Downloads a direct video file playing
+              on the page, to your downloads folder.
+              Streaming video (YouTube and similar),
+              live streams and protected video cannot be
+              downloaded. Only download videos you have
+              the right to save.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true"
+              aria-label="Video download plugin"
+              data-plugin-key="pluginVideoDownload"
+              data-plugin-name="Video download"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>Screenshot
+              <small>Mac: select an area, the picture saves
+              to your downloads folder. Windows: the
+              Snipping Tool opens and you save it there.
+              This WebView cannot capture the page by
+              itself.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true" aria-label="Screenshot plugin"
+              data-plugin-key="pluginScreenshot"
+              data-plugin-name="Screenshot"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>Translate
+              <small>Reads the current page text and opens
+              it in Google Translate (Hindi). The text is
+              sent to Google Translate — do not use it on
+              private pages.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true" aria-label="Translate plugin"
+              data-plugin-key="pluginTranslate"
+              data-plugin-name="Translate"></button>
+          </div>
+          <div class="browser-settings-row">
+            <span>PDF
+              <small>Opens the page print dialog — choose
+              Save as PDF there. This WebView cannot save
+              a PDF file directly without the
+              dialog.</small></span>
+            <button class="switch" type="button" role="switch"
+              aria-checked="true" aria-label="PDF plugin"
+              data-plugin-key="pluginPdf"
+              data-plugin-name="PDF"></button>
+          </div>
+          <div class="muted" id="pluginsNote"></div>
+        </div>
+        <div class="browser-settings-extensions">
+          <div class="browser-settings-row">
+            <span>Extensions</span>
+            <span>
+              <button class="browser-link" id="chromeWebStoreBtn"
+                type="button">Chrome Web Store</button>
+              <button class="browser-link" id="extensionFileBtn"
+                type="button">Add extension file (.crx/.zip)</button>
+              <input id="extensionFileInput" class="hidden"
+                type="file" accept=".crx,.zip">
+            </span>
+          </div>
+          <!-- Default extension (AI wale bhi) naam ke saath
+               dikhte hain, par chalte hue NAHI dikhaye
+               jaate: ye WebView Chrome extension chala hi
+               nahi sakta. AI toggle sirf saved pasand hai,
+               on hone par bhi extension active nahi hota
+               aur site/browser data read/write nahi karta.
+               Built-in ad-block alag hai, uBlock Origin ke
+               naam par nahi dikhaya jata. -->
+          <div class="default-extensions">
+            <div class="browser-settings-row">
+              <span>uBlock Origin
+                <small>Not active — cannot run in this
+                WebView. The built-in ad-block above is
+                separate and is not uBlock Origin.</small></span>
+              <span>
+                <button class="browser-link" type="button"
+                  data-ext-download="https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm">Download</button>
+                <button class="browser-link" type="button"
+                  data-ext-activate="uBlock Origin">Activate</button>
+              </span>
+            </div>
+            <div class="browser-settings-row">
+              <span>Adaptive Tab Color
+                <small>Not active — cannot run in this
+                WebView.</small></span>
+              <span>
+                <button class="browser-link" type="button"
+                  data-ext-download="https://chromewebstore.google.com/search/Adaptive%20Tab%20Color">Download</button>
+                <button class="browser-link" type="button"
+                  data-ext-activate="Adaptive Tab Color">Activate</button>
+              </span>
+            </div>
+            <div class="browser-settings-row">
+              <span>Muse Chrome extension
+                <small>Not active — cannot run in this
+                WebView.</small></span>
+              <span>
+                <button class="browser-link" type="button"
+                  data-ext-download="https://chromewebstore.google.com/search/Muse">Download</button>
+                <button class="browser-link" type="button"
+                  data-ext-activate="Muse Chrome extension">Activate</button>
+              </span>
+            </div>
+            <div class="browser-settings-row">
+              <span>AI extensions
+                <small>AI extensions work only in
+                full-screen Browser. AI Chat (DeepSeek)
+                below is built into MyDesk Plus and works
+                in this app; it needs an internet
+                connection.
+                ChatGPT and
+                Gemini are listed by default only: their
+                on/off switch only saves your preference —
+                Chrome extensions cannot run in this WebView,
+                so they are not active here and cannot read
+                or write site or browser data in this
+                app.</small></span>
+            </div>
+            <div class="browser-settings-row">
+              <span>AI Chat — DeepSeek (built-in)
+                <small>Built into MyDesk Plus — no download
+                and no API key: nothing to paste here.
+                Internet connection required. Works only
+                in full-screen Browser (AI Chat button in
+                the Browser toolbar). Opens
+                chat.deepseek.com in a side window
+                next to the app, can read the current page
+                and insert text into it. Log in on the
+                DeepSeek site yourself; MyDesk never asks
+                for or stores your DeepSeek password.
+                <span id="deepseekExtStatus">On.</span></small></span>
+              <span class="ext-actions">
+                <button class="switch on" type="button"
+                  role="switch" aria-checked="true"
+                  aria-label="AI Chat (DeepSeek) built-in"
+                  id="deepseekExtToggle"></button>
+              </span>
+            </div>
+            <div class="browser-settings-row">
+              <span>ChatGPT
+                <small>Official extension by OpenAI.
+                <span data-ai-ext-status="chatgpt">On by
+                default (saved preference) — not active in
+                this WebView.</span></small></span>
+              <span class="ext-actions">
+                <button class="browser-link" type="button"
+                  data-ext-download="https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg">Download</button>
+                <button class="switch" type="button" role="switch"
+                  aria-checked="true"
+                  aria-label="ChatGPT extension preference"
+                  data-ai-ext-toggle="chatgpt"
+                  data-ai-ext-name="ChatGPT"></button>
+              </span>
+            </div>
+            <!-- Claude (rn): paid plan hai, download NAHI
+                 hoga — isliye na Download button hai, na
+                 on/off switch, na by-default download. -->
+            <div class="browser-settings-row">
+              <span>Claude in Chrome
+                <small>Official extension by Anthropic. It
+                works only with a paid Claude plan, so it
+                will not be downloaded — there is no
+                download or auto-download for Claude here,
+                and it is not active in this
+                WebView.</small></span>
+            </div>
+            <div class="browser-settings-row">
+              <span>Gemini in Chrome
+                <small>Built into Google Chrome itself, so
+                there is no extension to download. It is not
+                available in this WebView.
+                <span data-ai-ext-status="gemini">On by
+                default (saved preference) — not active in
+                this WebView.</span></small></span>
+              <span class="ext-actions">
+                <button class="switch" type="button" role="switch"
+                  aria-checked="true"
+                  aria-label="Gemini in Chrome preference"
+                  data-ai-ext-toggle="gemini"
+                  data-ai-ext-name="Gemini in Chrome"></button>
+              </span>
+            </div>
+          </div>
+          <div class="muted" id="extensionsNote">Chrome
+            extensions cannot run in this app's WebView
+            (WKWebView on Mac, WebView2 on Windows), so an
+            extension file can be saved here but it will
+            not be installed or active.</div>
+          <div id="extensionsList" class="muted"></div>
+        </div>
       </div>
       <div id="browserTabs" class="browser-tabs"></div>
       <div class="browser-pagebar" id="browserPagebar">
+        <button class="browser-link" id="pageHomeBtn" type="button" title="Home">⌂ Home</button>
         <button class="browser-link" id="pageBackBtn" type="button" title="Back">← Back</button>
         <button class="browser-link" id="pageForwardBtn" type="button" title="Forward">Forward →</button>
         <button class="browser-link" id="pageReloadBtn" type="button" title="Reload">⟳ Reload</button>
@@ -474,9 +814,9 @@
         <button class="browser-link" id="pageShareBtn" type="button" title="Share">Share</button>
         <button class="browser-link" id="pageBookmarkBtn" type="button" title="Bookmark">☆ Bookmark</button>
       </div>
-      <div id="browserList" class="browser-list"></div>
+      <div class="browser-main-row">
       <div class="browser-view" id="browserView">
-        <div class="browser-status" id="browserStatus">Search results open in a new window.</div>
+        <div class="browser-status" id="browserStatus">Welcome to MyDesk Browser</div>
         <div id="pageView"></div>
         <div class="browser-quick" id="browserQuick">
           <button class="browser-tile" data-site="YouTube" type="button"><span class="browser-tile-mark yt">▶</span>YouTube</button>
@@ -484,6 +824,52 @@
           <button class="browser-tile" data-site="Google" type="button"><span class="browser-tile-mark gg">G</span>Google</button>
           <button class="browser-tile" data-site="Wikipedia" type="button"><span class="browser-tile-mark wk">W</span>Wikipedia</button>
         </div>
+      </div>
+      <!-- DeepSeek built-in extension (rn, 1.0.9): apna
+           side panel. chat.deepseek.com iframe me khulne
+           se mana karta hai (frame-ancestors 'none'), isliye
+           website is panel ke andar embed nahi hoti — woh
+           app ke bagal me ek side window me khulti hai.
+           Panel se current page read karke text yahan aata
+           hai, phir DeepSeek ke chat box me bhara ja sakta
+           hai ya wapas page ke text box me insert ho sakta
+           hai. Login rn khud site par karega. -->
+      <aside id="deepseekPanel" class="deepseek-panel hidden"
+        aria-label="AI Chat (DeepSeek) side panel">
+        <div class="deepseek-head">
+          <span>AI Chat — DeepSeek</span>
+          <button class="browser-link" id="deepseekPanelClose"
+            type="button" title="Close panel"
+            aria-label="Close AI Chat panel">✕</button>
+        </div>
+        <p class="deepseek-note">This is the app's AI Chat,
+          powered by DeepSeek. Internet connection required;
+          no API key is needed or stored in MyDesk.
+          chat.deepseek.com opens in a side window next to
+          the app (the site does not allow being embedded in
+          a panel). Log in there yourself — MyDesk never
+          asks for or stores your password.</p>
+        <div class="deepseek-actions">
+          <button class="browser-link" id="deepseekOpenBtn"
+            type="button">Open AI Chat</button>
+          <button class="browser-link" id="deepseekReadBtn"
+            type="button">Read current page</button>
+        </div>
+        <textarea id="deepseekText" rows="9"
+          placeholder="Type your question for AI Chat here, or read the current page into this box. Then send it to DeepSeek or insert it into the page."
+          aria-label="AI Chat panel text"></textarea>
+        <div class="deepseek-actions">
+          <button class="browser-link" id="deepseekSendBtn"
+            type="button">Send text to AI Chat</button>
+          <button class="browser-link" id="deepseekInsertBtn"
+            type="button">Insert into page</button>
+        </div>
+        <p class="deepseek-note">Send fills DeepSeek's chat
+          box only — check it there and press Send in the
+          side window. Insert puts the text into the page's
+          focused text box.</p>
+        <div class="deepseek-status" id="deepseekStatus"></div>
+      </aside>
       </div>
     </div>
   </section>
@@ -714,16 +1100,16 @@
             </div>
             <div class="muted pad" id="updateProgressText"></div>
           </div>
-          <div class="row gap pad"><button class="btn" id="updateCheckBtn">Check for Updates</button>
-          <button class="btn" id="openActionsBtn">Download &amp; Install Update</button>
+          <div class="row gap pad"><button class="btn" id="openActionsBtn">Check and Install Updates</button>
+          <button class="btn" id="previousVersionBtn" type="button">Previous Version</button>
 </div>
-          <div class="muted pad">Check for Updates only checks. Download &amp; Install Update asks for confirmation, shows live progress and installs. Updates are applied only from Settings.</div>
+          <div class="muted pad">Check and Install Updates checks first; if a new version is available it asks for confirmation, then downloads and installs with live progress. If there is no new version it shows up to date. Previous Version goes back to the version before this one, after confirmation — pairing and settings are kept. Updates are applied only from Settings.</div>
           <!-- Update confirmation (rn, 27 Dec 2026): window.confirm
                Tauri WebView mein dikhta nahi, isliye app ke andar
                ka dialog. OK ke bina download/install shuru nahi. -->
           <div class="dash-overlay hidden" id="updateConfirmOverlay" role="alertdialog" aria-label="Confirm update">
             <div class="dash-sheet">
-              <div class="dash-sheet-head"><h2>Install update?</h2></div>
+              <div class="dash-sheet-head"><h2 id="updateConfirmTitle">Install update?</h2></div>
               <div class="dash-sheet-sub" id="updateConfirmText">Download and install the update now? The app will restart after installing.</div>
               <div class="dash-sheet-btns">
                 <button type="button" class="dash-btn" id="updateConfirmCancel">Cancel</button>

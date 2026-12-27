@@ -565,5 +565,18 @@ check('Browser tabs/Temp/fullscreen + toggles (rn, 1.0.9)', (() => {
     html.includes('Auto Clipboard');
 })());
 
+
+check('Update buttons + Browser/AI/social final (rn, 1.0.9)', (() => {
+  const fs = require('fs');
+  const kt = read('android/app/src/main/java/com/rn/twindesk/BrowserSection.kt');
+  return html.includes('Check and Install Updates') &&
+    html.includes('Previous Version') &&
+    !html.includes('>Check for Updates<') &&
+    html.includes('Welcome to MyDesk Browser') &&
+    fs.existsSync('android/app/src/main/java/com/rn/twindesk/AiVoice.kt') &&
+    fs.existsSync('android/app/src/main/java/com/rn/twindesk/Social.kt') &&
+    kt.includes('Welcome to MyDesk Browser');
+})());
+
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);

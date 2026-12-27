@@ -82,7 +82,10 @@ open class MainActivity : Activity() {
     private val AMBER: Int get() = AppTheme.amber(this@MainActivity)
     private val RED: Int get() = AppTheme.red(this@MainActivity)
 
-    private lateinit var pages: List<ScrollView>
+    // Dashboard/Settings ScrollView hain, Browser page
+    // FrameLayout — isliye common type View (CI fix:
+    // List<ScrollView> par browserPage assign nahi hota tha).
+    private lateinit var pages: List<View>
     private var pageIdx = 0
     private var prevPageIdx = 0
     private lateinit var connPill: TextView
@@ -167,6 +170,11 @@ open class MainActivity : Activity() {
     private var bottomNavView: View? = null
     private var headerView: View? = null
     private var bottomNavHost: LinearLayout? = null
+    // AI Chat + Voice row (v1.0.9): header ke neeche,
+    // Dashboard/Settings par dikhe; Browser par wahan
+    // ka apna mic/AI Chat button hai, ye row hide.
+    private var aiVoiceRow: View? = null
+    private var speechVoice: SpeechVoice? = null
     private var browserSection: BrowserSection? = null
     private var browserHost: FrameLayout? = null
     private var aboutDlg: AlertDialog? = null
@@ -185,6 +193,7 @@ open class MainActivity : Activity() {
     private var bluetoothStatusTv: TextView? = null
     private val handler = Handler(Looper.getMainLooper())
     private val stateListener: () -> Unit = { refreshUi() }
+    @Volatile private var browserTabHandling = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     // Mac Wi-Fi/Bluetooth symbol (rn screenshot): Bluetooth
@@ -333,9 +342,14 @@ open class MainActivity : Activity() {
         }
         header.addView(headerLogo)
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Title bar ka naam RIGHT corner me (rn):
+        // beech/left me nahi. Row poori chaudi, naam
+        // right kinare se chipka.
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            layoutParams =
+                LinearLayout.LayoutParams(-1, -2)
         }
         // Titles kabhi zero-width na hon (rn photo, 25 Dec 2026):
         // lamba connected pill titles ko daba deta tha, "MyDesk"
@@ -352,6 +366,8 @@ open class MainActivity : Activity() {
         // header hi hide rehta hai, naam wahan nahi.
         titleRow.addView(label("MyDesk Plus by RN", 20f, INK, true).apply {
             maxLines = 1
+            gravity = Gravity.END
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
         })
         titles.addView(titleRow)
         titles.addView(label("Phone + Computer + PC, One Desk", 11f, MUTED).apply {
@@ -369,6 +385,35 @@ open class MainActivity : Activity() {
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         headerView = header
         root.addView(header)
+        // AI Chat + Voice (v1.0.9 rn): AI Chat app ke
+        // andar DeepSeek WebView (internet lagega,
+        // koi API key hardcode nahi); mic dabakar
+        // bolne se Dashboard/Tools/Browser/Settings,
+        // search, tab command chalte hain.
+        val aiRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(2), dp(16), dp(8))
+        }
+        aiRow.addView(btn("AI Chat", true) {
+            AiChat.show(this@MainActivity)
+        }.apply {
+            contentDescription =
+                "AI Chat — internet required"
+            layoutParams =
+                LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        aiRow.addView(btn("\uD83C\uDFA4 Voice") {
+            startVoice()
+        }.apply {
+            contentDescription =
+                "Voice control — bolkar command do"
+            layoutParams =
+                LinearLayout.LayoutParams(0, -2, 1f)
+                    .apply { leftMargin = dp(8) }
+        })
+        aiVoiceRow = aiRow
+        root.addView(aiRow)
         // Browser Android par wapas (rn naya rule):
         // teesra tab, usi window ka section (page 2),
         // asal WebView. Dashboard/Tools mein duplicate
@@ -416,6 +461,7 @@ open class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        speechVoice?.destroy(); speechVoice = null
         browserSection?.destroy()
         browserSection = null
         AppState.uiVisible = false
@@ -432,6 +478,7 @@ open class MainActivity : Activity() {
         // discovery/reconnect try karegi.
         if (!dropOnly) startSync()
         browserSection?.onResume()
+        drainBrowserTabs()
         captureClipboardToHistory()
         // App khulte hi listener juda hai ya nahi pakdo — access
         // on ho par listener mara ho to dobara bind karwao.
@@ -485,7 +532,9 @@ open class MainActivity : Activity() {
     private fun openBrowser() {
         if (browserSection == null) {
             // Browser ke Home button se Dashboard wapas.
-            val section = BrowserSection(this) { showPage(0) }
+            val section = BrowserSection(this,
+                onHome = { showPage(0) },
+                onVoice = { startVoice() })
             browserSection = section
             browserHost?.addView(section.build(),
                 FrameLayout.LayoutParams(-1, -1))
@@ -495,11 +544,186 @@ open class MainActivity : Activity() {
         showPage(2)
     }
 
+    /**
+     * Desktop se aaya tab (browserTabUrl queue): Browser
+     * me wahi page kholo, phir usi desktop ko
+     * POST /api/browser/tab-ack bhejo. Ack ke jawab me
+     * agla queued tab aaye to wo bhi isi tarah khulta
+     * hai. Ek baar me ek hi tab handle hota hai.
+     */
+    private fun drainBrowserTabs() {
+        if (dropOnly || browserTabHandling) return
+        val item = AppState.peekBrowserTab() ?: return
+        browserTabHandling = true
+        handler.post {
+            try {
+                if (!::pages.isInitialized) {
+                    browserTabHandling = false
+                    return@post
+                }
+                openBrowser()
+                val opened = browserSection
+                    ?.openReceivedTab(item.second) == true
+                if (!opened) {
+                    // Browser ban hi nahi paya: queue me
+                    // rehne do, agle resume/poll par phir
+                    // koshish hogi; ack bilkul nahi.
+                    browserTabHandling = false
+                    return@post
+                }
+                AppState.popBrowserTab(item.first,
+                    item.second)
+                browserTabHandling = false
+                val source = item.first
+                val url = item.second
+                thread {
+                    val acked = if (source == "pc")
+                        Hub.ackBrowserTabTo(
+                            Hub.pcIp(this@MainActivity),
+                            Hub.pcPort(this@MainActivity),
+                            Hub.pcPin(this@MainActivity),
+                            url)
+                    else Hub.ackBrowserTab(
+                        this@MainActivity, url)
+                    if (!acked) {
+                        // Ek retry; phir bhi na ho to
+                        // desktop queue me tab rehta hai
+                        // aur agla poll dobara dega.
+                        Thread.sleep(2000)
+                        if (source == "pc")
+                            Hub.ackBrowserTabTo(
+                                Hub.pcIp(this@MainActivity),
+                                Hub.pcPort(
+                                    this@MainActivity),
+                                Hub.pcPin(this@MainActivity),
+                                url)
+                        else Hub.ackBrowserTab(
+                            this@MainActivity, url)
+                    }
+                }
+                // Queue me aur tab hon to agla bhi kholo.
+                drainBrowserTabs()
+            } catch (e: Exception) {
+                browserTabHandling = false
+            }
+        }
+    }
+
     private fun openTools() {
         startActivity(Intent(this,
             ToolsHubActivity::class.java))
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    // ---- Voice control (v1.0.9): mic -> SpeechRecognizer
+    // -> command yahin execute. Na pehchane to suna hua
+    // text ke saath saaf message, kuch aur nahi chalta.
+    private fun startVoice() {
+        if (speechVoice == null) {
+            speechVoice = SpeechVoice(this,
+                onHeard = { heard ->
+                    val cmd = heard.firstNotNullOfOrNull {
+                        parseVoiceCommand(it) }
+                    if (cmd == null) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Voice control")
+                            .setMessage(
+                                voiceUnknownMessage(
+                                    heard.firstOrNull()
+                                        .orEmpty()))
+                            .setPositiveButton("OK", null)
+                            .show()
+                    } else executeVoice(cmd)
+                },
+                onMessage = { toast(it) })
+        }
+        speechVoice?.start()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults)
+        // Mic permission Allow hote hi sunna shuru.
+        speechVoice?.handlePermissionResult(
+            requestCode, grantResults)
+        if (requestCode == SocialLinks.REQ_CONTACTS)
+            toast(if (grantResults.firstOrNull() ==
+                    android.content.pm.PackageManager
+                        .PERMISSION_GRANTED)
+                "Contacts Allow ho gaya — ab " +
+                    "dobara bolo: WhatsApp par " +
+                    "<naam> ko Hello message karo"
+            else "Contacts permission nahi mili " +
+                "— voice se contact nahi " +
+                "dhoondh sakte, WhatsApp " +
+                "chooser wala rasta chalega.")
+    }
+
+    private fun executeVoice(cmd: VoiceCommand) {
+        when (cmd.kind) {
+            VoiceKind.DASHBOARD -> {
+                showPage(0); toast("Dashboard") }
+            VoiceKind.TOOLS -> openTools()
+            VoiceKind.BROWSER -> openBrowser()
+            VoiceKind.SETTINGS -> {
+                showPage(1); toast("Settings") }
+            VoiceKind.AI_CHAT ->
+                if (pageIdx == 2)
+                    browserSection?.openAiChatPanel()
+                else AiChat.show(this)
+            VoiceKind.PDF_TOOL -> startActivity(
+                Intent(this, ToolsActivity::class.java)
+                    .putExtra("mode", "pdf"))
+            VoiceKind.IMAGE_TOOL -> startActivity(
+                Intent(this,
+                    ImageToolActivity::class.java))
+            VoiceKind.SEARCH -> {
+                openBrowser()
+                browserSection?.voiceSearch(cmd.arg) }
+            VoiceKind.NEW_TAB -> {
+                openBrowser()
+                browserSection?.voiceNewTab() }
+            VoiceKind.CLOSE_TAB -> {
+                openBrowser()
+                browserSection?.voiceCloseTab() }
+            VoiceKind.NEXT_TAB -> {
+                openBrowser()
+                browserSection?.voiceNextTab() }
+            VoiceKind.PREV_TAB -> {
+                openBrowser()
+                browserSection?.voicePrevTab() }
+            VoiceKind.SELECT_TAB -> {
+                openBrowser()
+                browserSection?.voiceSelectTab(
+                    cmd.arg.toIntOrNull() ?: 0) }
+            VoiceKind.WHATSAPP_MESSAGE -> {
+                val parts = cmd.arg.split("\u0001",
+                    limit = 2)
+                SocialLinks.whatsappVoiceMessage(
+                    this, parts.firstOrNull().orEmpty(),
+                    parts.getOrNull(1).orEmpty())
+            }
+            VoiceKind.OPEN_SOCIAL ->
+                SocialApp.fromKey(cmd.arg)?.let {
+                    SocialLinks.open(this, it) }
+            VoiceKind.BACK, VoiceKind.FORWARD,
+            VoiceKind.RELOAD ->
+                if (pageIdx != 2) toast(
+                    "Ye command Browser khule par " +
+                        "chalega — pehle bolo " +
+                        "\"Browser\"")
+                else when (cmd.kind) {
+                    VoiceKind.BACK ->
+                        browserSection?.voiceBack()
+                    VoiceKind.FORWARD ->
+                        browserSection?.voiceForward()
+                    else -> browserSection?.voiceReload()
+                }
+        }
     }
 
     // Dashboard par right se left swipe = Tools (rn).
@@ -566,6 +790,7 @@ open class MainActivity : Activity() {
         val chromeVis = if (target == 2) View.GONE
             else View.VISIBLE
         headerView?.visibility = chromeVis
+        aiVoiceRow?.visibility = chromeVis
         bottomNavHost?.visibility = chromeVis
         if (target != prevIdx) {
             val page = pages[pageIdx]
@@ -1062,6 +1287,45 @@ open class MainActivity : Activity() {
         }
         macCard.addView(transferCancelBtn)
         col.addView(macCard)
+
+        // WhatsApp / Instagram / Facebook (v1.0.9
+        // rn): tap par asal app, app na ho to website;
+        // neeche inke notification naam ke saath,
+        // Reply jahan notification ka Reply zinda ho.
+        val socialCard = card()
+        socialCard.addView(label(
+            "WhatsApp • Instagram • Facebook",
+            15f, INK, true))
+        socialCard.addView(label(
+            "Tap karne par asal app khulega; app " +
+                "phone par na ho to website khulegi.",
+            11.5f, MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                -1, -2).apply { topMargin = dp(4) }
+        })
+        socialCard.addView(row(
+            btn("WhatsApp") {
+                SocialLinks.open(this@MainActivity,
+                    SocialApp.WHATSAPP) },
+            btn("Instagram") {
+                SocialLinks.open(this@MainActivity,
+                    SocialApp.INSTAGRAM) },
+            btn("Facebook") {
+                SocialLinks.open(this@MainActivity,
+                    SocialApp.FACEBOOK) },
+            weights = listOf(1f, 1f, 1f)).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                -1, -2).apply { topMargin = dp(10) }
+        })
+        socialCard.addView(btn(
+            "\uD83D\uDD14 Notifications — naam ke saath") {
+            SocialLinks.showNotifications(
+                this@MainActivity)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                -1, -2).apply { topMargin = dp(8) }
+        })
+        col.addView(socialCard)
 
         // Connect panel ab macCard ke andar hai (v6.05),
         // alag Pair card gaya.
@@ -1908,7 +2172,7 @@ open class MainActivity : Activity() {
     }
 
     // About (v6.05 rn): logo, naam, tagline, version +
-    // wahin Check for Updates aur Update from File
+    // wahin Check and Install Updates, Previous Version
     // (existing updater logic hi use hota hai).
     private fun showAboutDialog() {
         val host = LinearLayout(this).apply {
@@ -1971,24 +2235,40 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(8) }
         }
         host.addView(updateProgressBar)
-        host.addView(btn("Check for Updates", true) {
-            // v5.0.7 (rn): sirf check — download/install nahi.
-            checkUpdate(onlyCheck = true)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(50))
+        // Ek hi update button (rn sudhaar): pehle check,
+        // naya ho to confirmation, phir progress ke saath
+        // download/install; naya na ho to up to date.
+        // Previous Version uske bagal me (ek hi row).
+        host.addView(row(
+            btn("Check and Install Updates", true) {
+                checkUpdate()
+            }.apply {
+                textSize = 13f; minHeight = dp(56)
+            },
+            btn("Previous Version") {
+                // Confirmation -> previous release APK
+                // progress ke saath download -> Android
+                // installer. Android purana versionCode
+                // lagane se rok sakta hai; woh pabandi
+                // confirmation/status me saaf dikhti hai,
+                // jhootha success kabhi nahi.
+                confirmPreviousVersion()
+            }.apply {
+                textSize = 13f; minHeight = dp(56)
+            },
+            weights = listOf(1f, 1f)
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(12) }
         })
-        host.addView(btn("Download & Install Update") {
-            // Confirmation -> progress bar ke saath download.
-            checkUpdate(onlyCheck = false)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(50))
-                .apply { topMargin = dp(8) }
-        })
         host.addView(label(
-            "Check for Updates only checks. Download & " +
-                "Install Update asks for confirmation, " +
-                "shows live progress and installs.",
+            "Check and Install Updates checks first; if a " +
+                "newer version exists it asks for " +
+                "confirmation, then downloads with live " +
+                "progress and installs. Previous Version " +
+                "downloads the release before this one; " +
+                "Android may refuse to install an older " +
+                "version over a newer one.",
             12f, MUTED).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -2153,12 +2433,13 @@ open class MainActivity : Activity() {
             trailing = themeSwitch))
         head.addView(settingRow("ℹ️", "About",
             "MyDesk Plus v${currentVersionName()} · " +
-                "check for updates") { showAboutDialog() })
+                "check and install updates") { showAboutDialog() })
         col.addView(head)
         // Settings list About par khatm (rn v6.06): About
         // ke neeche kuch nahi — Other/Updates/Connection/
-        // Permissions cards gaye. Check for Updates aur
-        // Update from File About ke andar hain; permission
+        // Permissions cards gaye. Check and Install
+        // Updates aur Previous Version About ke andar
+        // hain; permission
         // maangne wale feature apni jagah prompt karte hain.
         return pageScroll(col)
     }
@@ -3791,6 +4072,28 @@ open class MainActivity : Activity() {
     }
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(
+                "open_browser_tab", false)) {
+            intent.removeExtra("open_browser_tab")
+            handler.post { drainBrowserTabs() }
+            return
+        }
+        // Tools screen ke mic se aaya voice command.
+        val voiceKind = intent.getStringExtra(
+            "voice_command")
+        if (!voiceKind.isNullOrBlank()) {
+            val voiceArg = intent.getStringExtra(
+                "voice_arg").orEmpty()
+            intent.removeExtra("voice_command")
+            intent.removeExtra("voice_arg")
+            val kind = try {
+                VoiceKind.valueOf(voiceKind)
+            } catch (_: Exception) { null }
+            if (kind != null) handler.post {
+                executeVoice(VoiceCommand(kind, voiceArg))
+            }
+            return
+        }
         if (intent.getBooleanExtra("open_browser", false)) {
             intent.removeExtra("open_browser")
             handler.post { openBrowser() }
@@ -6147,12 +6450,12 @@ open class MainActivity : Activity() {
     }
 
     // ----------------------------------------------------------- Update
-    // v6.13 (rn): Check for Updates GitHub Releases (public
+    // v6.13 (rn): update check GitHub Releases (public
     // repo) se latest version dekhta hai; naya mile to
     // confirmation, haan par hi APK apne aap download +
     // install (signature verify installApk me hota hai).
     // GitHub na mile to purana Mac wala raasta.
-    private fun checkUpdate(onlyCheck: Boolean) {
+    private fun checkUpdate() {
         updateTv?.text = "Checking for updates…"
         thread {
             val info = try {
@@ -6166,18 +6469,14 @@ open class MainActivity : Activity() {
                 else JSONObject(conn.inputStream.bufferedReader()
                     .readText())
             } catch (e: Exception) { null }
-            if (info == null) { checkUpdateViaMac(onlyCheck); return@thread }
+            if (info == null) { checkUpdateViaMac(); return@thread }
             val code = info.optLong("androidVersionCode", 0)
             val name = info.optString("androidVersionName", "")
             val assetName = info.optString("androidAsset", "")
             runOnUiThread {
                 if (code > currentVersionCode()) {
                     updateTv?.text = "Update available: $name " +
-                        "(you have ${currentVersionName()})" +
-                        if (onlyCheck)
-                            ". Press Download & Install Update to install it."
-                        else ""
-                    if (onlyCheck) return@runOnUiThread
+                        "(you have ${currentVersionName()})"
                     AlertDialog.Builder(this,
                         AppTheme.dialogTheme(this@MainActivity))
                         .setTitle("Update available")
@@ -6201,8 +6500,13 @@ open class MainActivity : Activity() {
     // v5.0.7 (rn): download progress bar percent ke saath
     // saamne dikhe, pura hone par install step saaf dikhe,
     // error bhi saaf dikhe.
-    private fun downloadUpdateWithProgress(name: String, assetName: String = "") {
-        updateTv?.text = "Downloading update $name… 0%"
+    private fun downloadUpdateWithProgress(
+        name: String, assetName: String = "",
+        previousUrl: String? = null
+    ) {
+        val previous = previousUrl != null
+        val what = if (previous) "previous version" else "update"
+        updateTv?.text = "Downloading $what $name… 0%"
         updateProgressBar?.apply {
             visibility = View.VISIBLE
             isIndeterminate = false; progress = 0
@@ -6219,13 +6523,18 @@ open class MainActivity : Activity() {
                 "MyDesk-Plus-v$name-Android.apk",
                 "MyDesk-Plus-Android.apk")
                 .filter { it.isNotEmpty() }.distinct()
+            // Previous Version: usi purani release ka seedha
+            // asset URL (latest/download kabhi nahi, warna
+            // naya version hi aa jayega).
+            val urls = if (previous) listOf(previousUrl!!)
+                else candidates.map {
+                    "https://github.com/11rn/MyDeskplus/releases" +
+                        "/latest/download/" + it }
             try {
                 var c: java.net.HttpURLConnection? = null
                 var lastCode = 0
-                for (cand in candidates) {
-                    val conn = java.net.URL(
-                        "https://github.com/11rn/MyDeskplus/releases" +
-                        "/latest/download/" + cand)
+                for (url in urls) {
+                    val conn = java.net.URL(url)
                         .openConnection() as java.net.HttpURLConnection
                     conn.connectTimeout = 10000
                     conn.readTimeout = 120000
@@ -6235,8 +6544,8 @@ open class MainActivity : Activity() {
                     conn.disconnect()
                 }
                 if (c == null) {
-                    error = "⚠ Update download failed (HTTP " +
-                        "$lastCode) — try again."
+                    error = "⚠ Download failed (HTTP " +
+                        "$lastCode) — try again. Nothing was installed."
                 } else {
                     val conn = c!!
                     val total = conn.contentLengthLong
@@ -6254,38 +6563,50 @@ open class MainActivity : Activity() {
                                 runOnUiThread {
                                     updateProgressBar?.progress = pct
                                     updateTv?.text =
-                                        "Downloading update $name… $pct%"
+                                        "Downloading $what $name… $pct%"
                                 }
                             }
                         }
                     }
                     bytes = out.toByteArray()
                     if (total > 0 && got != total) {
-                        error = "⚠ Update download incomplete — " +
-                            "check the internet connection and try again."
+                        error = "⚠ Download incomplete — " +
+                            "check the internet connection and try again. " +
+                            "Nothing was installed."
                         bytes = null
                     }
                 }
             } catch (e: Exception) {
-                error = "⚠ Update download failed: ${e.message}"
+                error = "⚠ Download failed: ${e.message}. " +
+                    "Nothing was installed."
             }
             runOnUiThread {
                 val b = bytes
                 if (b != null && b.size > 100000) {
                     updateProgressBar?.progress = 100
-                    updateTv?.text =
-                        "Download complete (100%). Installing update $name…"
-                    installApk(b)
+                    if (previous) {
+                        updateTv?.text =
+                            "Download complete (100%). Opening the " +
+                            "Android installer for previous version " +
+                            "$name… Android may refuse an older " +
+                            "version — it is not installed yet."
+                        installPreviousApk(b, name)
+                    } else {
+                        updateTv?.text =
+                            "Download complete (100%). Installing update $name…"
+                        installApk(b)
+                    }
                 } else {
                     updateProgressBar?.visibility = View.GONE
                     updateTv?.text = error
-                        ?: "⚠ Update download failed — internet check karke phir try karo."
+                        ?: "⚠ Download failed — check the internet " +
+                            "connection and try again. Nothing was installed."
                 }
             }
         }
     }
 
-    private fun checkUpdateViaMac(onlyCheck: Boolean) {
+    private fun checkUpdateViaMac() {
         val (info, err) = Hub.updateInfo(this)
         runOnUiThread {
             if (info == null) {
@@ -6297,11 +6618,7 @@ open class MainActivity : Activity() {
             val name = info.optString("versionName", "")
             if (code > currentVersionCode()) {
                 updateTv?.text = "Update available: $name " +
-                    "(you have ${currentVersionName()})" +
-                    if (onlyCheck)
-                        ". Press Download & Install Update to install it."
-                    else ""
-                if (onlyCheck) return@runOnUiThread
+                    "(you have ${currentVersionName()})"
                 AlertDialog.Builder(this,
                     AppTheme.dialogTheme(this@MainActivity))
                     .setTitle("Update available")
@@ -6334,6 +6651,305 @@ open class MainActivity : Activity() {
                 "MyDesk Plus is up to date (${currentVersionName()}) ✓"
         }
     }
+
+    // --------------------------------------- Previous Version
+    // rn: current se turant pehle wali GitHub release ka
+    // Android APK. Click -> confirmation -> progress ke
+    // saath download -> Android installer intent.
+    // Android purana versionCode (downgrade) lagane se
+    // rokta hai: ye baat confirmation aur installer ke
+    // baad wale status dono me saaf likhi hai, success
+    // tabhi mana jayega jab Android asal me laga de.
+    // Uninstall wala rasta app khud kabhi nahi chalata;
+    // sirf warning ke saath batata hai ki usse pairing/
+    // settings/data ja sakta hai.
+    private fun parseVersion(v: String): List<Int>? {
+        val clean = v.trim().removePrefix("v")
+            .substringBefore("-")
+        if (clean.isEmpty()) return null
+        val parts = clean.split(".").map { it.toIntOrNull() }
+        if (parts.any { it == null }) return null
+        return parts.filterNotNull()
+    }
+
+    private fun compareVersions(
+        a: List<Int>, b: List<Int>
+    ): Int {
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val d = (a.getOrNull(i) ?: 0) -
+                (b.getOrNull(i) ?: 0)
+            if (d != 0) return d
+        }
+        return 0
+    }
+
+    private fun downgradeMessage(prevName: String): String =
+        "Android does not allow installing an older " +
+            "version ($prevName) over the newer version " +
+            "already on this phone " +
+            "(${currentVersionName()}), so the installer " +
+            "may refuse or fail. If it fails, " +
+            "${currentVersionName()} stays installed — " +
+            "the previous version was NOT installed. " +
+            "The only way past this is usually " +
+            "uninstalling MyDesk Plus first, but that " +
+            "can delete pairing, settings and app data, " +
+            "so this option does not uninstall anything. " +
+            "Only uninstall yourself if you accept " +
+            "losing pairing and settings."
+
+    private fun canInstallOrPrompt(): Boolean {
+        if (Build.VERSION.SDK_INT < 26 ||
+            packageManager.canRequestPackageInstalls())
+            return true
+        updateProgressBar?.visibility = View.GONE
+        updateTv?.text = "Allow 'Install unknown apps' " +
+            "for MyDesk Plus, then tap Previous Version " +
+            "again. Nothing was installed."
+        toast("First allow the 'Install unknown apps' " +
+            "permission, then try again")
+        try {
+            startActivity(Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")))
+        } catch (e: Exception) { /* settings nahi khula */ }
+        return false
+    }
+
+    private fun confirmPreviousVersion() {
+        updateTv?.text = "Finding previous version…"
+        thread {
+            var foundName = ""
+            var foundUrl = ""
+            var error: String? = null
+            try {
+                val conn = java.net.URL(
+                    "https://api.github.com/repos/11rn/" +
+                    "MyDeskplus/releases?per_page=30")
+                    .openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.setRequestProperty(
+                    "User-Agent", "MyDeskPlus")
+                conn.setRequestProperty("Accept",
+                    "application/vnd.github+json")
+                if (conn.responseCode != 200) {
+                    error = "Previous version check failed " +
+                        "(HTTP ${conn.responseCode}) — " +
+                        "try again. Nothing was downloaded."
+                } else {
+                    val releases = JSONArray(
+                        conn.inputStream.bufferedReader()
+                            .readText())
+                    val cur = parseVersion(
+                        currentVersionName())
+                    var best: List<Int>? = null
+                    for (i in 0 until releases.length()) {
+                        val rel = releases.optJSONObject(i)
+                            ?: continue
+                        if (rel.optBoolean("draft") ||
+                            rel.optBoolean("prerelease"))
+                            continue
+                        val tag = rel.optString("tag_name", "")
+                        val parts = parseVersion(tag)
+                            ?: continue
+                        if (cur == null ||
+                            compareVersions(parts, cur) >= 0)
+                            continue
+                        if (best != null &&
+                            compareVersions(parts, best!!) <= 0)
+                            continue
+                        val ver = tag.trim()
+                            .removePrefix("v")
+                            .substringBefore("-")
+                        var exact = ""; var android = ""
+                        var anyApk = ""
+                        val assets =
+                            rel.optJSONArray("assets")
+                        if (assets != null) {
+                            for (j in 0 until assets.length()) {
+                                val a = assets
+                                    .optJSONObject(j) ?: continue
+                                val n = a.optString("name", "")
+                                val u = a.optString(
+                                    "browser_download_url", "")
+                                if (n == "MyDesk-Plus-v$ver" +
+                                    "-Android.apk") exact = u
+                                else if (n.endsWith(
+                                    "-Android.apk")) android = u
+                                else if (n.endsWith(".apk"))
+                                    anyApk = u
+                            }
+                        }
+                        val url = exact.ifEmpty {
+                            android.ifEmpty { anyApk } }
+                        // Sirf apni repo ki release file.
+                        if (!url.startsWith(
+                            "https://github.com/11rn/" +
+                            "MyDeskplus/releases/download/"))
+                            continue
+                        best = parts
+                        foundName = ver
+                        foundUrl = url
+                    }
+                    if (foundUrl.isEmpty()) error =
+                        "No previous Android version was " +
+                        "found before " +
+                        "${currentVersionName()}. " +
+                        "Nothing was downloaded."
+                }
+            } catch (e: Exception) {
+                error = "Previous version check failed: " +
+                    "${e.message}. Nothing was downloaded."
+            }
+            runOnUiThread {
+                val err = error
+                if (err != null || foundUrl.isEmpty()) {
+                    updateTv?.text = err
+                        ?: "No previous version found."
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this,
+                    AppTheme.dialogTheme(this@MainActivity))
+                    .setTitle("Install previous version?")
+                    .setMessage(
+                        "Download MyDesk Plus $foundName " +
+                        "(you have ${currentVersionName()}) " +
+                        "and open the Android installer?\n\n" +
+                        downgradeMessage(foundName))
+                    .setPositiveButton("Download") { _, _ ->
+                        if (canInstallOrPrompt())
+                            downloadUpdateWithProgress(
+                                foundName,
+                                previousUrl = foundUrl)
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        updateTv?.text =
+                            "Previous version cancelled — " +
+                            "nothing was downloaded."
+                    }
+                    .show()
+            }
+        }
+    }
+
+    private fun failPrevious(msg: String) {
+        runOnUiThread {
+            updateProgressBar?.visibility = View.GONE
+            updateTv?.text = msg
+            AlertDialog.Builder(this,
+                AppTheme.dialogTheme(this@MainActivity))
+                .setTitle("Previous version not installed")
+                .setMessage(msg)
+                .setPositiveButton("OK", null).show()
+        }
+    }
+
+    // Download hua purana APK: package + signature +
+    // asal me purana versionCode hai, ye teeno verify
+    // karke hi installer intent khulta hai. verifyUpdateFile
+    // yahan nahi chalega — woh purane version ko reject
+    // karta hai (update ke liye sahi, rollback ke liye nahi).
+    private fun installPreviousApk(
+        bytes: ByteArray, expectedName: String
+    ) {
+        if (!canInstallOrPrompt()) return
+        thread {
+            try {
+                val tmp = File(cacheDir,
+                    "downloaded-previous.apk")
+                if (tmp.exists()) tmp.delete()
+                tmp.writeBytes(bytes)
+                val info = packageManager
+                    .getPackageArchiveInfo(tmp.absolutePath,
+                        PackageManager
+                            .GET_SIGNING_CERTIFICATES)
+                if (info == null) {
+                    failPrevious("The downloaded previous " +
+                        "version could not be read — the " +
+                        "file looks damaged. " +
+                        "${currentVersionName()} stays " +
+                        "installed.")
+                    return@thread
+                }
+                if (info.packageName != packageName) {
+                    failPrevious("The downloaded file is " +
+                        "for another app " +
+                        "(${info.packageName}), not MyDesk " +
+                        "Plus. Nothing was installed.")
+                    return@thread
+                }
+                val prevName = info.versionName
+                    ?: expectedName
+                if (info.longVersionCode >=
+                    currentVersionCode()) {
+                    failPrevious("The downloaded file " +
+                        "($prevName) is not older than " +
+                        "the installed version " +
+                        "(${currentVersionName()}), so " +
+                        "the installer was not opened. " +
+                        "Nothing was installed.")
+                    return@thread
+                }
+                val curInfo = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES)
+                val mine = certDigests(curInfo.signingInfo)
+                val theirs = certDigests(info.signingInfo)
+                if (mine.isEmpty() ||
+                    theirs.intersect(mine).isEmpty()) {
+                    failPrevious("The previous version " +
+                        "signature does not match MyDesk " +
+                        "Plus — install was blocked for " +
+                        "safety. Nothing was installed.")
+                    return@thread
+                }
+                val dir = File(cacheDir, "updates")
+                if (!dir.exists()) dir.mkdirs()
+                val target = File(dir, "MyDesk-previous.apk")
+                if (target.exists()) target.delete()
+                tmp.inputStream().use { inp ->
+                    target.outputStream().use { out ->
+                        inp.copyTo(out, 256 * 1024) } }
+                if (target.length() != tmp.length()) {
+                    failPrevious("The previous version " +
+                        "file could not be saved fully — " +
+                        "try again. Nothing was installed.")
+                    return@thread
+                }
+                runOnUiThread {
+                    // Installer khulne se pehle hi status
+                    // me downgrade pabandi likh do: fail
+                    // hokar wapas aane par yahi dikhega,
+                    // jhootha success kabhi nahi.
+                    updateProgressBar?.visibility = View.GONE
+                    updateTv?.text = "Opening the Android " +
+                        "installer for previous version " +
+                        "$prevName. " +
+                        downgradeMessage(prevName)
+                    try {
+                        launchInstaller(target)
+                    } catch (e: Exception) {
+                        failPrevious("The Android " +
+                            "installer could not be " +
+                            "opened: ${e.message}. " +
+                            "The previous version was " +
+                            "NOT installed; " +
+                            "${currentVersionName()} " +
+                            "stays installed.")
+                    }
+                }
+            } catch (e: Exception) {
+                failPrevious("Previous version install " +
+                    "could not start: ${e.message}. " +
+                    "The previous version was NOT " +
+                    "installed; ${currentVersionName()} " +
+                    "stays installed.")
+            }
+        }
+    }
+
     // ------------------------------------------- Update from file
     private fun currentVersionCode(): Long = try {
         packageManager.getPackageInfo(packageName, 0).longVersionCode
@@ -6602,6 +7218,9 @@ open class MainActivity : Activity() {
         return "${s / 60}:${"%02d".format(s % 60)}"
     }
     private fun refreshUi() {
+        // Desktop se aaya tab queue me ho to Browser
+        // me kholo + ack (guard andar hai).
+        drainBrowserTabs()
         // Browser ka Send option sirf connected device
         // ho tab dikhe; disconnect par turant hide.
         browserSection?.refreshConnected()

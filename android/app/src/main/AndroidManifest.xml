@@ -30,10 +30,19 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Voice WhatsApp message (v1.0.9 rn): bole hue
+         naam ka contact number dhoondhne ke liye.
+         Permission voice command par hi maangi jaati
+         hai; bina iske WhatsApp chooser khulta hai. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Browser download Downloads folder me: API 29+ par
+         DownloadManager/MediaStore bina permission; 26-28
+         par data: download ke liye ye chahiye. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Mac se phone storage poori access (rn): folder ghumna,
          file Mac par lana. User Settings mein on karta hai. -->
@@ -45,6 +54,23 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Voice control (v1.0.9): SpeechRecognizer
+             service dikhe isliye ye query zaroori hai
+             (Android 11+ package visibility). Mic ke
+             liye RECORD_AUDIO upar pehle se hai;
+             AI Chat ke liye INTERNET bhi pehle se. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- WhatsApp/Instagram/Facebook shortcut
+             (v1.0.9 rn): Android 11+ package visibility
+             — ye package dikhein tabhi asal app khulta
+             hai, warna website par gir jaata. -->
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
     </queries>
     <application
         android:label="@string/app_name"

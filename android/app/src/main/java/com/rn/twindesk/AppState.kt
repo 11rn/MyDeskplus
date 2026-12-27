@@ -177,6 +177,38 @@ object AppState {
         }
     }
 
+    // ------------------------------------------------------- browser tab
+    // Desktop se aaya tab (browserTabUrl): source "mac" |
+    // "pc" + url. Queue isliye ki Mac aur PC dono bhej
+    // dein to ek bhi na khoye; wahi url dobara poll me
+    // aaye (ack se pehle) to duplicate na khule.
+    private val browserTabQueue =
+        ArrayDeque<Pair<String, String>>()
+
+    /** Naya tab queue me; pehle se ho to false. */
+    @Synchronized fun offerBrowserTab(
+        source: String, url: String
+    ): Boolean {
+        val clean = url.trim()
+        if (!(clean.startsWith("http://", true) ||
+                clean.startsWith("https://", true)))
+            return false
+        val item = source to clean
+        if (browserTabQueue.contains(item)) return false
+        browserTabQueue.addLast(item)
+        notifyChanged()
+        return true
+    }
+
+    @Synchronized fun peekBrowserTab():
+        Pair<String, String>? = browserTabQueue.firstOrNull()
+
+    @Synchronized fun popBrowserTab(
+        source: String, url: String
+    ) {
+        browserTabQueue.remove(source to url)
+    }
+
     // ------------------------------------------------------- clipboard history
 
     private const val CLIP_HISTORY_KEY = "clip_history"

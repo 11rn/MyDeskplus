@@ -240,8 +240,10 @@ check("theme applied dashboard/tools/settings",
 check("about logo name tagline version updates",
       "showAboutDialog()" in main
       and "R.mipmap.ic_launcher" in main
-      and '"Check for Updates"' in main
-      and '"Update from File"' in main)
+      and '"Check and Install Updates"' in main
+      and '"Check for Updates"' not in main
+      and '"Previous Version"' in main
+      and "confirmPreviousVersion()" in main)
 check("bottom nav visible on settings, tab highlighted",
       "bottomNavView?.visibility" not in main
       and '1 -> "settings"' in main)

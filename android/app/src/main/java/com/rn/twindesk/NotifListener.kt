@@ -125,6 +125,101 @@ class NotifListener : NotificationListenerService() {
                 Log.w(TAG, "Dismiss failed", e); false }
         }
 
+        /** WhatsApp/Instagram/Facebook notification
+         *  history (v1.0.9 rn): phone par bhi naam ke
+         *  saath dikhe, sirf Mac par nahi. */
+        data class SocialNotif(
+            val app: String, val pkg: String,
+            val sender: String, val title: String,
+            val text: String, val key: String,
+            val at: Long)
+
+        fun isSocialPackage(pkg: String): Boolean =
+            Regex("whatsapp|instagram|facebook",
+                RegexOption.IGNORE_CASE)
+                .containsMatchIn(pkg)
+
+        fun recordSocialHistory(ctx: Context,
+                                item: SocialNotif) {
+            if (!isSocialPackage(item.pkg)) return
+            try {
+                val prefs = Hub.prefs(ctx)
+                val arr = try {
+                    org.json.JSONArray(prefs.getString(
+                        "social_notif_history", "[]"))
+                } catch (_: Exception) {
+                    org.json.JSONArray() }
+                val id = item.key + "|" +
+                    (item.title + "|" + item.text)
+                        .hashCode()
+                for (i in 0 until arr.length())
+                    if (arr.optJSONObject(i)
+                            ?.optString("id") == id)
+                        return
+                val out = org.json.JSONArray()
+                out.put(org.json.JSONObject()
+                    .put("id", id)
+                    .put("app", item.app)
+                    .put("pkg", item.pkg)
+                    .put("sender", item.sender)
+                    .put("title", item.title)
+                    .put("text", item.text)
+                    .put("key", item.key)
+                    .put("at", item.at))
+                for (i in 0 until minOf(arr.length(), 49))
+                    out.put(arr.get(i))
+                prefs.edit().putString(
+                    "social_notif_history",
+                    out.toString()).apply()
+            } catch (e: Exception) {
+                Log.w(TAG, "Social history save failed", e)
+            }
+        }
+
+        fun socialHistory(ctx: Context):
+                List<SocialNotif> {
+            return try {
+                val arr = org.json.JSONArray(
+                    Hub.prefs(ctx).getString(
+                        "social_notif_history", "[]"))
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { o ->
+                        SocialNotif(
+                            o.optString("app"),
+                            o.optString("pkg"),
+                            o.optString("sender"),
+                            o.optString("title"),
+                            o.optString("text"),
+                            o.optString("key"),
+                            o.optLong("at"))
+                    }
+                }
+            } catch (_: Exception) { emptyList() }
+        }
+
+        /** Reply abhi asal mein ja sakta hai kya —
+         *  notification zinda ho aur uspar (ya usi
+         *  group ki child par) Reply action ho. */
+        fun canReplyNow(key: String,
+                        pkg: String): Boolean {
+            val live = instance ?: return false
+            return try {
+                val active = live.activeNotifications
+                    ?.toList() ?: return false
+                val sbn = active.firstOrNull {
+                    it.key == key }
+                if (sbn != null &&
+                    replyAction(sbn) != null)
+                    return true
+                active.any {
+                    it.packageName == pkg &&
+                    replyAction(it) != null &&
+                    (sbn == null ||
+                     sbn.groupKey == null ||
+                     it.groupKey == sbn.groupKey) }
+            } catch (_: Exception) { false }
+        }
+
         private fun replyAction(
             sbn: StatusBarNotification):
                 android.app.Notification.Action? {
@@ -491,11 +586,15 @@ class NotifListener : NotificationListenerService() {
         // pahuncha hi nahi. Ab summary bhi jayega; child se
         // duplicate content dedupe se rukega.
         Hub.noteNotificationSeen(this, appLabel(sbn.packageName))
-        if (!Hub.hasValidPin(this)) {
+        // Pair na ho to Mac nahi jayega, par WhatsApp/
+        // Instagram/Facebook history phone par phir bhi
+        // bane (v1.0.9 rn) — isliye yahan return nahi,
+        // neeche history ke baad rukega.
+        val paired = Hub.hasValidPin(this)
+        if (!paired) {
             Hub.noteNotificationError(this,
                 "Phone is not paired with the Mac, so the " +
                     "notification was not sent.")
-            return
         }
         val extras = sbn.notification.extras
         // Android System extras mein android.template jaisi
@@ -642,10 +741,10 @@ class NotifListener : NotificationListenerService() {
                 recentContent.entries.removeAll { it.value < cutoff }
             }
         }
-        // Reply sirf WhatsApp/Instagram/Telegram (rn);
+        // Reply WhatsApp/Instagram/Facebook/Telegram (rn);
         // baaki notification par Reply button nahi.
         val replyApp = Regex(
-            "whatsapp|instagram|telegram|thunderdog",
+            "whatsapp|instagram|facebook|telegram|thunderdog",
             RegexOption.IGNORE_CASE)
             .containsMatchIn(sbn.packageName)
         var canReply = replyApp && replyAction(sbn) != null
@@ -661,6 +760,10 @@ class NotifListener : NotificationListenerService() {
                     replyAction(it) != null } ?: false
             } catch (_: Exception) { false }
         }
+        recordSocialHistory(applicationContext,
+            SocialNotif(app, sbn.packageName, sender,
+                title, text, sbn.key, sbn.postTime))
+        if (!paired) return
         val sent = Hub.postNotification(
             applicationContext, app, title, text,
             sbn.postTime / 1000, sender, sbn.key,

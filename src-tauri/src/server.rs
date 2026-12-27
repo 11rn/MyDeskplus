@@ -146,6 +146,12 @@ struct Inner {
     clipboard_next_id: u64,
     browser_history: Vec<Value>,
     bookmarks: Vec<Value>,
+    // Send Tab (1.0.9): phone ke liye queue (browserTabUrl
+    // status/sync me, tab-ack par clear) aur is device par
+    // aaya tab jo local UI Browser section me kholegi.
+    browser_tab_phone_queue: Vec<String>,
+    browser_tab_incoming: Option<(String, u64, u64)>, // url, seq, at
+    browser_tab_seq: u64,
     live_status: Value,
     log: Vec<String>,
     sync_enabled: bool,
@@ -286,7 +292,27 @@ fn default_settings() -> Map<String, Value> {
         "widgetY": -1,
         "ringAutoStopSec": 60,
         "musicHistoryRecord": true,
-        "browserSearchEngine": "duckduckgo",
+        "browserSearchEngine": "google",
+        // Browser mode (rn, 1.0.9): "app" = app ke
+        // dark/light jaisa (default), "dark"/"light" =
+        // Browser hamesha usi mode me. Saved.
+        "browserMode": "app",
+        "browserAdBlock": true,
+        // Plugins (rn, 1.0.9): sab built-in, har ek ka
+        // on/off saved. Password manager asal password
+        // store NAHI karta (safe vault nahi hai).
+        "pluginPasswordManager": true,
+        "pluginDarkMode": true,
+        "pluginVideoDownload": true,
+        "pluginScreenshot": true,
+        "pluginTranslate": true,
+        "pluginPdf": true,
+        "browserBookmarkBar": true,
+        "browserDownloadFolder": "downloads",
+        // Temp/Save (rn, 1.0.9): "save" = browser data
+        // bacha rahe, "temp" = browser band hone par
+        // history/cookies/cache/site data delete.
+        "browserDataMode": "save",
         "browserHistorySave": true,
         "autoUpdate": false,
         "autoUpdatePhone": false,
@@ -480,6 +506,9 @@ impl Inner {
                 .get("bookmarks")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default(),
+            browser_tab_phone_queue: Vec::new(),
+            browser_tab_incoming: None,
+            browser_tab_seq: 0,
             live_status: json!({"text": "", "sub": "", "at": 0, "ok": true,
                                 "hold": false, "durationMs": 3000, "filePath": ""}),
             log: Vec::new(),
@@ -670,6 +699,7 @@ impl Inner {
             self.devices_enc.clear();
             self.commands.insert("phone".to_string(), Vec::new());
             self.commands.insert("desktop".to_string(), Vec::new());
+            self.browser_tab_phone_queue.clear();
             self.last_phone_seen = 0;
             self.save_notifications();
         }
@@ -702,6 +732,7 @@ impl Inner {
         self.devices_enc.clear();
         self.commands.insert("phone".to_string(), Vec::new());
         self.commands.insert("desktop".to_string(), Vec::new());
+        self.browser_tab_phone_queue.clear();
         self.last_phone_seen = 0;
         self.phone_wallpaper = None;
         self.save_pairing();
@@ -835,6 +866,35 @@ fn peer_slot_ok(device: &str, body: &Value) -> bool {
     }
     let app = body.get("app").and_then(|p| p.as_str()).unwrap_or("");
     identity_slot(app, platform) == Some(device)
+}
+
+/// Send Tab sirf asal http/https page ke liye hai — koi
+/// file:/javascript:/custom scheme dusre device par nahi khulega.
+fn valid_browser_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() || url.len() > 4096
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+/// Phone ko status/sync me milne wala agla queued tab.
+fn browser_tab_url_for_phone(inner: &Inner) -> Value {
+    match inner.browser_tab_phone_queue.first() {
+        Some(url) => json!(url),
+        None => Value::Null,
+    }
 }
 
 pub fn safe_file_name(name: &str) -> String {
@@ -1406,6 +1466,75 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
     // body streamed into Downloads, token or known-IP auth.
     if p == "/api/save-to-pc" && method == "POST" {
         return handle_save_to_pc(state, req, body);
+    }
+
+    // Send Tab contract (1.0.9): dusra device is desktop ke
+    // Browser me page khulwane ke liye POST kare. Phone/peer
+    // auth wahi X-Auth token wala hai jo hub use karta hai;
+    // loopback (yehi computer) local API jaisa bharosa hai.
+    // Ye /api/browser/* wale loopback-only rule se pehle hai,
+    // warna LAN se aaya tab kabhi pahunchega hi nahi.
+    if p == "/api/browser/open-tab" && method == "POST" {
+        let auth = authenticate(state, req);
+        if auth == Auth::None && !is_loopback(req.peer) {
+            drain_body(body);
+            return err_json(403, "Connection not allowed");
+        }
+        let d = match body.read_all(64 * 1024).and_then(|b| json_body(&b)) {
+            Ok(d) => d,
+            Err(e) => return err_json(400, &e),
+        };
+        let url = d.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
+        if !valid_browser_url(&url) {
+            return err_json(400, "Only an http/https page can be sent as a tab.");
+        }
+        {
+            let mut inner = state.lock();
+            inner.browser_tab_seq += 1;
+            let seq = inner.browser_tab_seq;
+            inner.browser_tab_incoming = Some((url.clone(), seq, now_ms()));
+            inner.set_live_status(
+                "Tab received — opening in Browser",
+                &url,
+                true,
+                false,
+                5000,
+                "",
+            );
+            inner.log_line(format!("Browser tab received: {url}"));
+        }
+        state.notify();
+        return ok_json(json!({"ok": true}));
+    }
+    // Phone queued tab khol le to ack kare, queue se hate.
+    // Body khaali, {} ya {"url": "..."} — teeno chalenge.
+    if p == "/api/browser/tab-ack" && method == "POST" {
+        let auth = authenticate(state, req);
+        if auth != Auth::Phone && !is_loopback(req.peer) {
+            drain_body(body);
+            return err_json(403, "Connection not allowed");
+        }
+        let d = body.read_all(64 * 1024)
+            .and_then(|b| json_body(&b))
+            .unwrap_or_else(|_| json!({}));
+        let ack_url = d.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
+        let next = {
+            let mut inner = state.lock();
+            if ack_url.is_empty() {
+                if !inner.browser_tab_phone_queue.is_empty() {
+                    inner.browser_tab_phone_queue.remove(0);
+                }
+            } else if let Some(pos) = inner
+                .browser_tab_phone_queue
+                .iter()
+                .position(|u| u == &ack_url)
+            {
+                inner.browser_tab_phone_queue.remove(pos);
+            }
+            browser_tab_url_for_phone(&inner)
+        };
+        state.notify();
+        return ok_json(json!({"ok": true, "browserTabUrl": next}));
     }
 
     // Hub protocol (phone / PC over LAN, X-Auth + {enc}).
@@ -2806,7 +2935,11 @@ fn wait_for_queue(
         inner.phone_long_polls += 1;
     }
     loop {
-        let has = if target == "call" {
+        let has = if is_phone_poll && target == "phone"
+            && !inner.browser_tab_phone_queue.is_empty()
+        {
+            true
+        } else if target == "call" {
             !inner.call_commands.is_empty()
         } else {
             inner
@@ -2850,12 +2983,18 @@ fn hub_route(
                 if req.query_get("lite") == "1" {
                     return ok_json(json!({"ok": true}));
                 }
+                let browser_tab_url = if auth == Auth::Phone {
+                    browser_tab_url_for_phone(&state.lock())
+                } else {
+                    Value::Null
+                };
                 return ok_json(json!({
                     "ok": true, "app": "MyDesk",
                     "name": sysinfo::hostname(),
                     "version": app_version(),
                     "mac": sysinfo::mac_address(),
                     "port": state.port,
+                    "browserTabUrl": browser_tab_url,
                 }));
             }
             "/api/clip" => {
@@ -2977,7 +3116,15 @@ fn hub_route(
                 } else {
                     cmds
                 };
-                return ok_json(json!({"commands": cmds}));
+                // Send Tab: phone ki sync (commands long-poll)
+                // response me agla queued tab; ack par clear.
+                let browser_tab_url = if auth == Auth::Phone {
+                    browser_tab_url_for_phone(&state.lock())
+                } else {
+                    Value::Null
+                };
+                return ok_json(json!({"commands": cmds,
+                                      "browserTabUrl": browser_tab_url}));
             }
             "/api/media/state" => {
                 let inner = state.lock();
@@ -3258,7 +3405,13 @@ fn hub_route(
             }
             inner.device_at = now_ms();
             inner.devices_enc.insert(dev_id, enc);
-            ok_json(json!({"ok": true}))
+            let browser_tab_url = if auth == Auth::Phone {
+                browser_tab_url_for_phone(&inner)
+            } else {
+                Value::Null
+            };
+            ok_json(json!({"ok": true,
+                           "browserTabUrl": browser_tab_url}))
         }
         "/api/command" | "/api/commands" => {
             let target = d
@@ -4600,7 +4753,31 @@ fn sanitize_settings_patch(inner: &mut Inner, patch: &Value) {
             "browserSearchEngine" => {
                 if matches!(
                     value.as_str(),
-                    Some("duckduckgo") | Some("google") | Some("bing") | Some("brave")
+                    Some("google") | Some("brave") | Some("duckduckgo")
+                        | Some("firefox") | Some("safari")
+                ) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "browserDownloadFolder" => {
+                if let Some(v) = value.as_str() {
+                    let v = v.trim();
+                    if !v.is_empty() && v.len() <= 1024
+                        && !v.chars().any(|c| c.is_control())
+                    {
+                        inner.settings.insert(key.clone(), json!(v));
+                    }
+                }
+            }
+            "browserDataMode" => {
+                if matches!(value.as_str(), Some("temp") | Some("save")) {
+                    inner.settings.insert(key.clone(), value.clone());
+                }
+            }
+            "browserMode" => {
+                if matches!(
+                    value.as_str(),
+                    Some("app") | Some("dark") | Some("light")
                 ) {
                     inner.settings.insert(key.clone(), value.clone());
                 }
@@ -5396,6 +5573,10 @@ fn local_state(state: &Arc<ServerState>) -> Value {
             "height": inner.mirror_frame.as_ref().map(|f| f.2).unwrap_or(0),
         },
         "log": inner.log.iter().rev().take(80).rev().cloned().collect::<Vec<_>>(),
+        "browserOpenTab": match &inner.browser_tab_incoming {
+            Some((url, seq, at)) => json!({"url": url, "seq": seq, "at": at}),
+            None => Value::Null,
+        },
         "connectRequest": pending_connect_request(&inner),
         "outgoingConnect": inner.outgoing_connect,
         "detectedPc": detected_pc,
@@ -5650,6 +5831,30 @@ fn local_route(
             }
             return ok_json(update_download_and_install());
         }
+        ("POST", "/api/local/update-previous-check") => {
+            drain_body(body);
+            return ok_json(previous_version_check());
+        }
+        ("POST", "/api/local/update-rollback") => {
+            // Previous Version bhi bina confirmation kabhi nahi.
+            // UI jis version ki confirmation dikhaye, wahi version
+            // yahan aata hai; worker use dobara verify karta hai.
+            let raw = body.read_all(64 * 1024).unwrap_or_default();
+            let parsed = serde_json::from_slice::<Value>(&raw).ok();
+            let confirmed = parsed.as_ref()
+                .and_then(|v| v.get("confirm").and_then(|c| c.as_bool()))
+                .unwrap_or(false);
+            if !confirmed {
+                return ok_json(json!({"ok": false,
+                    "error": "Confirmation required — nothing was downloaded."}));
+            }
+            let wanted = parsed.as_ref()
+                .and_then(|v| v.get("versionName")
+                    .and_then(|n| n.as_str()))
+                .map(|n| n.trim().trim_start_matches('v').to_string())
+                .filter(|n| !n.is_empty());
+            return ok_json(rollback_download_and_install(wanted));
+        }
         ("POST", "/api/local/open-actions") => {
             drain_body(body);
             let ok = open_url("https://github.com/11rn/MyDeskplus/actions");
@@ -5716,6 +5921,134 @@ fn local_route(
             return ok_json(out);
         }
         ("GET", "/api/local/state") => return ok_json(local_state(state)),
+        // Send Tab (1.0.9): Browser se ek click me dusre
+        // connected device ko current tab/link. Phone queue
+        // se (browserTabUrl + tab-ack), PC/Mac peer ko uske
+        // hub par seedha POST /api/browser/open-tab.
+        ("POST", "/api/local/browser/send-tab") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let url = d.get("url").and_then(|u| u.as_str())
+                .unwrap_or("").trim().to_string();
+            if !valid_browser_url(&url) {
+                return err_json(400,
+                    "Open a page first — only an http/https tab can be sent.");
+            }
+            let target = d.get("target").and_then(|t| t.as_str())
+                .unwrap_or("");
+            match target {
+                "phone" => {
+                    let queued = {
+                        let mut inner = state.lock();
+                        if !inner.phone_connected() {
+                            return err_json(409,
+                                "Phone is not connected, so the tab was not sent. Keep MyDesk open on the phone on the same Wi-Fi.");
+                        }
+                        if inner.browser_tab_phone_queue.last() != Some(&url) {
+                            inner.browser_tab_phone_queue.push(url.clone());
+                            // Queue chhoti rakho: purane atke tab
+                            // phone par ek ke baad ek na khulte rahein.
+                            while inner.browser_tab_phone_queue.len() > 10 {
+                                inner.browser_tab_phone_queue.remove(0);
+                            }
+                        }
+                        inner.browser_tab_phone_queue.len()
+                    };
+                    state.notify();
+                    return ok_json(json!({"ok": true, "queued": queued,
+                        "message": "Tab sent to Phone — it will open in the phone Browser."}));
+                }
+                "pc" | "peer" | "mac" => {
+                    if !state.lock().pc_connected() {
+                        return err_json(409, &format!(
+                            "{} is not connected, so the tab was not sent. Keep MyDesk Plus open on it on the same Wi-Fi.",
+                            peer_label()));
+                    }
+                    return match send_browser_tab_to_peer(state, &url) {
+                        Ok(()) => ok_json(json!({"ok": true,
+                            "message": format!(
+                                "Tab sent to {} — it will open in its Browser.",
+                                peer_label())})),
+                        Err(e) => err_json(502, &e),
+                    };
+                }
+                _ => return err_json(400, "Unknown tab target."),
+            }
+        }
+        // Extensions (rn, 1.0.9): .crx/.zip file save ho
+        // sakti hai, par Tauri WebView (Mac WKWebView /
+        // Windows WebView2) Chrome extension chala hi
+        // nahi sakta — jawab me active:false saaf hai,
+        // jhootha install success kabhi nahi.
+        ("GET", "/api/local/browser/extensions") => {
+            let dir = sysinfo::app_data_dir().join("browser-extensions");
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|e| {
+                            e.file_name().into_string().ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            return ok_json(json!({"ok": true, "extensions": names,
+                "active": false}));
+        }
+        ("POST", "/api/local/browser/extension") => {
+            let raw_name = req
+                .header("x-file-name")
+                .map(|v| url_decode(v))
+                .unwrap_or_default();
+            let clean = safe_file_name(&raw_name);
+            let lower = clean.to_ascii_lowercase();
+            if !(lower.ends_with(".crx") || lower.ends_with(".zip")) {
+                drain_body(body);
+                return err_json(400,
+                    "Choose a .crx or .zip extension file.");
+            }
+            let dir = sysinfo::app_data_dir().join("browser-extensions");
+            let _ = std::fs::create_dir_all(&dir);
+            let dest = dir.join(&clean);
+            let bytes = match body.copy_to_file(&dest, false) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dest);
+                    return err_json(400, &format!(
+                        "Extension file could not be saved: {e}"));
+                }
+            };
+            // Asal extension hai ya nahi: zip/crx ke andar
+            // manifest.json hona chahiye.
+            let manifest = std::fs::File::open(&dest)
+                .ok()
+                .and_then(|f| zip::ZipArchive::new(f).ok())
+                .map(|mut zip| {
+                    (0..zip.len()).any(|i| {
+                        zip.by_index(i)
+                            .map(|entry| {
+                                entry.name() == "manifest.json"
+                                    || entry.name().ends_with("/manifest.json")
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if !manifest {
+                let _ = std::fs::remove_file(&dest);
+                return err_json(400,
+                    "That file has no extension manifest.json, so it was not saved.");
+            }
+            state.lock().log_line(format!(
+                "Extension file saved (not active — WebView cannot run Chrome extensions): {clean}"
+            ));
+            return ok_json(json!({"ok": true, "saved": true,
+                "active": false, "name": clean, "bytes": bytes,
+                "message": "Extension file saved, but it is NOT installed or active: Chrome extensions cannot run in this app's WebView."}));
+        }
         ("POST", "/api/local/connect-device") => {
             let d = match read_json_body(body) {
                 Ok(v) => v,
@@ -7150,6 +7483,14 @@ fn local_route2(
             if let Some(url) = d.get("url").and_then(|u| u.as_str()) {
                 if !url.is_empty() {
                     let mut inner = state.lock();
+                    // Temp/Save = Temp ho to history save hi
+                    // nahi hogi (band hone par delete ka
+                    // intezaar nahi).
+                    if inner.settings.get("browserDataMode")
+                        .and_then(|v| v.as_str()) == Some("temp")
+                    {
+                        return ok_json(json!({"ok": true, "temp": true}));
+                    }
                     inner.browser_history.insert(
                         0,
                         json!({
@@ -7195,12 +7536,17 @@ fn local_route2(
                 inner.save_browser();
                 return ok_json(json!({"ok": true, "bookmarked": false}));
             }
+            let favicon = d.get("favicon").and_then(|f| f.as_str())
+                .map(|f| f.trim().to_string())
+                .filter(|f| valid_browser_url(f))
+                .unwrap_or_default();
             inner.bookmarks.insert(
                 0,
                 json!({
                     "id": now_ms(),
                     "title": d.get("title").and_then(|t| t.as_str()).unwrap_or(url),
                     "url": url,
+                    "favicon": favicon,
                     "created_at": now_ms(),
                 }),
             );
@@ -7283,6 +7629,8 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 
 const RELEASE_API: &str =
     "https://api.github.com/repos/11rn/MyDeskplus/releases/latest";
+const RELEASES_API: &str =
+    "https://api.github.com/repos/11rn/MyDeskplus/releases?per_page=100";
 
 /// rn (27 Dec 2026): aage se har update file ke naam me
 /// version dikhega — MyDesk-Plus-v1.0.2-Mac.dmg,
@@ -7302,25 +7650,16 @@ fn platform_asset_matches(name: &str) -> bool {
     } else { false }
 }
 
-/// Latest GitHub release: (tag version, is platform asset ka
-/// browser_download_url). Repo public hai (rn, 26 Dec 2026),
-/// isliye bina token ke chalega.
-fn latest_release() -> Option<(String, Option<String>, Option<u64>)> {
-    let out = sysinfo::run_capture("curl", &[
-        "-s", "-m", "10",
-        "-H", "Accept: application/vnd.github+json",
-        "-H", "User-Agent: MyDeskPlus",
-        RELEASE_API,
-    ], 15000)?;
-    let v: Value = serde_json::from_str(&out).ok()?;
-    let tag = v.get("tag_name")?.as_str()?;
-    let latest = tag.trim_start_matches('v').to_string();
+/// Ek release ke assets me se is platform ki file:
+/// (browser_download_url, size, asal file naam).
+/// Version wala naam pehle, purana naam fallback.
+fn release_platform_asset(v: &Value)
+    -> (Option<String>, Option<u64>, Option<String>) {
     let asset = v.get("assets").and_then(|a| a.as_array())
         .and_then(|assets| {
             fn name_of<'a>(a: &'a Value) -> &'a str {
                 a.get("name").and_then(|n| n.as_str()).unwrap_or("")
             }
-            // Version wala naam pehle, purana naam fallback.
             assets.iter().find(|a| {
                 let n = name_of(a);
                 platform_asset_matches(n)
@@ -7334,7 +7673,115 @@ fn latest_release() -> Option<(String, Option<String>, Option<u64>)> {
     // Asset size progress bar ke percent ke liye (rn).
     let size = asset.and_then(|a| a.get("size"))
         .and_then(|n| n.as_u64());
+    let name = asset
+        .and_then(|a| a.get("name"))
+        .and_then(|n| n.as_str()).map(|s| s.to_string());
+    (url, size, name)
+}
+
+/// Latest GitHub release: (tag version, is platform asset ka
+/// browser_download_url, size). Repo public hai (rn, 26 Dec
+/// 2026), isliye bina token ke chalega.
+fn latest_release() -> Option<(String, Option<String>, Option<u64>)> {
+    let out = sysinfo::run_capture("curl", &[
+        "-s", "-m", "10",
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "User-Agent: MyDeskPlus",
+        RELEASE_API,
+    ], 15000)?;
+    let v: Value = serde_json::from_str(&out).ok()?;
+    let tag = v.get("tag_name")?.as_str()?;
+    let latest = tag.trim_start_matches('v').to_string();
+    let (url, size, _name) = release_platform_asset(&v);
     Some((latest, url, size))
+}
+
+/// Tag asal version hai ya nahi: v1.0.8 / 1.0.8 jaisa hi
+/// (koi aur tag, jaise naam wala, version nahi mana jayega).
+fn is_version_tag(tag: &str) -> bool {
+    let t = tag.trim().trim_start_matches('v');
+    !t.is_empty() && t.split('.').count() >= 2
+        && t.split('.').all(|p| !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Previous Version (rollback): GitHub releases list se
+/// current se chhota sabse bada version — koi version
+/// hardcode nahi. Purani numbering (5.0.x/6.x) 1.x app ke
+/// liye previous nahi mani jayegi (is_newer_version wali
+/// hi shart), draft/prerelease bhi nahi.
+/// Ok(None) = koi previous version hai hi nahi;
+/// Err = GitHub tak pahuncha hi nahi / jawab samajh nahi aaya.
+fn previous_release(current: &str)
+    -> Result<Option<(String, Option<String>, Option<u64>,
+                       Option<String>)>, String> {
+    let out = sysinfo::run_capture("curl", &[
+        "-s", "-m", "10",
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "User-Agent: MyDeskPlus",
+        RELEASES_API,
+    ], 15000).ok_or_else(|| "Could not reach GitHub to look \
+        for a previous version — nothing was downloaded. \
+        Check the internet connection and try again.".to_string())?;
+    let v: Value = serde_json::from_str(&out).map_err(|_| {
+        "GitHub's reply could not be read — nothing was \
+         downloaded. Try again.".to_string() })?;
+    let releases = v.as_array().ok_or_else(|| {
+        "GitHub's reply could not be read — nothing was \
+         downloaded. Try again.".to_string() })?;
+    let cur = version_tuple(current);
+    let mut best: Option<(Vec<u64>, String, &Value)> = None;
+    for rel in releases {
+        if rel.get("draft").and_then(|d| d.as_bool())
+            .unwrap_or(false)
+            || rel.get("prerelease").and_then(|d| d.as_bool())
+                .unwrap_or(false) {
+            continue;
+        }
+        let Some(tag) = rel.get("tag_name")
+            .and_then(|t| t.as_str()) else { continue };
+        if !is_version_tag(tag) { continue; }
+        let ver = tag.trim().trim_start_matches('v').to_string();
+        let tuple = version_tuple(&ver);
+        if cur.first() == Some(&1)
+            && tuple.first().map_or(false, |m| *m >= 5) {
+            continue;
+        }
+        if tuple >= cur { continue; }
+        if best.as_ref().map_or(true, |(b, _, _)| tuple > *b) {
+            best = Some((tuple, ver, rel));
+        }
+    }
+    Ok(best.map(|(_tuple, ver, rel)| {
+        let (url, size, name) = release_platform_asset(rel);
+        (ver, url, size, name)
+    }))
+}
+
+/// Settings ke Previous Version button ke liye sirf check —
+/// download/install isse shuru nahi hota.
+fn previous_version_check() -> Value {
+    let current = app_version();
+    match previous_release(&current) {
+        Ok(Some((prev, url, _size, _name))) => json!({
+            "ok": true, "found": true,
+            "versionName": prev, "currentVersion": current,
+            "downloadReady": url.is_some(),
+            "message": if url.is_some() {
+                format!("Previous version {prev} is available.")
+            } else {
+                format!("Previous version {prev} is published, but this platform's file is not in that release — nothing was installed.")
+            }}),
+        Ok(None) => json!({
+            "ok": true, "found": false,
+            "versionName": current, "currentVersion": current,
+            "downloadReady": false,
+            "message": format!("No previous version found for {current} — there is nothing to go back to.")}),
+        Err(e) => json!({
+            "ok": false, "found": false,
+            "versionName": current, "currentVersion": current,
+            "downloadReady": false, "message": e}),
+    }
 }
 
 fn update_check(state: &Arc<ServerState>) -> Value {
@@ -7398,49 +7845,103 @@ fn update_progress_json() -> Value {
 /// Mac: DMG mount -> verify -> Replace+quarantine+reopen.
 /// Windows: installer chalao.
 fn update_download_and_install() -> Value {
+    start_update_worker(false, None)
+}
+
+/// Previous Version (rollback): confirmation ke baad hi
+/// bulta hai. Wahi download + install rasta jo update ka
+/// hai (apply_update_file) — uninstall kabhi nahi, isliye
+/// pairing/settings waise hi rehte hain.
+fn rollback_download_and_install(wanted: Option<String>) -> Value {
+    start_update_worker(true, wanted)
+}
+
+fn start_update_worker(rollback: bool,
+                       wanted: Option<String>) -> Value {
     let already = UPDATE_PROGRESS.lock().ok()
         .and_then(|g| g.as_ref().map(|p| p.active))
         .unwrap_or(false);
     if already {
         return json!({"ok": false,
-            "error": "An update is already downloading — wait for it to finish."});
+            "error": "A download is already in progress — wait for it to finish."});
     }
     set_update_progress("checking", None,
-        "Checking for updates…".to_string(), true);
-    std::thread::spawn(update_download_worker);
+        if rollback { "Checking for previous version…".to_string() }
+        else { "Checking for updates…".to_string() }, true);
+    std::thread::spawn(move || {
+        update_download_worker(rollback, wanted)
+    });
     json!({"ok": true, "started": true,
-        "message": "Update download started."})
+        "message": if rollback {
+            "Previous version download started."
+        } else { "Update download started." }})
 }
 
-fn update_download_worker() {
+fn update_download_worker(rollback: bool,
+                          wanted: Option<String>) {
+    // Rollback ki galti "Update failed" na kahe, aur
+    // success jhootha kabhi na dikhe.
+    let label = if rollback { "Previous Version" } else { "Update" };
     let fail = |msg: String| {
         set_update_progress("error", None,
-            format!("⚠ Update failed: {msg}"), false);
+            format!("⚠ {label} failed: {msg}"), false);
     };
     let current = app_version();
-    let Some((latest, url, size)) = latest_release() else {
-        fail("Could not reach GitHub — nothing was downloaded. Check the internet connection and try again.".to_string());
-        return;
+    // (version, download url, size, asal asset naam)
+    let (latest, url, size, asset_name) = if rollback {
+        match previous_release(&current) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                fail(format!("No previous version found for {current} — there is nothing to go back to. Nothing was installed."));
+                return;
+            }
+            Err(e) => { fail(e); return; }
+        }
+    } else {
+        let Some((latest, url, size)) = latest_release() else {
+            fail("Could not reach GitHub — nothing was downloaded. Check the internet connection and try again.".to_string());
+            return;
+        };
+        (latest, url, size, None)
     };
-    if !is_newer_version(&latest, &current) {
+    if rollback {
+        // UI ne jis version ki confirmation dikhayi thi,
+        // wahi install ho — beech me release badal jaye to
+        // chupchaap dusra version nahi lagega.
+        if let Some(w) = &wanted {
+            if *w != latest {
+                fail(format!("The previous version changed to {latest} — press Previous Version again to confirm it. Nothing was downloaded."));
+                return;
+            }
+        }
+    } else if !is_newer_version(&latest, &current) {
         set_update_progress("done", None,
             format!("MyDesk Plus is up to date ({current})."), false);
         return;
     }
     let Some(url) = url else {
-        fail(format!("Update {latest} has no file for this platform yet."));
+        fail(if rollback {
+            format!("Previous version {latest} has no file for this platform in its release — nothing was installed.")
+        } else {
+            format!("Update {latest} has no file for this platform yet.")
+        });
         return;
     };
-    let name = if cfg!(target_os = "windows") {
-        format!("MyDesk-Plus-v{latest}-Windows-Setup.exe")
-    } else {
-        format!("MyDesk-Plus-v{latest}-Mac.dmg")
-    };
+    let name = asset_name.unwrap_or_else(|| {
+        if cfg!(target_os = "windows") {
+            format!("MyDesk-Plus-v{latest}-Windows-Setup.exe")
+        } else {
+            format!("MyDesk-Plus-v{latest}-Mac.dmg")
+        }
+    });
     let tmp = std::env::temp_dir().join(format!(
         "mydesk-download-{}-{}", std::process::id(), name));
     let _ = std::fs::remove_file(&tmp);
+    let what = if rollback {
+        format!("previous version {latest}")
+    } else { format!("update {latest}") };
     set_update_progress("downloading", Some(0),
-        format!("Downloading update {latest}… 0%"), true);
+        format!("Downloading {what}… 0%"), true);
     // curl child chalao, file size se percent nikalo.
     let mut child = match std::process::Command::new("curl")
         .args(["-sL", "-m", "300", "--fail",
@@ -7462,7 +7963,7 @@ fn update_download_worker() {
                     if total > 0 {
                         let pct = (meta.len() * 100 / total).min(99);
                         set_update_progress("downloading", Some(pct),
-                            format!("Downloading update {latest}… {pct}%"),
+                            format!("Downloading {what}… {pct}%"),
                             true);
                     }
                 }
@@ -7477,11 +7978,11 @@ fn update_download_worker() {
         // rn (27 Dec 2026): fail ho to download ki hui file
         // sambhal kar rakho, chupchaap delete mat karo —
         // dobara try par wahi file overwrite hogi.
-        fail("Update download failed or was incomplete — check the internet connection and try again. The downloaded file was kept for retry.".to_string());
+        fail(format!("Download of {what} failed or was incomplete — check the internet connection and try again. The downloaded file was kept for retry; nothing was installed."));
         return;
     }
     set_update_progress("installing", Some(100),
-        format!("Download complete (100%). Installing update {latest} — the app will restart…"),
+        format!("Download complete (100%). Installing {what} — the app will restart…"),
         true);
     match apply_update_file(&tmp, &name, true) {
         // Safal install par file script/startup cleanup se
@@ -7768,7 +8269,7 @@ fn apply_update_file_inner(tmp: &Path, name: &str, downloaded: bool)
             std::thread::sleep(Duration::from_millis(2500));
             std::process::exit(0);
         });
-        return Ok("Installing update — app band hokar nayi version ke saath dobara khulegi.".to_string());
+        return Ok("Installing — app band hokar dobara khulegi.".to_string());
     }
     #[cfg(target_os = "windows")]
     {
@@ -7798,7 +8299,7 @@ fn apply_update_file_inner(tmp: &Path, name: &str, downloaded: bool)
             std::thread::sleep(Duration::from_millis(2500));
             std::process::exit(0);
         });
-        return Ok("Installing update — installer khul raha hai — app band ho jayegi, installer ke steps poore karo.".to_string());
+        return Ok("Installing — installer khul raha hai — app band ho jayegi, installer ke steps poore karo.".to_string());
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -8419,33 +8920,122 @@ fn relay_file_to_pc(state: &ServerState, relay_name: &str) -> Result<String, Str
 /// wahi token/IP/receiver rasta jo phone->PC relay use
 /// karta hai. Peer connected/token na ho to saaf error,
 /// file kahin aur nahi jaati.
+/// Peer (dusra computer) ka token + IP candidates + port —
+/// file bhejne aur Send Tab dono ka wahi existing rasta.
+fn peer_candidates(state: &ServerState) -> (String, Vec<String>, u16) {
+    let inner = state.lock();
+    let token = inner
+        .pc_crypto
+        .as_ref()
+        .map(|pc| pc.auth_token.clone())
+        .unwrap_or_default();
+    let mut candidates: Vec<String> = Vec::new();
+    if !inner.pc_last_ip.is_empty() {
+        candidates.push(inner.pc_last_ip.clone());
+    }
+    let mut port = PORT;
+    if let Some(d) = &inner.detected_pc {
+        if now_ms() - d.at < 60_000 && !candidates.contains(&d.ip) {
+            candidates.push(d.ip.clone());
+        }
+        if d.port > 0 {
+            port = d.port;
+        }
+    }
+    (token, candidates, port)
+}
+
+/// Send Tab peer ko: uske hub par seedha
+/// POST /api/browser/open-tab {"url": ...}, X-Auth me wahi
+/// peer token jo file transfer use karta hai.
+fn send_browser_tab_to_peer(state: &ServerState, url: &str) -> Result<(), String> {
+    let (token, mut candidates, port) = peer_candidates(state);
+    if token.is_empty() {
+        return Err(format!(
+            "{} is not connected yet. Tap Connect for it and \
+             Allow on it first, then try again.",
+            peer_label()
+        ));
+    }
+    if candidates.is_empty() {
+        candidates = connect_candidates(state, "pc", "");
+    }
+    let payload = json!({"url": url}).to_string();
+    let mut last_err = String::new();
+    for ip in &candidates {
+        let addr: SocketAddr = match format!("{ip}:{port}").parse() {
+            Ok(a) => a,
+            Err(_) => continue,
+        };
+        let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = format!("did not answer: {e}");
+                continue;
+            }
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_nodelay(true);
+        let head = format!(
+            "POST /api/browser/open-tab HTTP/1.1\r\nHost: {ip}:{port}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             X-Auth: {token}\r\n\
+             X-MyDesk-Token: {token}\r\n\
+             Connection: close\r\n\r\n",
+            payload.len()
+        );
+        if let Err(e) = stream
+            .write_all(head.as_bytes())
+            .and_then(|_| stream.write_all(payload.as_bytes()))
+        {
+            last_err = e.to_string();
+            continue;
+        }
+        let mut raw = String::new();
+        if let Err(e) = stream.read_to_string(&mut raw) {
+            last_err = e.to_string();
+            continue;
+        }
+        let Some((head, text)) = raw.split_once("\r\n\r\n") else {
+            last_err = "bad reply".to_string();
+            continue;
+        };
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let json_text = match (text.find('{'), text.rfind('}')) {
+            (Some(a), Some(b)) if b >= a => &text[a..=b],
+            _ => text,
+        };
+        let value: Value = serde_json::from_str(json_text)
+            .unwrap_or_else(|_| json!({}));
+        if (200..300).contains(&status)
+            && value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            return Ok(());
+        }
+        last_err = value
+            .get("error")
+            .and_then(|e| e.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("answered {status}"));
+    }
+    Err(format!(
+        "Tab could not be sent to {} ({last_err}). Keep MyDesk \
+         Plus open on it on the same Wi-Fi, then try again.",
+        peer_label()
+    ))
+}
+
 fn send_file_to_peer(
     state: &ServerState,
     source: &Path,
     name: &str,
 ) -> Result<String, String> {
-    let (token, mut candidates, detected_port) = {
-        let inner = state.lock();
-        let token = inner
-            .pc_crypto
-            .as_ref()
-            .map(|pc| pc.auth_token.clone())
-            .unwrap_or_default();
-        let mut candidates: Vec<String> = Vec::new();
-        if !inner.pc_last_ip.is_empty() {
-            candidates.push(inner.pc_last_ip.clone());
-        }
-        let mut port = PORT;
-        if let Some(d) = &inner.detected_pc {
-            if now_ms() - d.at < 60_000 && !candidates.contains(&d.ip) {
-                candidates.push(d.ip.clone());
-            }
-            if d.port > 0 {
-                port = d.port;
-            }
-        }
-        (token, candidates, port)
-    };
+    let (token, mut candidates, detected_port) = peer_candidates(state);
     if token.is_empty() {
         return Err(format!(
             "{} is not connected yet. Tap Connect for it and \
@@ -8634,6 +9224,133 @@ fn _unused(_: IpAddr) {}
 
 /// Public wrappers for the Tauri command layer (same code paths as
 /// the HTTP endpoints).
+/// Browser download (1.0.9): file hamesha is device ke
+/// Downloads folder me; Live Activity me asal natija dikhe.
+pub fn note_browser_download(
+    state: &ServerState,
+    ok: bool,
+    name: &str,
+    folder: &Path,
+) {
+    let mut inner = state.lock();
+    if ok {
+        inner.set_live_status(
+            &format!("Downloaded: {name}"),
+            &format!("Saved in {}", folder.display()),
+            true,
+            false,
+            8000,
+            &folder.join(name).to_string_lossy(),
+        );
+        inner.log_line(format!(
+            "Browser download saved in {}: {name}",
+            folder.display()
+        ));
+    } else {
+        inner.set_live_status(
+            &format!("Download failed: {name}"),
+            "Nothing was saved — try the download again.",
+            false,
+            false,
+            8000,
+            "",
+        );
+        inner.log_line(format!("Browser download failed: {name}"));
+    }
+}
+
+/// Temp/Save setting: "temp" ya "save" (default save).
+pub fn browser_ad_block(state: &ServerState) -> bool {
+    state
+        .lock()
+        .settings
+        .get("browserAdBlock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Browser download folder setting: default asal
+/// Downloads; Desktop/Documents/custom path bhi ho sakta
+/// hai. Folder na bane to Downloads par wapas.
+pub fn browser_download_dir(state: &ServerState) -> PathBuf {
+    let value = state
+        .lock()
+        .settings
+        .get("browserDownloadFolder")
+        .and_then(|v| v.as_str())
+        .unwrap_or("downloads")
+        .trim()
+        .to_string();
+    let dir = match value.as_str() {
+        "desktop" => sysinfo::home_dir().join("Desktop"),
+        "documents" => sysinfo::home_dir().join("Documents"),
+        "downloads" | "" => sysinfo::downloads_dir(),
+        custom => PathBuf::from(custom),
+    };
+    if std::fs::create_dir_all(&dir).is_ok() {
+        dir
+    } else {
+        sysinfo::downloads_dir()
+    }
+}
+
+/// Browser mode asal me kaun sa hai: "app" ho to app
+/// appearance (dark/light), warna chuna hua mode.
+pub fn browser_mode_resolved(state: &ServerState) -> String {
+    let inner = state.lock();
+    let mode = inner
+        .settings
+        .get("browserMode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("app");
+    match mode {
+        "dark" => "dark".to_string(),
+        "light" => "light".to_string(),
+        _ => {
+            if inner
+                .settings
+                .get("appearance")
+                .and_then(|v| v.as_str())
+                == Some("light")
+            {
+                "light".to_string()
+            } else {
+                "dark".to_string()
+            }
+        }
+    }
+}
+
+/// Dark mode plugin on hai ya nahi (default on).
+pub fn browser_plugin_dark(state: &ServerState) -> bool {
+    state
+        .lock()
+        .settings
+        .get("pluginDarkMode")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn browser_data_mode(state: &ServerState) -> String {
+    state
+        .lock()
+        .settings
+        .get("browserDataMode")
+        .and_then(|v| v.as_str())
+        .filter(|m| *m == "temp")
+        .map(|_| "temp".to_string())
+        .unwrap_or_else(|| "save".to_string())
+}
+
+/// Temp mode me browser band hone par app history saaf.
+pub fn clear_browser_history(state: &ServerState) {
+    let mut inner = state.lock();
+    if !inner.browser_history.is_empty() {
+        inner.browser_history.clear();
+        inner.save_browser();
+    }
+}
+
 pub fn local_state_json(state: &Arc<ServerState>) -> Value {
     local_state(state)
 }
