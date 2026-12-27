@@ -13,7 +13,10 @@ function check(name, ok) {
   console.log((ok ? 'PASS' : 'FAIL') + ' ' + name);
   if (!ok) failures++;
 }
-const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+// Windows checkout CRLF deta hai; checks LF par likhe hain,
+// isliye read par normalize (v1.0.8 Windows CI validate fail).
+const read = (f) => fs.readFileSync(path.join(root, f), 'utf8')
+  .replace(/\r\n/g, '\n');
 
 // 1. JSON files parse
 for (const f of ['package.json', 'src-tauri/tauri.conf.json',
