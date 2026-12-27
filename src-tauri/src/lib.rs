@@ -233,16 +233,41 @@ pub fn run() {
     // Start the backend hub before the window opens so the UI's
     // first /api/local/state poll already answers.
     server::start(state());
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            // rn (27 Dec, 1.0.8): Mac par yellow (minimize)
+            // button se bhi sirf window hide ho, app close
+            // na ho. Tauri minimize ka alag event nahi deta,
+            // isliye macOS par minimized state poll karke
+            // window ko unminimize + hide kar dete hain.
+            // Dock icon click par Reopen handler (neeche)
+            // window wapas dikhata hai.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(
+                        std::time::Duration::from_millis(250),
+                    );
+                    if window.is_minimized().unwrap_or(false) {
+                        let _ = window.unminimize();
+                        let _ = window.hide();
+                    }
+                });
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| {
-            // v1.0.5 (rn): device connect ho to app
-            // background me chale (window band = hide,
-            // hub chalta rahe); connect na ho to band.
             if let tauri::WindowEvent::CloseRequested { api, .. } =
                 event
             {
-                let connected = state().any_connected();
-                if connected {
+                // rn (27 Dec, 1.0.8): Mac par red button se
+                // hamesha sirf window hide ho, app background
+                // me chale — connected ho ya na ho.
+                // Windows par purana rule: connect ho to hide
+                // (hub chalta rahe), connect na ho to band.
+                let hide_instead = cfg!(target_os = "macos")
+                    || state().any_connected();
+                if hide_instead {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -259,6 +284,22 @@ pub fn run() {
             pick_files,
             save_file_dialog
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running MyDesk Plus");
+    app.run(|app_handle, event| {
+        // rn (27 Dec, 1.0.8): Dock icon click par hidden
+        // window wapas khule (red/yellow se hide hui thi).
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            if let Some(window) =
+                app_handle.get_webview_window("main")
+            {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }

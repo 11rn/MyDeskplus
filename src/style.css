@@ -3552,7 +3552,283 @@ body.light #storageCloseBtn{
    Live Activity bottom-attached. */
 .dash-side .dash-liveactivity{margin-top:auto}
 
-/* rn (27 Dec 2026): title bar — E2E pill ke bagal logo
-   dikhe, MYDESK PLUS text beech me ek hi jagah. */
-.titlebar-badges .titlebar-logo{display:block;width:20px;height:20px}
+/* rn (27 Dec 2026): title bar — bada logo E2E pill ke
+   LEFT side, pills ke beech chhota logo nahi. Neeche
+   dash-head wala logo yahin uth kar aaya hai; click =
+   Dashboard. MYDESK PLUS text beech me ek hi jagah. */
+.titlebar-badges .dash-logo{display:block;width:32px;
+  height:32px;border-radius:9px;flex:none;cursor:pointer;
+  pointer-events:auto}
+.titlebar-badges .dash-logo:focus-visible{
+  outline:2px solid #818CF8;outline-offset:2px}
+@media (max-width:720px){
+  .titlebar-badges{display:flex}
+  .titlebar-badge{display:none}}
 .titlebar-title{position:absolute;left:50%;transform:translateX(-50%)}
+
+/* rn (27 Dec 2026, 1.0.8): MYDESK PLUS traffic lights
+   (red/yellow) wali upar ki row ke beech me; E2E pill
+   + logo uske neeche wali line me. Mac par
+   titleBarStyle Overlay se web content traffic lights
+   ke neeche tak aata hai; Windows par native title bar
+   ke neeche yehi do line dikhengi, kuch tootega nahi. */
+#appTitleBar{flex:0 0 74px;height:74px;display:flex;
+  flex-direction:column;align-items:stretch;gap:0;
+  padding:0;position:relative}
+.titlebar-row-top{flex:0 0 32px;height:32px;
+  position:relative}
+#appTitleBar .titlebar-title{position:absolute;left:50%;
+  top:50%;transform:translate(-50%,-50%);
+  justify-content:center;white-space:nowrap}
+.titlebar-row-badges{flex:0 0 42px;height:42px;
+  display:flex;align-items:center;
+  justify-content:flex-end;padding:0 16px;
+  box-sizing:border-box}
+
+/* rn (27 Dec 2026, 1.0.8): device colour rule — Phone
+   connect = green, PC connect = green, connect nahi =
+   red. Selected ho ya na ho, card/status/dot/border
+   yahi rang; selected moti border + ring se alag
+   samajh aayega. "Phone offline" green wala bug gaya.
+   End-to-End Encrypted green. */
+.dash-dev.dev-connected,.dash-dev.sel.dev-connected{
+  border-color:rgba(52,211,153,.9);
+  background:linear-gradient(135deg,
+    rgba(16,185,129,.24),rgba(16,185,129,.08))}
+.dash-dev.dev-offline,.dash-dev.sel.dev-offline,
+.dash-dev.sel-offline{
+  border-color:rgba(248,113,113,.9);
+  background:linear-gradient(135deg,
+    rgba(239,68,68,.22),rgba(239,68,68,.07))}
+.dash-dev.sel{border-width:2px;
+  box-shadow:0 0 0 2px rgba(255,255,255,.22),
+    inset 0 1px 0 rgba(255,255,255,.07)}
+body.light .dash-dev.dev-connected,
+body.light .dash-dev.sel.dev-connected{
+  border-color:rgba(16,185,129,.85);
+  background:linear-gradient(135deg,
+    rgba(16,185,129,.18),rgba(16,185,129,.07))}
+body.light .dash-dev.dev-offline,
+body.light .dash-dev.sel.dev-offline,
+body.light .dash-dev.sel-offline{
+  border-color:rgba(220,38,38,.8);
+  background:linear-gradient(135deg,
+    rgba(239,68,68,.16),rgba(239,68,68,.06))}
+body.light .dash-dev.sel{
+  box-shadow:0 0 0 2px rgba(23,32,58,.22)}
+.dash-dev.dev-connected .dash-dev-mt{color:#34D399}
+.dash-dev.dev-offline .dash-dev-mt{color:#F87171}
+body.light .dash-dev.dev-connected .dash-dev-mt{color:#059669}
+body.light .dash-dev.dev-offline .dash-dev-mt{color:#DC2626}
+.dash-dot{background:#10B981}
+.dash-dot.off{background:#EF4444}
+.dash-sec-ok{color:#34D399}
+.dash-sec-ok.off{color:#F87171}
+body.light .dash-sec-ok{color:#059669}
+body.light .dash-sec-ok.off{color:#DC2626}
+.dash-chip.chip-on{color:#34D399;
+  border-color:rgba(52,211,153,.55);
+  background:rgba(16,185,129,.14)}
+.dash-chip.chip-off{color:#F87171;
+  border-color:rgba(248,113,113,.55);
+  background:rgba(239,68,68,.12)}
+body.light .dash-chip.chip-on{color:#059669;
+  border-color:rgba(16,185,129,.55);
+  background:rgba(16,185,129,.12)}
+body.light .dash-chip.chip-off{color:#DC2626;
+  border-color:rgba(220,38,38,.5);
+  background:rgba(239,68,68,.1)}
+.dev-on{color:#34D399!important}
+.dev-off{color:#F87171!important}
+body.light .dev-on{color:#059669!important}
+body.light .dev-off{color:#DC2626!important}
+.titlebar-badge-e2ee{color:#34D399!important;
+  border-color:rgba(52,211,153,.55)!important;
+  background:rgba(16,185,129,.14)!important}
+body.light .titlebar-badge-e2ee{color:#059669!important;
+  border-color:rgba(16,185,129,.55)!important;
+  background:rgba(16,185,129,.12)!important}
+
+/* rn (27 Dec 2026, 1.0.8): live stats upar wali line
+   me E2E + Phone/PC badge ke bagal, chhote pills me.
+   Live Activity panel bottom-attached waisa hi. */
+.titlebar-stats{display:flex;gap:6px;align-items:center;
+  flex:none;white-space:nowrap}
+.titlebar-stat{font-size:10.5px;font-weight:700;
+  padding:4px 8px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.05);color:#CBD5E1}
+.titlebar-stat b{color:#34D399;font-variant-numeric:tabular-nums}
+.titlebar-stats.off .titlebar-stat{color:#F87171;
+  border-color:rgba(248,113,113,.45);
+  background:rgba(239,68,68,.08)}
+.titlebar-stats.off .titlebar-stat b{color:#F87171}
+body.light .titlebar-stat{background:rgba(23,32,58,.05);
+  border-color:rgba(23,32,58,.16);color:#33415E}
+body.light .titlebar-stat b{color:#059669}
+body.light .titlebar-stats.off .titlebar-stat,
+body.light .titlebar-stats.off .titlebar-stat b{color:#DC2626}
+@media (max-width:900px){.titlebar-stats{display:none}}
+
+/* rn (27 Dec 2026, 1.0.8): Dashboard/Tools/Settings
+   gear E2E wali line ke right side; logo+E2E green+
+   Phone/PC+stats left/centre usi line me. Neeche
+   dash-head me duplicate tabs/gear nahi — wahan sirf
+   Tools ke PDF/Image format buttons (Tools tab par).
+   Settings khuli ho to pehle jaisa sirf Settings:
+   titlebar nav hide (Settings ke andar Dashboard/✕ hai). */
+.titlebar-row-badges{justify-content:space-between;gap:12px}
+.titlebar-badges{min-width:0}
+.titlebar-nav{display:flex;align-items:center;gap:8px;
+  flex:none;margin-left:auto;pointer-events:auto}
+.titlebar-nav .dash-tab{padding:6px 14px;cursor:pointer}
+.titlebar-nav .dash-gear.dash-settings-gear{width:34px;
+  height:34px;display:flex;align-items:center;
+  justify-content:center;cursor:pointer;padding:0}
+.titlebar-nav .settings-gear-icon{width:20px;height:20px}
+body.settings-open .titlebar-nav{display:none!important}
+.dash-head:has(>#dashFmtHead.hidden){display:none}
+.dash-head{padding:10px 0 8px}
+@media (max-width:720px){
+  .titlebar-nav .dash-tab{padding:6px 10px}}
+
+/* rn (27 Dec 2026, 1.0.8): Live Activity left panel ke
+   bottom se sahi attach — window ke bottom edge se
+   judi hui, poori dikhe, gap/cut/overlap nahi.
+   Purani calc(100dvh - 120/132px) heights titlebar
+   74px hone ke baad galat thi, card neeche cut hota
+   tha. Ab asli flex height: #dash bachi jagah leta
+   hai, dash-main usi me stretch, side panel usi
+   height ka, Live Activity margin-top:auto se bilkul
+   bottom par. #dash padding-bottom 0, isliye card ka
+   bottom window ke bottom edge se flush. */
+#dash{display:flex;flex-direction:column;
+  padding-bottom:0;overflow:hidden}
+.dash-main{flex:1 1 auto;min-height:0;
+  align-items:stretch}
+.dash-side{position:relative;height:auto;
+  max-height:none;min-height:0;overflow:hidden;
+  padding-bottom:0;box-sizing:border-box}
+/* rn (27 Dec 2026, 1.0.8): Live Activity auto
+   adjustable — devices ke neeche jitni khaali jagah
+   bache, card utna hi expand/fit ho jaye, bottom
+   window edge se attach rahe. Activity zyada ho to
+   card ke andar scroll, bahar cut/overlap nahi. */
+.dash-side>*:not(.dash-liveactivity){flex:none}
+.dash-side .dash-liveactivity{margin-top:0;
+  margin-bottom:0;flex:1 1 auto;min-height:0;
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  border-bottom-left-radius:0;
+  border-bottom-right-radius:0}
+.dash-side .dash-liveactivity .dash-sec{flex:none}
+.dash-side .dash-liveactivity #dashLiveActivity{
+  flex:1 1 auto;min-height:0;overflow-y:auto}
+.dash-panel{min-height:0;overflow-y:auto}
+.dash-tools{flex:1 1 auto;min-height:0;
+  overflow-y:auto}
+@media (max-width:640px){
+  #dash{overflow-y:auto}
+  .dash-main{flex:none}
+  .dash-side{overflow:visible}
+  .dash-side .dash-liveactivity{margin-top:0;
+    flex:none;border-radius:16px}}
+
+/* rn (27 Dec 2026, 1.0.8): poora left panel ek hi
+   rectangle box me — titlebar ke neeche se window
+   bottom tak. Connected Devices, Phone, PC aur Live
+   Activity sab usi rectangle ke andar. Live Activity
+   auto-adjust aur bottom-attach rule waisa hi. */
+.dash-side{margin-top:0;padding:14px 12px 0;
+  background:linear-gradient(180deg,
+    rgba(20,27,45,.72),rgba(11,15,26,.88));
+  border:1px solid rgba(255,255,255,.13);
+  border-bottom:0;border-radius:18px 18px 0 0;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+.dash-side .dash-liveactivity{margin-left:-12px;
+  margin-right:-12px;border-left:0;border-right:0;
+  border-bottom:0}
+body.light .dash-side{
+  background:linear-gradient(180deg,
+    rgba(255,255,255,.78),rgba(238,242,251,.92));
+  border-color:rgba(23,32,58,.16);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}
+@media (max-width:640px){
+  .dash-side{margin-top:10px;padding-bottom:12px;
+    border-bottom:1px solid rgba(255,255,255,.13);
+    border-radius:18px}
+  .dash-side .dash-liveactivity{margin-left:0;
+    margin-right:0;border-left:1px solid rgba(255,255,255,.08);
+    border-right:1px solid rgba(255,255,255,.08);
+    border-bottom:1px solid rgba(255,255,255,.08)}
+  body.light .dash-side{border-bottom-color:rgba(23,32,58,.16)}}
+
+/* rn (27 Dec 2026, 1.0.8): dono device Settings se
+   off hon to right panel me saaf message. */
+.dash-nodevice{padding:18px 16px}
+.dash-nodevice .dash-dev-mt{margin-top:6px}
+
+/* rn (27 Dec 2026, 1.0.8): link symbol Phone/PC ke
+   beech se hata kar Phone section me right side dot
+   ke upar. */
+.dash-dev-side{display:flex;flex-direction:column;
+  align-items:center;gap:6px;flex:none}
+.dash-dev-side .dash-beam-link{width:24px;height:24px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:12px}
+.dash-beam-link svg{width:14px;height:14px;display:block}
+.dash-beam-link.link-on{color:#34D399;
+  background:rgba(16,185,129,.16);
+  border:1px solid rgba(52,211,153,.55)}
+.dash-beam-link.link-off{color:#F87171;
+  background:rgba(239,68,68,.14);
+  border:1px solid rgba(248,113,113,.55)}
+body.light .dash-beam-link.link-on{color:#059669}
+body.light .dash-beam-link.link-off{color:#DC2626}
+
+/* rn (27 Dec 2026, 1.0.8): Calls numpad close ✕ dikhe.
+   Purana #dash #callCard{inset:0!important} poori sheet
+   ko dhak kar head/close chhupa deta tha. Numpad phone-
+   size sheet ke andar normal flow me rahe, head upar,
+   chhota ✕ right top corner me hamesha dikhe. */
+#dash #dashCallOverlay .dash-dial-sheet #callCard{
+  position:static!important;inset:auto!important;
+  height:auto!important;margin:0!important;
+  background:transparent!important}
+#dashCallOverlay .dash-sheet-head{position:sticky;top:0;
+  z-index:6}
+#dashCallOverlay #dashCallClose{position:absolute;
+  top:10px;right:10px;z-index:7;width:28px;height:28px;
+  min-width:28px;padding:0;display:flex;
+  align-items:center;justify-content:center;
+  font-size:13px;line-height:1;border-radius:50%;
+  cursor:pointer}
+
+/* rn (27 Dec 2026, 1.0.8): window width 1180 -> 940,
+   height 800 waisi, fixed/non-resizable. Dashboard
+   8 icon ek line me 3 hi — 3+3+2 rows. Hisab: #dash
+   padding 44 + left rectangle 292 + gap 16 = 352,
+   right panel 588, 3 column gap 10 ke saath har tile
+   ~189px chauda, 96px uncha, cut/overlap nahi.
+   Top line (logo+E2E+badge+stats+Dashboard/Tools/
+   Settings) 940 par compact padding me fit; stats
+   hide rule max-width:900px waisa hi, 940 > 900
+   isliye stats dikhenge. Sheets left:324px waisi,
+   right jagah 616px — Storage/Tools andar fit. */
+.dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important}
+@media (max-width:900px){
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media (max-width:640px){
+  .dash-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media (max-width:460px){
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media (max-width:1000px){
+  .titlebar-row-badges{padding:0 12px;gap:8px}
+  .titlebar-badges{gap:6px}
+  .titlebar-badge{padding:4px 7px;font-size:10px}
+  .titlebar-stats{gap:4px}
+  .titlebar-stat{padding:4px 6px;font-size:10px}
+  .titlebar-nav{gap:6px}
+  .titlebar-nav .dash-tab{padding:6px 10px}
+  .titlebar-nav .dash-gear.dash-settings-gear{
+    width:32px;height:32px}}

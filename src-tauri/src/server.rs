@@ -254,6 +254,9 @@ fn default_settings() -> Map<String, Value> {
         "launchAtLogin": false,
         "autoStartSync": true,
         "clipboardSync": true,
+        "showPhone": true,
+        "showPc": true,
+        "showMac": true,
         "fileSync": true,
         "notificationsOnHome": true,
         "notificationCount": 50,
@@ -4278,16 +4281,29 @@ fn set_computer_volume(vol: i64) -> (bool, String) {
 }
 
 /// Android se Mac/PC Bluetooth on/off (rn, 27 Dec 2026).
-/// macOS mein built-in CLI nahi hai: blueutil ho to use
-/// karo, warna saaf error — jhoothi success kabhi nahi.
+/// macOS mein built-in CLI nahi hai, isliye blueutil (MIT)
+/// app ke andar bundle hai (Contents/Resources/blueutil).
+/// Pehle bundled, phir system blueutil, warna saaf error —
+/// jhoothi success kabhi nahi.
 fn set_computer_bluetooth(on: bool) -> (bool, String) {
     #[cfg(target_os = "macos")]
     {
-        for tool in [
-            "blueutil",
-            "/opt/homebrew/bin/blueutil",
-            "/usr/local/bin/blueutil",
-        ] {
+        let mut tools: Vec<String> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                // .app bundle: Contents/MacOS/<exe> -> Contents/Resources
+                tools.push(
+                    dir.join("../Resources/blueutil")
+                        .to_string_lossy()
+                        .to_string(),
+                );
+                tools.push(dir.join("blueutil").to_string_lossy().to_string());
+            }
+        }
+        tools.push("blueutil".to_string());
+        tools.push("/opt/homebrew/bin/blueutil".to_string());
+        tools.push("/usr/local/bin/blueutil".to_string());
+        for tool in &tools {
             if sysinfo::run_capture(tool, &["-p", if on { "1" } else { "0" }], 5000)
                 .is_some()
             {
@@ -4302,9 +4318,8 @@ fn set_computer_bluetooth(on: bool) -> (bool, String) {
         }
         (
             false,
-            "Mac Bluetooth could not be switched from MyDesk yet — \
-             macOS has no built-in command for it. Turn it on/off \
-             from the Mac menu bar for now."
+            "Mac Bluetooth could not be switched from MyDesk. \
+             Turn it on/off from the Mac menu bar for now."
                 .to_string(),
         )
     }

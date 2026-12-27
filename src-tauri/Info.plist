@@ -8,5 +8,7 @@
 	<string>MyDesk Plus uses the microphone for calls through your phone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MyDesk Plus connects to your phone and PC on your local Wi-Fi network.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>MyDesk Plus switches this Mac Bluetooth on or off when you ask from your phone.</string>
 </dict>
 </plist>

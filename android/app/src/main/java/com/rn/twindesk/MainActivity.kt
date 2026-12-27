@@ -111,10 +111,35 @@ open class MainActivity : Activity() {
     // symbol centre, right Mac. PC abhi paired nahi hai,
     // isliye PC hamesha saaf Offline dikhta hai.
     private var selectedDevice = "mac" // "mac" | "pc"
+    // rn (27 Dec 2026, 1.0.8): Settings me Mac / Windows
+    // PC ke alag on/off — off wala dashboard par dikhe hi
+    // nahi. Prefs me save, app band karke kholne par yaad.
+    private fun showMac(): Boolean =
+        AppState.getBool(this, "show_mac", true)
+    private fun showPc(): Boolean =
+        AppState.getBool(this, "show_pc", true)
+    private fun noDeviceShown(): Boolean =
+        !showMac() && !showPc()
+    // Selected device hide ho jaye to dusra visible
+    // device select ho; dono hide hon to selection waisa
+    // hi rahe (dashboard saaf message dikhayega).
+    private fun ensureVisibleSelection() {
+        if (selectedDevice == "mac" && !showMac() && showPc())
+            selectedDevice = "pc"
+        else if (selectedDevice == "pc" && !showPc() &&
+            showMac()) selectedDevice = "mac"
+    }
     private var meshSignature = ""
     private var statSignature = ""
     private lateinit var pcNode: LinearLayout
     private lateinit var macNode: LinearLayout
+    private lateinit var deviceRow: LinearLayout
+    private lateinit var linkCol: LinearLayout
+    private lateinit var activeHeadRow: LinearLayout
+    private lateinit var sendRow: LinearLayout
+    private lateinit var noDeviceTv: TextView
+    private var macLinkIv: ImageView? = null
+    private var pcLinkIv: ImageView? = null
     private lateinit var pcNodeSub: TextView
     private lateinit var pcNodePill: TextView
     private lateinit var pcBadge: TextView
@@ -179,9 +204,11 @@ open class MainActivity : Activity() {
             setColorFilter(if (btOn) green else offColor)
         }
     }
-    private fun rounded(fill: Int, r: Int = 18, stroke: Int = 0) = GradientDrawable().apply {
+    private fun rounded(fill: Int, r: Int = 18, stroke: Int = 0,
+                        strokeWidth: Int = 1) =
+        GradientDrawable().apply {
         setColor(fill); cornerRadius = dp(r).toFloat()
-        if (stroke != 0) setStroke(dp(1), stroke)
+        if (stroke != 0) setStroke(dp(strokeWidth), stroke)
     }
     private fun label(t: String, size: Float = 14f, color: Int = INK, bold: Boolean = false) =
         TextView(this).apply {
@@ -539,6 +566,30 @@ open class MainActivity : Activity() {
                 isClickable = true
                 setOnClickListener { onTap() }
             }
+            // rn (27 Dec 2026, 1.0.8): link symbol har
+            // device card ke wahi corner par — Mac/PC
+            // dono cards me upar right corner.
+            n.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                // Connected = green, disconnect = red
+                // (rn) — paintMesh tint badalta hai.
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_link)
+                    contentDescription = "Linked"
+                    setColorFilter(RED)
+                    background = rounded(
+                        AppTheme.dangerBg(this@MainActivity),
+                        20, RED)
+                    setPadding(dp(5), dp(3), dp(5), dp(3))
+                    layoutParams =
+                        LinearLayout.LayoutParams(dp(30), dp(24))
+                    if (name == "Windows PC") pcLinkIv = this
+                    else macLinkIv = this
+                })
+            })
             n.addView(label(icon, 22f, INK).apply {
                 gravity = Gravity.CENTER
                 background = rounded(iconBg, 14,
@@ -634,34 +685,34 @@ open class MainActivity : Activity() {
         pcDisconnectBtn = disconnectButton { disconnectPc() }
         pcNode.addView(pcDisconnectBtn)
 
-        // Beech mein sirf link symbol (koi text nahi).
-        val linkCol = LinearLayout(this).apply {
+        // Link symbol beech se gaya (rn 1.0.8) — ab har
+        // device card ke corner me hai. linkCol khaali
+        // spacer hai taaki row layout waisa hi rahe.
+        linkCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            visibility = View.GONE
         }
-        fun beam() = View(this).apply {
-            background = rounded(Color.parseColor("#10B981"), 2)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(2))
-        }
-        linkCol.addView(beam())
-        linkCol.addView(label("🔗", 15f, INK).apply {
-            gravity = Gravity.CENTER
-            contentDescription = "Linked"
-            background = rounded(AppTheme.greenBg(this@MainActivity),
-                20, Color.parseColor("#10B981"))
-            setPadding(dp(6), dp(5), dp(6), dp(5))
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { topMargin = dp(6); bottomMargin = dp(6) }
-        })
-        linkCol.addView(beam())
-        macCard.addView(row(pcNode, linkCol, macNode,
-            weights = listOf(1f, 0f, 1f), gap = 4).apply {
+        deviceRow = row(pcNode, linkCol, macNode,
+            weights = listOf(1f, 0f, 1f), gap = 8).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(12) }
             linkCol.layoutParams =
-                LinearLayout.LayoutParams(dp(46), -2)
-                    .apply { leftMargin = dp(4) }
-        })
+                LinearLayout.LayoutParams(0, -2)
+        }
+        macCard.addView(deviceRow)
+        // Dono device Settings se off: saaf message,
+        // khaali dashboard/crash nahi.
+        noDeviceTv = label(
+            "No device shown\nMacBook and Windows PC are " +
+                "both turned off in Settings. Turn one on " +
+                "to show it here.", 13f, MUTED).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(12) }
+        }
+        macCard.addView(noDeviceTv)
 
         // v6.05 (rn): connect alag page/card par nahi —
         // jis device card par click karo, usi Dashboard
@@ -749,8 +800,9 @@ open class MainActivity : Activity() {
         // Naam ke bagal type pill nahi (rn photo): naam ek
         // hi baar. Disconnect ab Storage ke neeche hai
         // (Change 24), naam ke bagal nahi.
-        macCard.addView(row(activeTexts,
-            weights = listOf(1f), gap = 6))
+        activeHeadRow = row(activeTexts,
+            weights = listOf(1f), gap = 6)
+        macCard.addView(activeHeadRow)
         // Controls upar, device naam ke paas (rn):
         // Lock/Unlock toggle, Mute/Unmute, Volume, phir
         // Wi-Fi aur Bluetooth symbol — ek hi row mein.
@@ -812,11 +864,12 @@ open class MainActivity : Activity() {
                 else -> sendPhotoChoice()
             }
         }
-        macCard.addView(row(sendFilesBtn, sendPhotoBtn,
+        sendRow = row(sendFilesBtn, sendPhotoBtn,
             weights = listOf(1f, 1f), gap = 8).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(10) }
-        })
+        }
+        macCard.addView(sendRow)
         primaryHost = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -935,6 +988,8 @@ open class MainActivity : Activity() {
         else AppState.connected
 
     private fun selectDevice(key: String) {
+        if (key == "mac" && !showMac()) return
+        if (key == "pc" && !showPc()) return
         // Usi device par dobara click = panel band,
         // dusre device par click = uska panel khula.
         connectPanelOpen =
@@ -943,10 +998,18 @@ open class MainActivity : Activity() {
         meshSignature = ""
         paintMesh()
         paintConnectPanel()
+        // Naam/status/controls turant selected device ke.
+        if (::macNameTv.isInitialized) paintSelectedPanel()
     }
 
     private fun paintConnectPanel() {
         if (!::connectPanel.isInitialized) return
+        ensureVisibleSelection()
+        if (noDeviceShown()) {
+            connectPanel.visibility = View.GONE
+            connectHint.visibility = View.GONE
+            return
+        }
         val mac = selectedDevice == "mac"
         val devConnected =
             if (mac) AppState.connected else AppState.pcConnected
@@ -1039,6 +1102,11 @@ open class MainActivity : Activity() {
         }
 
     private fun paintStats() {
+        if (noDeviceShown()) {
+            statsHost.visibility = View.GONE
+            return
+        }
+        statsHost.visibility = View.VISIBLE
         val mac = selectedDevice == "mac"
         val fresh = if (mac) AppState.connected &&
             System.currentTimeMillis() - AppState.macStatusAt < 15000
@@ -1110,7 +1178,40 @@ open class MainActivity : Activity() {
         setOnClickListener { if (enabled) click() }
     }
 
+    // Galat-device contamination guard: PC slot me Mac ka
+    // hostname (.local / MacBook) save ho gaya tha, isliye
+    // PC select par neeche MacBook naam aata tha.
+    private fun cleanDeviceName(raw: String, pc: Boolean): String {
+        val n = raw.trim()
+        val low = n.lowercase()
+        val looksMac = low.endsWith(".local") ||
+            low.contains("macbook") || low.contains("imac") ||
+            low.contains("mac mini") || low.contains("mac pro")
+        val looksPc = low.contains("windows") ||
+            low.contains("desktop-") || low.contains("laptop-")
+        return when {
+            n.isBlank() -> if (pc) "Windows PC" else "MacBook"
+            pc && looksMac -> "Windows PC"
+            !pc && looksPc -> "MacBook"
+            else -> n.removeSuffix(".local")
+        }
+    }
+
     private fun paintSelectedPanel() {
+        ensureVisibleSelection()
+        if (noDeviceShown()) {
+            macNameTv.text = "No device shown"
+            macSubTv.text =
+                "Turn on MacBook or Windows PC in Settings"
+            topControlRow.visibility = View.GONE
+            controlsHost.visibility = View.GONE
+            primaryHost.visibility = View.GONE
+            offlineNoteTv.visibility = View.GONE
+            return
+        }
+        topControlRow.visibility = View.VISIBLE
+        controlsHost.visibility = View.VISIBLE
+        primaryHost.visibility = View.VISIBLE
         // MacBook tab aur Windows PC tab ek hi UI/features
         // (rn v6.06): upar Lock/Unlock toggle,
         // Mute/Unmute, Volume, Wi-Fi, Bluetooth; neeche
@@ -1120,12 +1221,13 @@ open class MainActivity : Activity() {
         // greyed + disabled; connect action hamesha on.
         val mac = selectedDevice == "mac"
         val connected = selectedConnected()
-        val devName = if (mac) AppState.macName.ifBlank {
-            Hub.prefs(this).getString("mac_name", "MacBook")
-                ?: "MacBook" }
-        else AppState.pcName.ifBlank {
-            Hub.prefs(this).getString("pc_name", "Windows PC")
-                ?: "Windows PC" }
+        val devName = cleanDeviceName(
+            if (mac) AppState.macName.ifBlank {
+                Hub.prefs(this).getString("mac_name", "MacBook")
+                    ?: "MacBook" }
+            else AppState.pcName.ifBlank {
+                Hub.prefs(this).getString("pc_name", "Windows PC")
+                    ?: "Windows PC" }, pc = !mac)
         macNameTv.text = devName
         macSubTv.text = when {
             !connected -> if (mac) "Not connected"
@@ -1253,44 +1355,65 @@ open class MainActivity : Activity() {
 
     private fun paintMesh() {
         if (!::macNode.isInitialized) return
+        ensureVisibleSelection()
+        val showMacNow = showMac()
+        val showPcNow = showPc()
+        val noneShown = !showMacNow && !showPcNow
+        macNode.visibility =
+            if (showMacNow) View.VISIBLE else View.GONE
+        pcNode.visibility =
+            if (showPcNow) View.VISIBLE else View.GONE
+        linkCol.visibility =
+            if (showMacNow && showPcNow) View.VISIBLE
+            else View.GONE
+        deviceRow.visibility =
+            if (noneShown) View.GONE else View.VISIBLE
+        noDeviceTv.visibility =
+            if (noneShown) View.VISIBLE else View.GONE
+        activeHeadRow.visibility =
+            if (noneShown) View.GONE else View.VISIBLE
+        sendRow.visibility =
+            if (noneShown) View.GONE else View.VISIBLE
         val connected = AppState.connected
         val pcConnected = AppState.pcConnected
         val mac = selectedDevice == "mac"
-        // Selection highlight: connected device ka purple/
-        // blue highlight hara ho jata hai (rn v6.06).
-        // Connected device hamesha green (selected ho ya
-        // na ho); disconnected/not-paired selected ho to
-        // red selection (rn v6.07).
+        // rn (27 Dec 2026): Mac connect = green, PC
+        // connect = green, connect nahi = red — selected
+        // ho ya na ho. Selected moti border se alag
+        // samajh aayega, colour rule nahi tootega.
         macNode.background = rounded(
-            when {
-                connected ->
-                    AppTheme.greenBg(this@MainActivity)
-                mac -> AppTheme.dangerBg(this@MainActivity)
-                else -> CARD2
-            }, 18,
-            when {
-                connected -> GREEN
-                mac -> RED
-                else -> AppTheme.stroke(this@MainActivity)
-            })
+            if (connected) AppTheme.greenBg(this@MainActivity)
+            else AppTheme.dangerBg(this@MainActivity), 18,
+            if (connected) GREEN else RED,
+            if (mac) 3 else 1)
         pcNode.background = rounded(
-            when {
-                pcConnected ->
-                    AppTheme.greenBg(this@MainActivity)
-                !mac -> AppTheme.dangerBg(this@MainActivity)
-                else -> CARD2
-            }, 18,
-            when {
-                pcConnected -> GREEN
-                !mac -> RED
-                else -> AppTheme.stroke(this@MainActivity)
-            })
+            if (pcConnected)
+                AppTheme.greenBg(this@MainActivity)
+            else AppTheme.dangerBg(this@MainActivity), 18,
+            if (pcConnected) GREEN else RED,
+            if (!mac) 3 else 1)
         macBadge.visibility = if (mac) View.VISIBLE else View.GONE
         pcBadge.visibility = if (!mac) View.VISIBLE else View.GONE
         macBadge.setTextColor(
             if (connected) GREEN else RED)
         pcBadge.setTextColor(
             if (pcConnected) GREEN else RED)
+        macLinkIv?.apply {
+            setColorFilter(if (connected) GREEN else RED)
+            background = rounded(
+                if (connected)
+                    AppTheme.greenBg(this@MainActivity)
+                else AppTheme.dangerBg(this@MainActivity),
+                20, if (connected) GREEN else RED)
+        }
+        pcLinkIv?.apply {
+            setColorFilter(if (pcConnected) GREEN else RED)
+            background = rounded(
+                if (pcConnected)
+                    AppTheme.greenBg(this@MainActivity)
+                else AppTheme.dangerBg(this@MainActivity),
+                20, if (pcConnected) GREEN else RED)
+        }
         val name = AppState.macName.ifBlank {
             Hub.prefs(this).getString("mac_name", "MacBook")
                 ?: "MacBook" }
@@ -1309,9 +1432,14 @@ open class MainActivity : Activity() {
                 "${AppState.macBattery}% 🔋" +
                     if (AppState.macCharging) " ⚡" else ""
             else "Battery —"
+        macNodeSub.setTextColor(
+            if (connected)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
         batteryPill.setTextColor(
-            if (connected && AppState.macBattery >= 0)
-                AppTheme.greenInk(this@MainActivity) else MUTED)
+            if (connected)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
         pcNodeSub.text = when {
             pcConnected && AppState.pcLatencyMs > 0 ->
                 "Wi-Fi · ${AppState.pcLatencyMs} ms"
@@ -1326,15 +1454,28 @@ open class MainActivity : Activity() {
             pcConnected -> "Connected"
             else -> "Offline"
         }
+        pcNodeSub.setTextColor(
+            if (pcConnected)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
         pcNodePill.setTextColor(
             if (pcConnected)
-                AppTheme.greenInk(this@MainActivity) else MUTED)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
         storagePill.text =
             if (connected && AppState.macStorage.isNotBlank())
                 "💾 ${AppState.macStorage}" else "💾 Storage —"
         pcStoragePill.text =
             if (pcConnected && AppState.pcStorage.isNotBlank())
                 "💾 ${AppState.pcStorage}" else "💾 Storage —"
+        storagePill.setTextColor(
+            if (connected)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
+        pcStoragePill.setTextColor(
+            if (pcConnected)
+                AppTheme.greenInk(this@MainActivity)
+            else AppTheme.dangerInk(this@MainActivity))
         // Change 24 (rn): Disconnect sirf connected par.
         macDisconnectBtn.visibility =
             if (connected) View.VISIBLE else View.GONE
@@ -1357,7 +1498,8 @@ open class MainActivity : Activity() {
                 if (pcConnected) "Connected" else "Offline"
         AppState.macLocked?.let { macLocked = it }
         AppState.pcLocked?.let { pcLocked = it }
-        val sig = listOf(selectedDevice, connected,
+        val sig = listOf(selectedDevice, showMacNow,
+            showPcNow, connected,
             pcConnected, AppState.macMuted, AppState.pcMuted,
             AppState.macCpu < 0, AppState.pcCpu < 0,
             AppState.transport, name, macLocked, pcLocked)
@@ -1740,6 +1882,16 @@ open class MainActivity : Activity() {
             subRef = { connDevicesSub = it }) {
             showConnectedDevicesDialog()
         })
+        // rn (27 Dec 2026, 1.0.8): Mac / Windows PC
+        // dashboard par dikhe ya nahi — do alag on/off.
+        head.addView(settingRow("💻", "Show MacBook",
+            "Show on dashboard",
+            trailing = settingSwitch("show_mac", true,
+                "Show MacBook")))
+        head.addView(settingRow("🖥️", "Show Windows PC",
+            "Show on dashboard",
+            trailing = settingSwitch("show_pc", true,
+                "Show Windows PC")))
         head.addView(settingRow("📶", "Network · Auto-connect",
             "Local Wi-Fi first, remote fallback",
             trailing = settingSwitch("auto_connect", true,
@@ -1941,7 +2093,7 @@ open class MainActivity : Activity() {
                         name != "Computer") {
                         AppState.pcName = name
                         Hub.prefs(this).edit()
-                            .putString("pc_name", name).apply()
+                            .putString("pc_name", cleanDeviceName(name, true)).apply()
                     }
                     Hub.sendCommandTo(host, port, code,
                         "task_manager_request", JSONObject())
@@ -3273,9 +3425,9 @@ open class MainActivity : Activity() {
         if (pc) {
             Hub.savePc(this, ip, code, port)
             Hub.prefs(this).edit()
-                .putString("pc_name", name)
+                .putString("pc_name", cleanDeviceName(name, true))
                 .putString("pc_device_id", deviceId).apply()
-            AppState.pcName = name
+            AppState.pcName = cleanDeviceName(name, true)
             AppState.pcConnected = true
             connectPanelOpen = false
             meshSignature = ""
@@ -3283,10 +3435,10 @@ open class MainActivity : Activity() {
         } else {
             Hub.save(this, ip, code, port)
             Hub.prefs(this).edit()
-                .putString("mac_name", name)
+                .putString("mac_name", cleanDeviceName(name, false))
                 .putString("mac_device_id", deviceId).apply()
             AppState.connected = true
-            AppState.macName = name
+            AppState.macName = cleanDeviceName(name, false)
             connectPanelOpen = false
             meshSignature = ""
             startSync()
@@ -6031,12 +6183,23 @@ open class MainActivity : Activity() {
         // green dot connected, red dot not. refreshUi har
         // 250 ms chalta hai — dot turant badalta hai.
         val pcConn = AppState.pcConnected
+        ensureVisibleSelection()
         // v1.0.5 (rn): online green, offline red — alag rang.
+        // Settings se off device pill me bhi nahi dikhega.
         val pillText = when {
-            connected && pcConn -> "● Mac online · PC online"
-            connected -> "● Mac online · PC offline"
-            pcConn -> "● PC online · Mac offline"
-            else -> "○ Mac offline · PC offline"
+            noDeviceShown() -> "○ No device shown"
+            showMac() && showPc() && connected && pcConn ->
+                "● Mac online · PC online"
+            showMac() && showPc() && connected ->
+                "● Mac online · PC offline"
+            showMac() && showPc() && pcConn ->
+                "● PC online · Mac offline"
+            showMac() && showPc() ->
+                "○ Mac offline · PC offline"
+            showMac() && connected -> "● Mac online"
+            showMac() -> "○ Mac offline"
+            pcConn -> "● PC online"
+            else -> "○ PC offline"
         }
         val span = android.text.SpannableString(pillText)
         val green = AppTheme.greenInk(this@MainActivity)
@@ -6054,13 +6217,27 @@ open class MainActivity : Activity() {
         paintPart("PC offline", red)
         connPill.text = span
         connPill.setTextColor(MUTED)
+        // Dono online = green, dono offline = red,
+        // ek-ek ho to neutral border + upar wale
+        // green/red text spans hi status batayenge.
+        val visConn = (showMac() && connected) ||
+            (showPc() && pcConn)
+        val visOff = (showMac() && !connected) ||
+            (showPc() && !pcConn)
         connPill.background = rounded(
-            if (connected || pcConn)
-                AppTheme.greenBg(this@MainActivity)
-            else AppTheme.pillBg(this@MainActivity), 20,
-            if (connected || pcConn)
-                AppTheme.greenStroke(this@MainActivity)
-            else AppTheme.stroke(this@MainActivity))
+            when {
+                visConn && !visOff ->
+                    AppTheme.greenBg(this@MainActivity)
+                visOff && !visConn ->
+                    AppTheme.dangerBg(this@MainActivity)
+                else -> AppTheme.pillBg(this@MainActivity)
+            }, 20,
+            when {
+                visConn && !visOff ->
+                    AppTheme.greenStroke(this@MainActivity)
+                visOff && !visConn -> RED
+                else -> AppTheme.stroke(this@MainActivity)
+            })
         paintConnectPanel()
         if (devicesDlg?.isShowing == true)
             devicesDetailTv?.text = connectedDevicesText()

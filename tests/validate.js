@@ -41,13 +41,13 @@ check('native window title empty (no duplicate name)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.7', conf.version === '1.0.7');
+check('version is 1.0.8', conf.version === '1.0.8');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.7)',
-  read('android/app/build.gradle').includes("versionName '1.0.7'"));
-check('cargo version matches (1.0.7)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.7"'));
+check('android versionName matches (1.0.8)',
+  read('android/app/build.gradle').includes("versionName '1.0.8'"));
+check('cargo version matches (1.0.8)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.8"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -228,6 +228,263 @@ check('Left panel: no Task Manager, Live Activity bottom',
 check('Mac volume/Bluetooth handlers in Rust',
   read('src-tauri/src/server.rs').includes('"mac_volume"') &&
   read('src-tauri/src/server.rs').includes('"mac_bluetooth"'));
+
+check('Bundled blueutil for Mac Bluetooth (rn, 1.0.8)',
+  conf.bundle.resources &&
+  conf.bundle.resources['resources/blueutil'] === 'blueutil' &&
+  read('src-tauri/src/server.rs').includes('Resources/blueutil') &&
+  require('fs').existsSync('src-tauri/resources/LICENSE-blueutil.txt'));
+
+check('Android selected-device name guard (PC select par Mac naam nahi)',
+  read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt')
+    .includes('cleanDeviceName') &&
+  read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt')
+    .includes('paintSelectedPanel()'));
+
+check('Mac red/yellow hide only, Dock reopen (rn, 1.0.8)',
+  read('src-tauri/src/lib.rs').includes('cfg!(target_os = "macos")') &&
+  read('src-tauri/src/lib.rs').includes('is_minimized') &&
+  read('src-tauri/src/lib.rs').includes('RunEvent::Reopen'));
+
+// rn (27 Dec 2026): bada logo E2E pill ke left, beech
+// wala chhota logo nahi, neeche dash-head me logo nahi.
+check('Logo left of E2E pill, no small middle logo (rn, 1.0.8)', (() => {
+  const iLogo = html.indexOf('id="dashLogoHome"');
+  const iPill = html.indexOf('🔒 End-to-End Encrypted');
+  const iDash = html.indexOf('class="dash-head"');
+  return iLogo > -1 && iLogo < iPill && iPill < iDash &&
+    !html.includes('titlebar-logo') &&
+    html.split('id="dashLogoHome"').length === 2 &&
+    read('src/style.css').includes('.titlebar-badges .dash-logo');
+})());
+
+// rn (27 Dec 2026): MYDESK PLUS traffic lights wali
+// upar ki row ke beech me, E2E pill+logo neeche wali
+// line me. Overlay + hiddenTitle, duplicate naam nahi.
+check('MYDESK PLUS in traffic-light row (rn, 1.0.8)', (() => {
+  const w = conf.app.windows[0];
+  const iTop = html.indexOf('titlebar-row-top');
+  const iName = html.indexOf('>MYDESK PLUS<');
+  const iBadges = html.indexOf('titlebar-row-badges');
+  return w.titleBarStyle === 'Overlay' &&
+    w.hiddenTitle === true && w.title === '' &&
+    iTop > -1 && iTop < iName && iName < iBadges &&
+    html.split('>MYDESK PLUS<').length === 2 &&
+    read('src/style.css').includes('.titlebar-row-top');
+})());
+
+
+// rn (27 Dec 2026): Phone/PC connect = green, connect
+// nahi = red (selected ho ya na ho); Phone offline
+// green wala bug nahi; E2E green. Android bhi yahi.
+check('Device colour green/red + E2E green (rn, 1.0.8)', (() => {
+  const css = read('src/style.css');
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  return html.includes('titlebar-badge-e2ee') &&
+    css.includes('.titlebar-badge-e2ee{color:#34D399') &&
+    css.includes('.dash-dev.dev-offline') &&
+    css.includes('.dash-dot.off{background:#EF4444}') &&
+    css.includes('.dash-sec-ok.off{color:#F87171}') &&
+    appJs.includes("classList.toggle('dev-offline', !connected)") &&
+    appJs.includes("classList.toggle('dev-offline', !pcConn)") &&
+    appJs.includes("meshEl.classList.toggle('off', !connected)") &&
+    kt.includes('if (connected) GREEN else RED') &&
+    kt.includes('if (pcConnected) GREEN else RED') &&
+    !kt.includes('mac -> AppTheme.dangerBg') &&
+    !kt.includes('!mac -> AppTheme.dangerBg');
+})());
+
+// rn (27 Dec 2026): live stats upar wali line me
+// E2E + Phone/PC badge ke bagal chhote pills me,
+// selected device ke asal number, offline dash.
+// Live Activity bottom panel waisa hi, duplicate nahi.
+check('Live stats pills in top line (rn, 1.0.8)', (() => {
+  const iBadge = html.indexOf('id="titlebarDeviceBadge"');
+  const iStats = html.indexOf('id="titlebarStats"');
+  const iDash = html.indexOf('class="dash-head"');
+  return iBadge > -1 && iBadge < iStats && iStats < iDash &&
+    ['tbCpu','tbGpu','tbRam','tbDisk'].every((id) =>
+      html.includes('id="' + id + '"')) &&
+    html.includes('dash-liveactivity') &&
+    appJs.includes("$('#titlebarStats')") &&
+    appJs.includes('storageUsedGB') &&
+    appJs.includes("'Selected device offline'") &&
+    read('src/style.css').includes('.titlebar-stats{display:flex');
+})());
+
+// rn (27 Dec 2026): Dashboard/Tools/Settings gear E2E
+// wali line ke right side, neeche duplicate nahi.
+check('Dashboard/Tools/Settings in E2E line (rn, 1.0.8)', (() => {
+  const iStats = html.indexOf('id="titlebarStats"');
+  const iNav = html.indexOf('class="titlebar-nav"');
+  const iDashTab = html.indexOf('id="dashTabDash"');
+  const iToolsTab = html.indexOf('id="dashTabTools"');
+  const iGear = html.indexOf('id="dashSettingsBtn"');
+  const iDash = html.indexOf('class="dash-head"');
+  const css = read('src/style.css');
+  return iStats > -1 && iStats < iNav && iNav < iDashTab &&
+    iDashTab < iToolsTab && iToolsTab < iGear && iGear < iDash &&
+    ['dashTabDash','dashTabTools','dashSettingsBtn'].every((id) =>
+      html.split('id="' + id + '"').length === 2) &&
+    css.includes('.titlebar-nav{display:flex') &&
+    css.includes('body.settings-open .titlebar-nav') &&
+    css.includes('.dash-head:has(>#dashFmtHead.hidden)') &&
+    appJs.includes("if (currentPage !== 'home') showPage('home')");
+})());
+
+// rn (27 Dec 2026): Live Activity window bottom se
+// attach, poori dikhe, cut/gap nahi.
+check('Live Activity attached to window bottom (rn, 1.0.8)', (() => {
+  const css = read('src/style.css');
+  return css.includes('#dash{display:flex;flex-direction:column;') &&
+    css.includes('.dash-main{flex:1 1 auto;min-height:0;') &&
+    css.includes('.dash-side{position:relative;height:auto;') &&
+    css.includes('.dash-side .dash-liveactivity{margin-top:0;') &&
+    css.includes('border-bottom-left-radius:0;') &&
+    html.split('dash-liveactivity').length === 2;
+})());
+
+// rn (27 Dec 2026): Live Activity auto adjustable —
+// khaali jagah me expand/fit, andar scroll.
+check('Live Activity auto-adjusts to free space (rn, 1.0.8)', (() => {
+  const css = read('src/style.css');
+  return css.includes(
+      '.dash-side>*:not(.dash-liveactivity){flex:none}') &&
+    css.includes('flex:1 1 auto;min-height:0;\n' +
+      '  display:flex;flex-direction:column;') &&
+    css.includes(
+      '.dash-side .dash-liveactivity #dashLiveActivity{') &&
+    css.includes('flex:1 1 auto;min-height:0;overflow-y:auto}');
+})());
+
+// rn (27 Dec 2026): poora left panel ek rectangle me,
+// titlebar ke neeche se window bottom tak; Connected
+// Devices + Phone + PC + Live Activity usi ke andar.
+check('Left panel full-height rectangle (rn, 1.0.8)', (() => {
+  const css = read('src/style.css');
+  const iSide = html.indexOf('<aside class="dash-side">');
+  const iConn = html.indexOf('Connected Devices', iSide);
+  const iPhone = html.indexOf('id="dashDevPhone"', iSide);
+  const iPc = html.indexOf('id="dashDevPc"', iSide);
+  const iLive = html.indexOf('dash-liveactivity', iSide);
+  const iAsideEnd = html.indexOf('</aside>', iSide);
+  return iSide > -1 && iSide < iConn && iConn < iPhone &&
+    iPhone < iPc && iPc < iLive && iLive < iAsideEnd &&
+    css.includes('.dash-side{margin-top:0;padding:14px 12px 0;') &&
+    css.includes('border-radius:18px 18px 0 0;') &&
+    css.includes('.dash-side .dash-liveactivity{margin-left:-12px;');
+})());
+
+// rn (27 Dec 2026): Settings me Show Phone / Show
+// Windows PC on/off — off wala left panel me nahi,
+// setting backend me save (restart par yaad), selected
+// hide ho to dusra select, dono hide to saaf message.
+check('Show Phone/PC toggles hide left-panel cards (rn, 1.0.8)', (() => {
+  const server = read('src-tauri/src/server.rs');
+  return html.includes('id="setShowPhoneToggle"') &&
+    html.includes('id="setShowPcToggle"') &&
+    html.includes('id="dashNoDevice"') &&
+    html.includes('No device shown') &&
+    appJs.includes('settings.showPhone === false') &&
+    appJs.includes('settings.showPc === false') &&
+    appJs.includes('dashEnsureVisibleSelection') &&
+    appJs.includes("classList.toggle('hidden', !showPhone)") &&
+    appJs.includes("classList.toggle('hidden', !showPc)") &&
+    server.includes('"showPhone": true') &&
+    server.includes('"showPc": true');
+})());
+
+// rn (27 Dec 2026): Android Settings me Show MacBook /
+// Show Windows PC; Windows app me Show Mac / Show Phone
+// (peer card Mac), Mac app me Show Windows PC / Phone.
+// Off device dashboard par nahi, setting yaad rahe.
+check('Android+Windows device show toggles (rn, 1.0.8)', (() => {
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  const server = read('src-tauri/src/server.rs');
+  return kt.includes('settingSwitch("show_mac", true') &&
+    kt.includes('settingSwitch("show_pc", true') &&
+    kt.includes('ensureVisibleSelection()') &&
+    kt.includes('noDeviceShown()') &&
+    kt.includes('No device shown') &&
+    appJs.includes('dashIsWindows') &&
+    appJs.includes("settings.showMac === false") &&
+    appJs.includes('dashPeerName') &&
+    html.includes('id="setShowPeerLabel"') &&
+    server.includes('"showMac": true');
+})());
+
+// rn (27 Dec 2026): link symbol beech se hata kar har
+// device card me dot ke upar wale corner me — Mac par
+// Phone+PC, Windows par Phone+Mac (wahi UI), Android
+// par Mac+PC cards ke corner me.
+check('Link symbol in every device card corner (rn, 1.0.8)', (() => {
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  const css = read('src/style.css');
+  return html.split('class="dash-dev-side"').length === 3 &&
+    html.split('dash-beam-link').length === 3 &&
+    !html.includes('dash-beam-line') &&
+    css.includes('.dash-dev-side{display:flex') &&
+    kt.includes('device card ke wahi corner') &&
+    kt.includes('Gravity.END');
+})());
+
+// rn (27 Dec 2026): link symbol connected = green,
+// disconnect = red — sab cards/platforms.
+check('Link symbol green/red by connection (rn, 1.0.8)', (() => {
+  const kt = read('android/app/src/main/java/com/rn/twindesk/MainActivity.kt');
+  const css = read('src/style.css');
+  return html.includes('id="dashPhoneLink"') &&
+    html.includes('id="dashPcLink"') &&
+    css.includes('.dash-beam-link.link-on{color:#34D399') &&
+    css.includes('.dash-beam-link.link-off{color:#F87171') &&
+    appJs.includes("phoneLink.classList.toggle('link-on', connected)") &&
+    appJs.includes("pcLink.classList.toggle('link-on', pcConn)") &&
+    kt.includes('R.drawable.ic_link') &&
+    kt.includes('macLinkIv?.apply') &&
+    kt.includes('pcLinkIv?.apply') &&
+    kt.includes('if (connected) GREEN else RED') &&
+    kt.includes('if (pcConnected) GREEN else RED');
+})());
+
+// rn (27 Dec 2026): Calls numpad phone-size sheet me
+// right top chhota close ✕; click par numpad band,
+// dashboard wapas. callCard sheet ko dhake nahi.
+check('Calls numpad close symbol (rn, 1.0.8)', (() => {
+  const css = read('src/style.css');
+  return html.includes('id="dashCallClose"') &&
+    html.includes('data-dash-close="dashCallOverlay"') &&
+    css.includes('#dashCallOverlay #dashCallClose') &&
+    css.includes('#dash #dashCallOverlay .dash-dial-sheet #callCard') &&
+    appJs.includes("b.dataset.dashClose === 'dashCallOverlay'") &&
+    appJs.includes("setDialMode('home')");
+})());
+
+
+// rn (27 Dec 2026): Settings ke andar Dashboard option
+// nahi; close ✕ aur logo click Dashboard rahe.
+check('No Dashboard button inside Settings (rn, 1.0.8)', (() =>
+  !html.includes('id="settingsHomeBtn"') &&
+  html.includes('id="settingsCloseBtn"') &&
+  html.includes('id="dashLogoHome"') &&
+  appJs.includes("settingsClose.onclick") &&
+  appJs.includes('logoHome'))());
+
+
+// rn (27 Dec 2026): window width 940 (1180 se kam),
+// height 800, fixed/non-resizable; Dashboard 8 icon
+// ek line me 3 — 3+3+2 rows; stats hide rule 900px,
+// 940 par stats dikhenge.
+check('Window 940x800 fixed, Dashboard 3 per row (rn, 1.0.8)', (() => {
+  const w = conf.app.windows[0];
+  const css = read('src/style.css');
+  return w.width === 940 && w.height === 800 &&
+    w.resizable === false && w.maximizable === false &&
+    css.includes('.dash-grid{grid-template-columns:' +
+      'repeat(3,minmax(0,1fr))!important}') &&
+    css.includes('@media (max-width:900px)' +
+      '{.titlebar-stats{display:none}}');
+})());
+
 
 console.log(failures ? failures + ' FAILURE(S)' : 'ALL CHECKS PASSED');
 process.exit(failures ? 1 : 0);

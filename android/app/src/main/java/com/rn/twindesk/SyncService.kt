@@ -711,9 +711,17 @@ class SyncService : Service() {
         if (pc) {
             Hub.savePc(this, ip, token, port)
             Hub.prefs(this).edit()
-                .putString("pc_name", name)
+                .putString("pc_name",
+                    if (name.lowercase().let {
+                        it.endsWith(".local") ||
+                        it.contains("macbook") })
+                        "Windows PC" else name)
                 .putString("pc_device_id", deviceId).apply()
-            AppState.pcName = name
+            AppState.pcName =
+                if (name.lowercase().let {
+                    it.endsWith(".local") ||
+                    it.contains("macbook") })
+                    "Windows PC" else name
             AppState.pcConnected = true
         } else {
             Hub.save(this, ip, token, port)

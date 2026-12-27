@@ -13,6 +13,8 @@ import sys
 MAGIC = {
     ".png": b"\x89PNG",
     ".ico": b"\x00\x00\x01\x00",
+    # blueutil (bundled macOS Bluetooth helper): Mach-O 64-bit
+    "": b"\xcf\xfa\xed\xfe",
 }
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,6 +30,8 @@ for src in found:
         print(f"not a valid {dst.suffix} after decode: {src}", file=sys.stderr)
         sys.exit(1)
     dst.write_bytes(data)
+    if dst.suffix == "":
+        dst.chmod(0o755)
     # Remove the .b64 source: Android resource merging rejects any
     # file in res/drawable* that does not end in .xml/.png.
     src.unlink()

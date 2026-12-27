@@ -102,12 +102,9 @@ document.querySelectorAll('[data-page]').forEach((b) => {
 window.__mydeskOpenSettings = () => showPage('settings');
 window.__mydeskToggleSettings = () =>
   showPage(currentPage === 'settings' ? 'home' : 'settings');
-// v4.00 (rn): Settings se home screen jaane ka option
-// saaf dikhe — upar Home + ✕ Close dono, dono home le jaate hain.
-['settingsHomeBtn'].forEach((id)=>{
-  const b=document.getElementById(id);
-  if(b) b.onclick=()=>showPage('home');
-});
+// rn (27 Dec 2026, 1.0.8): Settings ke andar Dashboard
+// option nahi — band karne ko close ✕, logo click bhi
+// Dashboard le jata hai.
 document.addEventListener('keydown',(e)=>{
   if(e.key==='Escape'&&currentPage==='settings') showPage('home');
 });
@@ -3723,6 +3720,36 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   let dashTmData = null;
   let dashTmAt = 0;
   let dashSig = '';
+  // rn (27 Dec 2026, 1.0.8): Settings me Phone / Windows
+  // PC ke alag on/off — off wala left panel me dikhe
+  // hi nahi. Setting backend settings.json me save hoti
+  // hai, isliye app band karke kholne par bhi yaad rahe.
+  const dashShowPhone = () =>
+    !(settings && settings.showPhone === false);
+  // Windows app me dusra computer Mac hai, Mac app me
+  // Windows PC — wahi peer card, naam/setting platform
+  // ke hisab se (rn: Windows par Mac on/off, Mac par
+  // Windows PC on/off; Phone dono par).
+  const dashIsWindows = () =>
+    /windows/i.test(navigator.userAgent || '') ||
+    !!(state && state.computer &&
+       state.computer.platform === 'windows');
+  const dashPeerName = () =>
+    dashIsWindows() ? 'MacBook' : 'Windows PC';
+  const dashPeerShort = () =>
+    dashIsWindows() ? 'Mac' : 'PC';
+  const dashShowPc = () => dashIsWindows()
+    ? !(settings && settings.showMac === false)
+    : !(settings && settings.showPc === false);
+  // Selected device hide ho jaye to dusra visible device
+  // select ho; dono hide hon to selection waisa hi rahe
+  // (dashboard saaf message dikhayega, crash nahi).
+  const dashEnsureVisibleSelection = () => {
+    if (dashDevice === 'phone' && !dashShowPhone() &&
+        dashShowPc()) dashDevice = 'pc';
+    else if (dashDevice === 'pc' && !dashShowPc() &&
+        dashShowPhone()) dashDevice = 'phone';
+  };
   let toastTimer = null;
   const dashToast = (m) => {
     const t = $('#dashToast');
@@ -3734,10 +3761,11 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   };
   const pcOffline = () =>
     dashToast(state && state.pcPaired
-      ? 'Windows PC is offline — keep MyDesk Plus open ' +
-        'on the PC on the same Wi-Fi.'
-      : 'Windows PC is not connected yet — tap Connect ' +
-        'beside Windows PC, then Allow on the PC.');
+      ? dashPeerName() + ' is offline — keep MyDesk Plus ' +
+        'open on it on the same Wi-Fi.'
+      : dashPeerName() + ' is not connected yet — tap ' +
+        'Connect beside ' + dashPeerName() +
+        ', then Allow on it.');
   const needPhone = () => {
     if (state && state.connected) return false;
     dashToast('Phone is not connected — tap Connect ' +
@@ -3767,15 +3795,15 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     if (fmtHead) fmtHead.classList.toggle('hidden',
       tab !== 'tools');
   }
-  // Settings khuli ho to Dashboard/Tools tap = Settings
-  // band karke wapas usi tab par (logo/gear settings mein
-  // hide rehte hain, rn v4.30).
+  // Tabs ab E2E wali titlebar line me hain (rn 1.0.8),
+  // isliye Browser/Settings kahin se bhi tap ho to pehle
+  // home (dashboard) par wapas, phir wahi tab.
   $('#dashTabDash').onclick = () => {
-    if (currentPage === 'settings') showPage('home');
+    if (currentPage !== 'home') showPage('home');
     dashShowTab('dash');
   };
   $('#dashTabTools').onclick = () => {
-    if (currentPage === 'settings') showPage('home');
+    if (currentPage !== 'home') showPage('home');
     dashShowTab('tools');
   };
   const dashOpenTool = (which) => {
@@ -3799,6 +3827,8 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
 
   // ---- device select ----
   function dashSelect(dev) {
+    if (dev === 'phone' && !dashShowPhone()) return;
+    if (dev === 'pc' && !dashShowPc()) return;
     dashDevice = dev;
     // Reselect = usi device ka Task Manager wapas (rn).
     dashTmView = 'device';
@@ -3828,6 +3858,20 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     dashSig = ''; dashPaint();
   };
 
+  // ---- Show Phone / Show Windows PC toggles (Settings) ----
+  const dashDeviceVisibilityToggle = (key, label) => () => {
+    const on = !(settings && settings[key] !== false);
+    saveSettings({ [key]: on });
+    dashToast(label + (on ? ' shown' : ' hidden'));
+    dashSig = ''; dashPaint();
+  };
+  $('#setShowPhoneToggle').onclick =
+    dashDeviceVisibilityToggle('showPhone', 'Phone');
+  $('#setShowPcToggle').onclick = () =>
+    dashDeviceVisibilityToggle(
+      dashIsWindows() ? 'showMac' : 'showPc',
+      dashPeerName())();
+
   // ---- Selected device: ek hi Connect/Disconnect toggle
   // naam ke bagal. State sirf selected device ki; Connect
   // sirf usi device ko request bhejta hai (rn v4.33). ----
@@ -3840,7 +3884,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       }
       try {
         const r = await post('/api/local/disconnect-pc', {});
-        dashToast(r.message || 'Windows PC disconnected');
+        dashToast(r.message || dashPeerName() + ' disconnected');
       } catch (err) { dashToast(err.message); }
       dashSig = ''; dashPaint(); pollState();
       return;
@@ -3857,9 +3901,18 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   // ---- overlays band ----
   document.querySelectorAll('[data-dash-close]')
     .forEach((b) => {
-      b.onclick = () => document
-        .querySelector('#' + b.dataset.dashClose)
-        ?.classList.add('hidden');
+      b.onclick = () => {
+        // Calls numpad band = dashboard wapas (rn, 1.0.8):
+        // sirf overlay chhupana kaafi nahi, dial mode bhi
+        // home ho taaki numpad dobara na khul jaye.
+        if (b.dataset.dashClose === 'dashCallOverlay') {
+          setDialMode('home');
+          return;
+        }
+        document
+          .querySelector('#' + b.dataset.dashClose)
+          ?.classList.add('hidden');
+      };
     });
   // v1.0.5 (rn): har window/sheet me close button.
   const allowClose = $('#dashAllowClose');
@@ -4323,7 +4376,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // context saaf — Lock PC.
       return [
         ['📁', 'Send Files'],
-        ['🔒', 'Lock PC'],
+        ['🔒', 'Lock ' + dashPeerShort()],
         ['🔊', 'Volume'], ['🔇', 'Mute'],
         ['⏻', 'Shutdown'], ['🔄', 'Restart'],
         // Change 26 (rn): Windows PC selected controls me
@@ -4388,11 +4441,15 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     btn.disabled = false;
     btn.setAttribute('aria-label',
       (isConnected ? 'Disconnect ' : 'Connect ') +
-      (dashDevice === 'pc' ? 'Windows PC' : 'phone'));
+      (dashDevice === 'pc' ? dashPeerName() : 'phone'));
   }
 
   // ---- paint (state poll ke saath, sig badle tabhi) ----
   function dashPaint() {
+    dashEnsureVisibleSelection();
+    const showPhone = dashShowPhone();
+    const showPc = dashShowPc();
+    const noDevice = !showPhone && !showPc;
     const connected = !!(state && state.connected);
     const p = (state && state.phone) || {};
     const phoneName = (connected && p.name) ||
@@ -4410,10 +4467,13 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       : 'Not connected';
     const clipOn = !!(settings && settings.clipboardSync);
     const pcSt = (state && state.pc) || {};
-    const sig = [dashDevice, connected, phoneName, meta,
+    const sig = [dashDevice, showPhone, showPc,
+      dashIsWindows(),
+      connected, phoneName, meta,
       state && state.pcConnected, state && state.pcPaired,
       batt, clipOn, dashTmView,
       p.cpu, p.gpu, p.ram, p.battery,
+      p.storageUsedGB, p.storageTotalGB,
       (p.processes || p.runningApps || []).length,
       pcSt.cpu, pcSt.gpu, pcSt.ram, pcSt.disk,
       (pcSt.processes || pcSt.runningApps || []).length,
@@ -4430,8 +4490,25 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     const phoneEl = $('#dashDevPhone'), pcEl = $('#dashDevPc');
     phoneEl.classList.toggle('sel', dashDevice === 'phone');
     pcEl.classList.toggle('sel', dashDevice === 'pc');
+    phoneEl.classList.toggle('hidden', !showPhone);
+    pcEl.classList.toggle('hidden', !showPc);
+    const pcNameEl = $('#dashPcName');
+    if (pcNameEl) pcNameEl.textContent = dashPeerName();
+    const peerLbl = $('#setShowPeerLabel');
+    if (peerLbl) peerLbl.textContent =
+      'Show ' + dashPeerName();
     phoneEl.classList.toggle('dev-connected', connected);
     pcEl.classList.toggle('dev-connected', pcConn);
+    // rn (27 Dec 2026): connect = green, connect nahi
+    // = red — selected ho ya na ho, dono cards par.
+    // Selected alag se moti border + ring se dikhega,
+    // colour rule nahi tootega.
+    phoneEl.classList.toggle('dev-offline', !connected);
+    pcEl.classList.toggle('dev-offline', !pcConn);
+    phoneEl.setAttribute('aria-pressed',
+      String(dashDevice === 'phone'));
+    pcEl.setAttribute('aria-pressed',
+      String(dashDevice === 'pc'));
     phoneEl.classList.toggle('sel-offline',
       dashDevice === 'phone' && !connected);
     pcEl.classList.toggle('sel-offline',
@@ -4444,25 +4521,89 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       : 'Not connected';
     const pcChips = $('#dashPcChips');
     if (pcChips) pcChips.innerHTML = pcConn
-      ? '<span class="dash-chip">Online</span>'
-      : '<span class="dash-chip">Offline</span>' +
-        '<span class="dash-chip">' +
+      ? '<span class="dash-chip chip-on">Online</span>'
+      : '<span class="dash-chip chip-off">Offline</span>' +
+        '<span class="dash-chip chip-off">' +
         (pcPaired ? 'Remembered' : 'Not connected') + '</span>';
     $('#dashPhoneName').textContent = phoneName;
     $('#dashPhoneMeta').textContent = connected
       ? 'Android Phone' : 'Android Phone · Not connected';
     $('#dashPhoneDot').classList.toggle('off', !connected);
-    $('#dashMeshState').textContent = connected
-      ? '● Phone connected' : '○ Phone offline';
+    // rn (27 Dec 2026): link symbol connected = green,
+    // disconnect = red — har card, har platform.
+    const phoneLink = $('#dashPhoneLink');
+    if (phoneLink) {
+      phoneLink.classList.toggle('link-on', connected);
+      phoneLink.classList.toggle('link-off', !connected);
+    }
+    const pcLink = $('#dashPcLink');
+    if (pcLink) {
+      pcLink.classList.toggle('link-on', pcConn);
+      pcLink.classList.toggle('link-off', !pcConn);
+    }
+    const meshEl = $('#dashMeshState');
+    if (noDevice) {
+      meshEl.textContent = '○ No device shown';
+      meshEl.classList.add('off');
+    } else if (showPhone) {
+      meshEl.textContent = connected
+        ? '● Phone connected' : '○ Phone offline';
+      meshEl.classList.toggle('off', !connected);
+    } else {
+      meshEl.textContent = pcConn
+        ? '● ' + dashPeerShort() + ' connected'
+        : '○ ' + dashPeerShort() + ' offline';
+      meshEl.classList.toggle('off', !pcConn);
+    }
     // v5.0.3 (rn design file): titlebar device badge +
     // active-device pill, design HTML jaise.
     const devBadge = $('#titlebarDeviceBadge');
-    if (devBadge) devBadge.textContent =
-      (connected ? '1' : '0') + ' Phone + ' +
-      (pcConn ? '1' : '0') + ' PC';
+    if (devBadge) devBadge.innerHTML = noDevice
+      ? '<span class="dev-off">No device</span>'
+      : [showPhone
+          ? '<span class="' +
+            (connected ? 'dev-on' : 'dev-off') + '">' +
+            (connected ? '1' : '0') + ' Phone</span>' : '',
+         showPc
+          ? '<span class="' + (pcConn ? 'dev-on' : 'dev-off') +
+            '">' + (pcConn ? '1' : '0') + ' ' +
+            dashPeerShort() + '</span>' : '']
+          .filter(Boolean).join(' + ');
+    // rn (27 Dec 2026): live stats upar wali line me,
+    // E2E + Phone/PC badge ke bagal chhote pills me —
+    // Live Activity panel me nahi. Selected device ke
+    // asal live number; disconnected/na mile to dash,
+    // jhootha number kabhi nahi. Phone Disk asal
+    // storageUsedGB/storageTotalGB se.
+    const tbStats = $('#titlebarStats');
+    if (tbStats) {
+      const selPc = dashDevice === 'pc';
+      const live = !noDevice &&
+        (selPc ? pcConn : connected);
+      const src = selPc ? pcSt : p;
+      const diskPct = selPc ? src.disk
+        : (Number(p.storageTotalGB) > 0 &&
+           Number(p.storageUsedGB) >= 0
+          ? Number(p.storageUsedGB) /
+            Number(p.storageTotalGB) * 100 : -1);
+      const fmt = (v) => live && v != null &&
+        Number.isFinite(Number(v)) && Number(v) >= 0
+        ? Math.min(100, Math.round(Number(v))) + '%' : '—';
+      const setTb = (id, v) => {
+        const el = $(id); if (el) el.textContent = fmt(v); };
+      setTb('#tbCpu', src.cpu); setTb('#tbGpu', src.gpu);
+      setTb('#tbRam', src.ram); setTb('#tbDisk', diskPct);
+      tbStats.classList.toggle('off', !live);
+      tbStats.title = noDevice ? 'No device shown'
+        : live
+        ? 'Live stats: ' + (selPc ? dashPeerName() : 'Phone')
+        : 'Selected device offline';
+    }
     const activePill = $('#dashActivePill');
     if (activePill) activePill.textContent =
-      dashDevice === 'pc' ? '🖥️ PC' : '📱 Phone';
+      dashDevice === 'pc'
+        ? (dashIsWindows() ? '💻 Mac' : '🖥️ PC')
+        : '📱 Phone';
     $('#dashPhoneChips').innerHTML = connected
       ? [batt != null
             ? `<span class="dash-chip">🔋 ${batt}%` +
@@ -4471,10 +4612,11 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
             p.network || 'Wi-Fi')}${
             p.latencyMs > 0 ? ' · ' +
               Math.round(p.latencyMs) + ' ms' : ''}</span>`,
-          '<span class="dash-chip">Online</span>']
+          '<span class="dash-chip chip-on">Online</span>']
           .filter(Boolean).join('')
-      : '<span class="dash-chip">Offline</span>' +
-        '<span class="dash-chip">Tap device to connect</span>';
+      : '<span class="dash-chip chip-off">Offline</span>' +
+        '<span class="dash-chip chip-off">' +
+        'Tap device to connect</span>';
     const setClip = $('#setClipToggle');
     if (setClip) {
       setClip.classList.toggle('off', !clipOn);
@@ -4485,6 +4627,35 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       dashClip.classList.toggle('off', !clipOn);
       dashClip.setAttribute('aria-checked', String(clipOn));
     }
+    const showPhoneTgl = $('#setShowPhoneToggle');
+    if (showPhoneTgl) {
+      showPhoneTgl.classList.toggle('off', !showPhone);
+      showPhoneTgl.setAttribute('aria-checked',
+        String(showPhone));
+    }
+    const showPcTgl = $('#setShowPcToggle');
+    if (showPcTgl) {
+      showPcTgl.classList.toggle('off', !showPc);
+      showPcTgl.setAttribute('aria-checked', String(showPc));
+      showPcTgl.setAttribute('aria-label',
+        'Show ' + dashPeerName() + ' in left panel');
+    }
+    const noDevSub = $('#dashNoDeviceSub');
+    if (noDevSub) noDevSub.textContent =
+      'Phone and ' + dashPeerName() + ' are both turned ' +
+      'off in Settings. Turn one on to show it here.';
+    // Dono hide: right panel me saaf message, controls nahi.
+    const noDevEl = $('#dashNoDevice');
+    if (noDevEl) noDevEl.classList.toggle('hidden', !noDevice);
+    const activeHead = $('#dashActiveHead');
+    if (activeHead) activeHead.classList.toggle('hidden',
+      noDevice);
+    const sendRowEl = $('#dashSendRow');
+    if (sendRowEl) sendRowEl.classList.toggle('hidden',
+      noDevice);
+    const controlsEl = $('#dashControls');
+    if (controlsEl) controlsEl.classList.toggle('hidden',
+      noDevice);
 
 
     if (dashDevice === 'phone') {
@@ -4497,7 +4668,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       $('#dashSendRow').innerHTML = '';
     } else {
       $('#dashActiveIc').textContent = '🖥️';
-      $('#dashActiveName').textContent = 'Windows PC';
+      $('#dashActiveName').textContent = dashPeerName();
       $('#dashActiveMeta').textContent =
         state && state.pcConnected ? 'Connected'
         : state && state.pcPaired ? 'Remembered · Offline'
@@ -4505,6 +4676,12 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       paintConnectToggle(!!(state && state.pcConnected));
       $('#dashSendRow').innerHTML = '';
     }
+
+    const activeMeta = $('#dashActiveMeta');
+    const activeConn = dashDevice === 'pc'
+      ? !!(state && state.pcConnected) : connected;
+    activeMeta.classList.toggle('dev-on', activeConn);
+    activeMeta.classList.toggle('dev-off', !activeConn);
 
     const grid = $('#dashControls');
     grid.innerHTML = '';
@@ -4751,10 +4928,21 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     set('#setPcStatus', pcConn ? '● Connected'
       : pcPaired ? '○ Remembered · Disconnected'
       : '○ Not connected · Disconnected');
-    set('#setConnDevicesSummary',
-      (connected ? 'Phone connected' : 'Phone disconnected') +
-      ' · ' + (pcConn ? 'PC connected'
-        : pcPaired ? 'PC remembered' : 'PC not connected'));
+    const pcStatusEl = document.querySelector('#setPcStatus');
+    if (pcStatusEl) {
+      pcStatusEl.classList.toggle('dev-on', pcConn);
+      pcStatusEl.classList.toggle('dev-off', !pcConn);
+    }
+    const summaryEl =
+      document.querySelector('#setConnDevicesSummary');
+    if (summaryEl) summaryEl.innerHTML =
+      '<span class="' + (connected ? 'dev-on' : 'dev-off') +
+      '">' + (connected ? 'Phone connected'
+        : 'Phone disconnected') + '</span> · ' +
+      '<span class="' + (pcConn ? 'dev-on' : 'dev-off') +
+      '">' + (pcConn ? 'PC connected'
+        : pcPaired ? 'PC remembered' : 'PC not connected') +
+      '</span>';
   };
   setInterval(paintConnSummary, 1000);
   paintConnSummary();

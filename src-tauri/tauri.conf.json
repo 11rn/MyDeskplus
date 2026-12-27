@@ -11,9 +11,11 @@
         "label": "main",
         "resizable": false,
         "title": "",
-        "width": 1180,
+        "width": 940,
         "dragDropEnabled": false,
-        "maximizable": false
+        "maximizable": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "withGlobalTauri": true
@@ -36,6 +38,10 @@
       "entitlements": "entitlements.plist",
       "hardenedRuntime": true
     },
+    "resources": {
+      "resources/blueutil": "blueutil",
+      "resources/LICENSE-blueutil.txt": "LICENSE-blueutil.txt"
+    },
     "targets": "all",
     "windows": {
       "webviewInstallMode": {
@@ -45,5 +51,5 @@
   },
   "identifier": "com.rn.twindesk",
   "productName": "MyDesk Plus",
-  "version": "1.0.7"
+  "version": "1.0.8"
 }

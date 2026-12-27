@@ -14,12 +14,35 @@
        Traffic lights left overlay rahenge, isliye left
        hissa khaali; MyDesk title exact centre mein. -->
   <header id="appTitleBar" aria-label="MyDesk Plus title bar">
-    <span class="titlebar-side" aria-hidden="true"></span>
-    <!-- rn (27 Dec 2026): End-to-End Encrypted pill ke
-         bagal logo; title bar ka text (MYDESK PLUS)
-         beech me, sirf ek hi jagah — duplicate nahi. -->
-    <span class="titlebar-title"><span class="titlebar-name">MYDESK PLUS</span></span>
-    <span class="titlebar-badges"><span class="titlebar-badge">🔒 End-to-End Encrypted</span><img class="titlebar-logo" src="logo.svg" alt="MyDesk Plus"><span class="titlebar-badge" id="titlebarDeviceBadge">1 Phone + 1 PC</span></span>
+    <!-- rn (27 Dec 2026): MYDESK PLUS upar wali line me,
+         red/yellow traffic lights wali row ke beech me
+         (titleBarStyle Overlay). Uske neeche wali line
+         me bada logo End-to-End Encrypted pill ke LEFT
+         side; pills ke beech chhota logo nahi. Logo
+         click = Dashboard. Naam sirf ek hi jagah. -->
+    <div class="titlebar-row titlebar-row-top">
+      <span class="titlebar-title"><span class="titlebar-name">MYDESK PLUS</span></span>
+    </div>
+    <div class="titlebar-row titlebar-row-badges">
+      <span class="titlebar-badges"><img class="dash-logo" id="dashLogoHome" src="logo.svg"
+          alt="MyDesk Plus" role="button" tabindex="0"
+          title="Dashboard" aria-label="Go to Dashboard"><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-badge" id="titlebarDeviceBadge"><span class="dev-off">0 Phone</span> + <span class="dev-off">0 PC</span></span><span class="titlebar-stats off" id="titlebarStats" title="Selected device offline"><span class="titlebar-stat">CPU <b id="tbCpu">—</b></span><span class="titlebar-stat">GPU <b id="tbGpu">—</b></span><span class="titlebar-stat">RAM <b id="tbRam">—</b></span><span class="titlebar-stat">Disk <b id="tbDisk">—</b></span></span></span>
+      <!-- rn (27 Dec 2026, 1.0.8): Dashboard/Tools/
+           Settings gear E2E wali line ke right side;
+           neeche duplicate nahi. -->
+      <span class="titlebar-nav">
+        <nav class="dash-tabs" aria-label="Dashboard tabs">
+          <button type="button" class="dash-tab on"
+            id="dashTabDash">Dashboard</button>
+          <button type="button" class="dash-tab"
+            id="dashTabTools">Tools</button>
+        </nav>
+        <!-- v4.26 (rn): gear toggle — ek click Settings open
+             (tabs hide, sirf Settings), dusra click band. -->
+        <button type="button" class="dash-gear dash-settings-gear" id="dashSettingsBtn"
+          title="Settings" aria-label="Settings" aria-pressed="false"><svg class="settings-gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg></button>
+      </span>
+    </div>
   </header>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
        Sirf Phone + PC cards, beech mein link symbol — Mac
@@ -29,9 +52,6 @@
        media, storage, Drop, browser wahin). -->
   <section id="dash" aria-label="MyDesk Plus dashboard">
     <div class="dash-head">
-      <img class="dash-logo" id="dashLogoHome" src="logo.svg"
-        alt="MyDesk Plus" role="button" tabindex="0"
-        title="Dashboard" aria-label="Go to Dashboard">
       <span class="dash-spacer"></span>
       <div class="dash-fmt dash-fmt-head hidden" id="dashFmtHead">
         <button type="button" id="dashToolPdfBtn"
@@ -40,16 +60,6 @@
           id="dashToolImgBtn">🖼️ Image Tool</button>
       </div>
       <span class="dash-spacer"></span>
-      <nav class="dash-tabs" aria-label="Dashboard tabs">
-        <button type="button" class="dash-tab on"
-          id="dashTabDash">Dashboard</button>
-        <button type="button" class="dash-tab"
-          id="dashTabTools">Tools</button>
-      </nav>
-      <!-- v4.26 (rn): gear toggle — ek click Settings open
-           (tabs hide, sirf Settings), dusra click band. -->
-      <button type="button" class="dash-gear dash-settings-gear" id="dashSettingsBtn"
-        title="Settings" aria-label="Settings" aria-pressed="false"><svg class="settings-gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg></button>
     </div>
     <div class="dash-banners">
 <!-- v4.27 (rn): Live section
@@ -65,29 +75,25 @@
       <aside class="dash-side">
         <div class="dash-sec">Connected Devices
           <span class="dash-sec-ok" id="dashMeshState"></span></div>
-        <div class="dash-dev sel" id="dashDevPhone" role="button"
+        <div class="dash-dev sel dev-offline" id="dashDevPhone" role="button"
           tabindex="0" aria-label="Select phone">
           <div class="dash-dev-row"><div class="dash-dev-ic">📱</div>
             <div class="dash-dev-txt">
               <div class="dash-dev-nm" id="dashPhoneName">Phone</div>
               <div class="dash-dev-mt" id="dashPhoneMeta">Android Phone</div>
-            </div><span class="dash-dot off" id="dashPhoneDot"></span></div>
+            </div><span class="dash-dev-side"><span class="dash-beam-link link-off" id="dashPhoneLink" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></span><span class="dash-dot off" id="dashPhoneDot"></span></span></div>
           <div class="dash-chips" id="dashPhoneChips"></div>
         </div>
-        <div class="dash-beam" aria-hidden="true">
-          <span class="dash-beam-line"></span>
-          <span class="dash-beam-link">🔗</span>
-          <span class="dash-beam-line"></span></div>
-        <div class="dash-dev" id="dashDevPc" role="button"
+        <div class="dash-dev dev-offline" id="dashDevPc" role="button"
           tabindex="0" aria-label="Select Windows PC">
           <div class="dash-dev-row"><div class="dash-dev-ic">🖥️</div>
             <div class="dash-dev-txt">
-              <div class="dash-dev-nm">Windows PC</div>
+              <div class="dash-dev-nm" id="dashPcName">Windows PC</div>
               <div class="dash-dev-mt" id="dashPcMeta">Not connected</div>
-            </div><span class="dash-dot off" id="dashPcDot"></span></div>
+            </div><span class="dash-dev-side"><span class="dash-beam-link link-off" id="dashPcLink" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></span><span class="dash-dot off" id="dashPcDot"></span></span></div>
           <div class="dash-chips" id="dashPcChips">
-            <span class="dash-chip">Offline</span>
-            <span class="dash-chip">Not connected</span></div>
+            <span class="dash-chip chip-off">Offline</span>
+            <span class="dash-chip chip-off">Not connected</span></div>
         </div>
         <!-- rn (27 Dec 2026): Auto Clipboard Sync side
              panel se gaya, sirf Settings mein hai.
@@ -99,7 +105,7 @@
         </div>
       </aside>
       <section class="dash-panel">
-        <div class="dash-card dash-activehead">
+        <div class="dash-card dash-activehead" id="dashActiveHead">
           <div class="dash-dev-ic big" id="dashActiveIc">📱</div>
           <div class="dash-dev-txt">
             <div class="dash-active-nm" id="dashActiveName">Phone</div>
@@ -108,6 +114,10 @@
           <span class="dash-pill" id="dashActivePill">📱 Phone</span>
           <button type="button" class="dash-disc dash-connect-toggle"
             id="dashDisconnectBtn">Connect</button>
+        </div>
+        <div class="dash-card dash-nodevice hidden" id="dashNoDevice">
+          <div class="dash-active-nm">No device shown</div>
+          <div class="dash-dev-mt" id="dashNoDeviceSub">Phone and Windows PC are both turned off in Settings. Turn one on to show it here.</div>
         </div>
         <div class="dash-sendrow" id="dashSendRow"></div>
         <div class="dash-grid" id="dashControls"></div>
@@ -323,8 +333,9 @@
         <div class="dash-sheet-head"><h2>📞 Call</h2>
           <span class="dash-spacer"></span>
           <button type="button" class="dash-gear"
+            id="dashCallClose"
             data-dash-close="dashCallOverlay"
-            aria-label="Close">✕</button></div>
+            title="Close" aria-label="Close">✕</button></div>
 <div class="phone-section hidden show-home" id="callCard">
           <div class="call-status-line hidden" id="callStatusLine" role="status"></div>
 <span class="row gap pad hidden" id="liveCallBtns">
@@ -552,7 +563,7 @@
   <!-- SETTINGS -->
   <section class="page hidden" id="page-settings">
     <div class="card">
-      <div class="settings-head"><div class="card-title">Settings</div><span class="settings-head-btns"><button class="btn settings-home-btn" id="settingsHomeBtn" type="button" title="Back to Dashboard">Dashboard</button><button class="btn panel-close-btn" id="settingsCloseBtn" type="button" title="Close" aria-label="Close settings">✕</button></span></div>
+      <div class="settings-head"><div class="card-title">Settings</div><span class="settings-head-btns"><button class="btn panel-close-btn" id="settingsCloseBtn" type="button" title="Close" aria-label="Close settings">✕</button></span></div>
       <!-- v4.30 (rn): Account section poori tarah gaya.
            Settings rows:
            PC abhi connected nahi, E2EE hamesha ON.
@@ -566,6 +577,15 @@
           <button type="button" class="dash-toggle" id="setThemeToggle" role="switch"
             aria-label="Dark mode"></button></span></div>
         <div class="dash-srow">🔗 Connected Devices<span class="right" id="setConnDevicesSummary">Phone disconnected · PC not connected</span></div>
+        <!-- rn (27 Dec 2026, 1.0.8): Phone / Windows PC
+             left panel me dikhe ya nahi — do alag on/off.
+             Off = card hide/remove, on = wapas. -->
+        <div class="dash-srow">📱 Show Phone<span class="right"><span class="set-clip-sub">Left panel</span>
+          <button type="button" class="dash-toggle" id="setShowPhoneToggle" role="switch" aria-checked="true"
+            aria-label="Show Phone in left panel"></button></span></div>
+        <div class="dash-srow">🖥️ <span id="setShowPeerLabel">Show Windows PC</span><span class="right"><span class="set-clip-sub">Left panel</span>
+          <button type="button" class="dash-toggle" id="setShowPcToggle" role="switch" aria-checked="true"
+            aria-label="Show Windows PC in left panel"></button></span></div>
         <div class="dash-srow">📶 Network<span class="right">Auto-connect on Wi-Fi</span></div>
         <div class="dash-srow dash-account-row" id="setFileTransferRow"
           role="button" tabindex="0"
