@@ -120,6 +120,7 @@ open class MainActivity : Activity() {
     // symbol centre, right Mac. PC abhi paired nahi hai,
     // isliye PC hamesha saaf Offline dikhta hai.
     private var selectedDevice = "mac" // "mac" | "pc"
+    private var pickDest = "mac"
     // rn (27 Dec 2026, 1.0.8): Settings me Mac / Windows
     // PC ke alag on/off — off wala dashboard par dikhe hi
     // nahi. Prefs me save, app band karke kholne par yaad.
@@ -139,12 +140,8 @@ open class MainActivity : Activity() {
             showMac()) selectedDevice = "mac"
     }
     private var meshSignature = ""
-    // Dashboard swipe (v1.0.9 rn): right se left swipe =
-    // Tools slide hokar khule.
-    private var swipeDownX = 0f
-    private var swipeDownY = 0f
-    private var swipeDownAt = 0L
-    private var swipeFired = false
+    // Swipe se window/tab nahi badalta (rn, 28 Dec
+    // 2026): Dashboard right-to-left swipe delete.
     private lateinit var pcNode: LinearLayout
     private lateinit var macNode: LinearLayout
     private lateinit var deviceRow: LinearLayout
@@ -167,22 +164,25 @@ open class MainActivity : Activity() {
     private lateinit var topDynamicHost: LinearLayout
     private lateinit var controlsHost: LinearLayout
     private lateinit var primaryHost: LinearLayout
-    private lateinit var offlineNoteTv: TextView
     private lateinit var sendFilesBtn: Button
     private lateinit var sendPhotoBtn: Button
     private lateinit var pcStoragePill: TextView
     private var pcPollBusy = false
+    private var pcFailCount = 0
+    private var pcLastOkAt = 0L
+    private var pcLastStatsAt = 0L
+    private val pcLatencySamples = mutableListOf<Long>()
     private var clipSwitch: Switch? = null
     private var dndSwitch: Switch? = null
     private var dndSub: TextView? = null
     private var connDevicesSub: TextView? = null
-    private var bottomNavView: View? = null
-    // Live Activity bar (rn v1.0.9): tab bar ke seedha
-    // upar bottom-attached, compact original size;
-    // badi activity par automatic bada, khatam hote
-    // hi wapas original size (LiveActivityBar).
+    private var tabBarView: View? = null
+    // Status box (rn, 28 Dec 2026: "Live Activity"
+    // label delete): page ke neeche compact original
+    // size; badi activity par automatic bada, khatam
+    // hote hi wapas compact (LiveActivityBar). File
+    // received/sent par tap se file khulti hai.
     private var liveBarView: LinearLayout? = null
-    private var liveBarTitleTv: TextView? = null
     private var liveBarTextTv: TextView? = null
     private var liveBarExpanded = false
     private var liveBarLastText: String? = null
@@ -191,6 +191,19 @@ open class MainActivity : Activity() {
     // Universal Search live typing (rn v1.0.9):
     // header me type karte hi debounce par results.
     private var universalSearchDebounce: Runnable? = null
+    // Same-window live search (rn, 28 Dec 2026):
+    // results header ke neeche isi window mein,
+    // nayi screen/activity nahi khulti.
+    private var searchBoxView: EditText? = null
+    private var searchPanelView: ScrollView? = null
+    private var searchResultsCol: LinearLayout? = null
+    private var searchStatusTv: TextView? = null
+    private var searchActive = false
+    @Volatile private var inlineSearchSeq = 0
+    private val inlineSearchListener: () -> Unit = {
+        if (searchActive) runOnUiThread {
+            paintInlineSearch() }
+    }
     private var lastLiveSearchQuery = ""
     private var lastLiveSearchAt = 0L
     // Settings search result -> usi option tak scroll
@@ -200,8 +213,7 @@ open class MainActivity : Activity() {
     private var settingsScroll: ScrollView? = null
     private var highlightedSettingRow: LinearLayout? = null
     private var headerView: View? = null
-    private var encryptedSearchRow: View? = null
-    private var bottomNavHost: LinearLayout? = null
+    private var tabBarHost: LinearLayout? = null
     private var speechVoice: SpeechVoice? = null
     private var wakeListener: WakeListener? = null
     private var browserSection: BrowserSection? = null
@@ -359,85 +371,85 @@ open class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
         }
-        // Header compact (rn): "MyDesk Plus by RN"
-        // ke seedha neeche "End-to-End Encrypted"
-        // bar, dono text ek hi size 10sp, dono
-        // pehle se chhote (naam 20sp, encrypted
-        // 11sp tha). Universal Search bagal wala
-        // rule waisa hi: encrypted bar ke bagal
-        // ek hi main search, duplicate nahi.
+        // Header (rn, 28 Dec 2026, approved preview):
+        // logo left, bagal bold "MyDesk Plus by RN",
+        // uske neeche Mac/PC offline-online pill,
+        // top-right End-to-End Encrypted pill. Tagline
+        // header se delete. Neeche full-width
+        // "Search file & settings" bar (round search
+        // button delete), phir Dashboard/Tools/
+        // Settings teen-tab ek bar search ke seedha
+        // neeche. Side padding har jagah 16dp, taaki
+        // search/tab bar ke kinare logo aur Encrypted
+        // pill se align rahein; chhoti screen par
+        // title/pill ellipsize ho, kuch clip na ho.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(2))
+            gravity = Gravity.TOP
+            setPadding(dp(16), dp(8), dp(16), dp(2))
         }
         headerLogo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             contentDescription = "MyDesk Plus logo"
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
         }
         topRow.addView(headerLogo)
-        // Tagline + connected pill naam ke bagal
-        // wali jagah me, taaki encrypted bar naam
-        // ke seedha neeche aa sake; dono compact.
         val meta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        meta.addView(label("Phone + Computer + PC, One Desk", 10f, MUTED).apply {
+        meta.addView(label("MyDesk Plus by RN", 14.5f, INK, true).apply {
             maxLines = 1
-            ellipsize = null
+            ellipsize =
+                android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
         })
-        connPill = label("○ 1 Mac + 1 PC", 10f, MUTED, true).apply {
-            background = rounded(AppTheme.pillBg(this@MainActivity), 20,
-                AppTheme.stroke(this@MainActivity))
-            setPadding(dp(8), dp(1), dp(8), dp(1))
+        // Plain text, pill nahi (rn final design):
+        // laal/hara dot + Mac/PC haalat, rang
+        // refreshUi live paint karta hai.
+        connPill = label("● Mac offline · PC offline", 10f, MUTED).apply {
             maxLines = 1
+            ellipsize =
+                android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { topMargin = dp(2) }
+                .apply { topMargin = dp(3) }
         }
         meta.addView(connPill)
-        topRow.addView(meta, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-        // Title bar ka naam exact (rn): right corner
-        // me, 10sp bold, kata nahi. Browser screen
-        // par header hi hide rehta hai.
-        topRow.addView(label("MyDesk Plus by RN", 10f, INK, true).apply {
-            maxLines = 1
-            ellipsize = null
-            includeFontPadding = false
-            gravity = Gravity.END
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
-        })
-        header.addView(topRow)
-        // Naam ke seedha neeche encrypted bar; uske
-        // bagal Universal Search (ek hi main search,
-        // Files/results me duplicate nahi). Dono
-        // text 10sp; pill height 20dp compact.
+        topRow.addView(meta, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
         val encryptedPill = label(
             "\uD83D\uDD12 End-to-End Encrypted",
-            10f, GREEN, true).apply {
+            9.5f, GREEN, true).apply {
             maxLines = 1
-            ellipsize = null
+            ellipsize =
+                android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
+            // Plain green text, pill nahi (rn final).
             gravity = Gravity.CENTER
-            background = rounded(
-                AppTheme.pillBg(this@MainActivity), 20,
-                GREEN)
-            setPadding(dp(8), dp(1), dp(8), dp(1))
             contentDescription = "End-to-End Encrypted"
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+                .apply {
+                    leftMargin = dp(6)
+                    topMargin = dp(2)
+                }
         }
+        topRow.addView(encryptedPill)
+        header.addView(topRow)
         val universalSearchBox = EditText(this).apply {
-            hint = "Universal Search"
-            contentDescription = "Universal Search"
+            hint = "Search file & settings"
+            contentDescription = "Search file & settings"
             setTextColor(INK); setHintTextColor(MUTED)
-            textSize = 14f; maxLines = 1
-            background = rounded(CARD, 20,
+            textSize = 11f; maxLines = 1
+            setSingleLine(true)
+            background = rounded(CARD, 22,
                 AppTheme.stroke(this@MainActivity))
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(8), dp(9), dp(6), dp(9))
+            // Search symbol bar ke andar (preview jaisa);
+            // alag round button nahi hai.
+            // Icon nahi: jagah placeholder ke liye
+            // (rn: "Search file & settings" poora dikhe).
             inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _, actionId, event ->
@@ -457,8 +469,8 @@ open class MainActivity : Activity() {
         // debounce ke baad, bina Enter/search button
         // ke results khul jaate hain aur focus results
         // screen ke box me chala jaata hai taaki
-        // typing live jaari rahe. Enter/button turant
-        // search ke liye waisi hi hai, required nahi.
+        // typing live jaari rahe. Enter turant search
+        // ke liye waisa hi hai, required nahi.
         universalSearchBox.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(
@@ -472,8 +484,12 @@ open class MainActivity : Activity() {
                     val q = s?.toString().orEmpty()
                     universalSearchDebounce?.let {
                         handler.removeCallbacks(it) }
-                    if (!LiveSearch.shouldSearch(q))
+                    if (!LiveSearch.shouldSearch(q)) {
+                        // Query saaf/chhoti: results band,
+                        // wapas Dashboard/Settings page.
+                        if (searchActive) hideInlineSearch()
                         return
+                    }
                     val runnable = Runnable {
                         openUniversalSearchLive(q) }
                     universalSearchDebounce = runnable
@@ -481,44 +497,22 @@ open class MainActivity : Activity() {
                         LiveSearch.DEBOUNCE_MS)
                 }
             })
-        val universalSearchBtn = Button(this).apply {
-            text = "\uD83D\uDD0D"; isAllCaps = false
-            textSize = 14f; setTextColor(INK)
-            contentDescription = "Search"
-            background = rounded(CARD2, 20,
-                AppTheme.stroke(this@MainActivity))
-            minWidth = 0; minimumWidth = 0
-            minHeight = 0; minimumHeight = 0
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            setOnClickListener {
-                openUniversalSearch(
-                    universalSearchBox.text.toString())
-            }
+        searchBoxView = universalSearchBox
+        // Search alag row mein nahi: wahi field
+        // tab+search wali ek bar ke andar right
+        // side jaata hai (paintTabBar, rn final).
+        tabBarHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        val searchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(2), dp(16), dp(8))
-            addView(encryptedPill,
-                LinearLayout.LayoutParams(-2, dp(20)))
-            addView(universalSearchBox,
-                LinearLayout.LayoutParams(0, -2, 1f)
-                    .apply { leftMargin = dp(8) })
-            addView(universalSearchBtn,
-                LinearLayout.LayoutParams(-2, -2)
-                    .apply { leftMargin = dp(6) })
-        }
-        header.addView(searchRow)
+        header.addView(tabBarHost)
+        paintTabBar()
         headerView = header
         root.addView(header)
-        encryptedSearchRow = searchRow
-        // AI Chat + Voice AI tab mein hai (v1.0.9 main
-        // tab bar); header par duplicate row nahi.
-        // Browser ka apna mic waisa hi.
-        // Browser Android par wapas (rn naya rule):
-        // Browser tab, usi window ka section (page 2),
-        // asal WebView. Dashboard/category mein
-        // duplicate Browser shortcut nahi hai.
+        // Browser/AI/Devices/Social/Files tab aur
+        // Voice Control delete (rn, 28 Dec 2026).
+        // Browser feature received tab/QR se usi
+        // window ke section (page 2) mein khulta hai;
+        // uska tab option nahi hai.
         val home = buildHome(); val settings = buildSettings()
         val browserPage = FrameLayout(this).apply {
             setBackgroundColor(BG)
@@ -527,14 +521,38 @@ open class MainActivity : Activity() {
         pages = listOf(home, settings, browserPage)
         val pageHost = FrameLayout(this)
         pages.forEach { pageHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        // Live search results isi window mein header/
+        // tab bar ke neeche (rn): page ke upar panel,
+        // query saaf/back/tab par panel band.
+        val searchCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(20))
+        }
+        searchStatusTv = label("", 12.5f, MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        searchCol.addView(searchStatusTv)
+        searchResultsCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        searchCol.addView(searchResultsCol)
+        searchPanelView = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(BG)
+            visibility = View.GONE
+            addView(searchCol)
+        }
+        pageHost.addView(searchPanelView,
+            FrameLayout.LayoutParams(-1, -1))
         root.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
-        // Live Activity bar: page ke neeche, tab bar ke
-        // seedha upar attach. Asal liveStatus yahin
-        // dikhta hai (pehle set hota tha, dikhta kahin
-        // nahi tha). Badi activity (transfer/connect/
-        // call jaisi) par automatic bada hokar poora
-        // text dikhata hai, khatam hote hi wapas
-        // compact original size — paintLiveActivity.
+        // Status box (rn, 28 Dec 2026): "Live
+        // Activity" label delete, sirf status text.
+        // Badi activity par automatic bada hokar
+        // poora text, khatam hote hi wapas compact
+        // — paintLiveActivity. File received/sent
+        // wala status tap karne par file khulti hai.
         val liveBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -542,42 +560,33 @@ open class MainActivity : Activity() {
                 AppTheme.panelBg(this@MainActivity), 16,
                 AppTheme.stroke(this@MainActivity))
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            contentDescription = "Live Activity"
+            contentDescription = "Status"
+            isClickable = true
+            setOnClickListener { openLiveFile() }
             layoutParams = LinearLayout.LayoutParams(
                 -1, dp(LiveActivityBar.COMPACT_HEIGHT_DP))
                 .apply {
                     leftMargin = dp(12)
                     rightMargin = dp(12)
                     topMargin = dp(4)
+                    bottomMargin = dp(12)
                 }
         }
-        liveBarTitleTv = label("● Live Activity",
-            10.5f, MUTED, true).apply {
-            maxLines = 1; includeFontPadding = false
-        }
-        liveBar.addView(liveBarTitleTv)
         liveBarTextTv = label("No recent activity",
             12f, INK).apply {
             maxLines = 1
             ellipsize =
                 android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(2) }
         }
         liveBar.addView(liveBarTextTv)
         liveBarView = liveBar
-        root.addView(liveBar)
-        // Main tab bar (rn v1.0.9): Dashboard, Tools,
-        // Browser, AI, Devices, Social, Files, Settings —
-        // 8 tab ek hi bar mein (scroll ho sakti hai),
-        // category ke andar alag tab nahi. Upar alag
-        // Settings gear nahi hai.
-        bottomNavHost = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        root.addView(bottomNavHost)
-        paintBottomNav()
+        liveBar.visibility = View.GONE
+        // Bottom status box delete (rn, 28 Dec 2026):
+        // root me add hi nahi hota; status toast/dialog
+        // se aayega (paintLiveActivity).
+        // Teen-tab bar header mein search ke neeche
+        // hai; yahan neeche koi tab bar nahi (rn).
         setContentView(root)
         // Theme badalne par recreate ke baad Settings
         // wahin khuli mile jahan switch dabaya tha.
@@ -587,9 +596,18 @@ open class MainActivity : Activity() {
             showPage(1)
         } else showPage(0)
         AppState.addListener(stateListener)
+        UniversalSearch.addListener(inlineSearchListener)
         MyDeskWidgetProvider.ensureHook(this)
         handleIntent(intent)
         requestBasicPermissions()
+        // Voice Wake delete (rn, 28 Dec 2026): pehle
+        // on raha ho to pref yahin band kar do taaki
+        // chhupa listener sunta na rahe; service ko
+        // bhi wake_refresh se rukne ko bolo.
+        Hub.prefs(this).edit().putBoolean(
+            WakePhrase.PREF_ENABLED, false).apply()
+        AppState.setWakeListening(false)
+        notifyServiceWake()
         // Auto sync dono (rn): paired ho to sync khud start; paired
         // na ho to bhi service waiting mode mein rehti hai taaki
         // Mac ka Wi-Fi auto-discovery phone ko detect kar sake.
@@ -598,11 +616,9 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        // Foreground wake band; background mein
-        // SyncService wala listener sambhalega
-        // (v1.0.10) taaki app band hone par bhi
-        // "Hey Desk" sune. uiVisible pehle false
-        // karo taaki service rukne ki jagah chale.
+        // Voice Wake delete (rn): koi listener
+        // foreground/background mein nahi sunta.
+        // uiVisible pehle false karo.
         wakeListener?.stop()
         AppState.uiVisible = false
         notifyServiceWake()
@@ -620,6 +636,7 @@ open class MainActivity : Activity() {
         AppState.uiVisible = false
         AppState.uiHiddenAt = System.currentTimeMillis()
         AppState.removeListener(stateListener)
+        UniversalSearch.removeListener(inlineSearchListener)
         handler.removeCallbacks(pollRunnable)
         super.onDestroy()
     }
@@ -662,12 +679,11 @@ open class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
-    // Category kholna ek hi rasta: main tab bar ka
-    // Devices/AI/Social/Files/Tools tab, ya dashboard
-    // par right-se-left swipe = Tools (v1.0.9 rn).
-    // Category content right se slide hokar aata hai.
+    // Tools kholna ek hi rasta: search bar ke neeche
+    // wali teen-tab bar ka Tools tab. Swipe se
+    // window/tab nahi badalta (rn, 28 Dec 2026).
     /**
-     * Live Activity bar paint (rn v1.0.9): asal
+     * Status box paint (rn): asal
      * liveStatus dikhao; badi activity par bar
      * automatic bada (poora text, 3 line tak), activity
      * khatam / status purana hote hi wapas compact
@@ -676,7 +692,46 @@ open class MainActivity : Activity() {
      * Size ka faisla LiveActivityBar (testable) karta
      * hai; yahan sirf animation/render hai.
      */
+    private var lastStatusToast = ""
+    private var lastStatusToastAt = 0L
     private fun paintLiveActivity() {
+        // Bottom status box delete (rn): important
+        // status toast se, file wala dialog se (Open
+        // button ke saath). Transfer progress spam
+        // nahi: % wale status toast nahi honge.
+        val status0 = AppState.liveStatus.trim()
+        if (status0.isNotBlank() &&
+            status0 != lastStatusToast &&
+            System.currentTimeMillis() -
+                AppState.liveStatusAt < 4000) {
+            val isFile = AppState.liveFileName
+                .isNotBlank()
+            val isProgress = status0.contains("%") &&
+                AppState.transferActive
+            if (isFile) {
+                lastStatusToast = status0
+                AlertDialog.Builder(this,
+                    AppTheme.dialogTheme(this))
+                    .setTitle(AppState.liveFileName)
+                    .setMessage(status0 +
+                        if (AppState.liveFileLocation
+                            .isNotBlank())
+                            "\n" + AppState
+                                .liveFileLocation
+                        else "")
+                    .setPositiveButton("Open") { _, _ ->
+                        openLiveFile() }
+                    .setNegativeButton("Close", null)
+                    .show()
+            } else if (!isProgress &&
+                System.currentTimeMillis() -
+                    lastStatusToastAt > 2500) {
+                lastStatusToast = status0
+                lastStatusToastAt =
+                    System.currentTimeMillis()
+                toast(status0)
+            }
+        }
         val bar = liveBarView ?: return
         val textTv = liveBarTextTv ?: return
         val status = AppState.liveStatus.trim()
@@ -686,14 +741,8 @@ open class MainActivity : Activity() {
             AppState.liveStatusAt,
             System.currentTimeMillis())
         val shown = status.ifBlank { "No recent activity" }
-        // Voice Wake indicator (rn): on hokar asal
-        // mein sun raha ho tabhi dikhta hai.
-        val wakeTitle = if (AppState.wakeListening)
-            "🎤 Wake listening — say \"" +
-                wakePhrase() + "\""
-        else "● Live Activity"
-        if (liveBarTitleTv?.text?.toString() != wakeTitle)
-            liveBarTitleTv?.text = wakeTitle
+        // "Live Activity" label delete (rn): sirf
+        // status text dikhta hai, koi title row nahi.
         if (shown != liveBarLastText ||
             expanded != liveBarExpanded) {
             liveBarLastText = shown
@@ -701,9 +750,6 @@ open class MainActivity : Activity() {
             textTv.maxLines =
                 LiveActivityBar.maxLines(expanded)
             textTv.textSize = if (expanded) 13f else 12f
-            liveBarTitleTv?.setTextColor(
-                if (expanded || AppState.wakeListening)
-                    GREEN else MUTED)
         }
         if (expanded == liveBarExpanded) return
         liveBarExpanded = expanded
@@ -728,33 +774,126 @@ open class MainActivity : Activity() {
                 }
     }
 
-    /** Tab bar dobara banao taaki active tab sahi dikhe. */
-    private fun paintBottomNav() {
-        val host = bottomNavHost ?: return
+    /**
+     * Status box tap (rn, 28 Dec 2026): file
+     * received/sent wala status ho to wahi file
+     * kholo (location mile). Aam status par kuch
+     * nahi hota. File na khule to jagah batao,
+     * jhootha success nahi.
+     */
+    private fun openLiveFile() {
+        val uriText = AppState.liveFileUri.trim()
+        if (uriText.isBlank()) return
+        val name = AppState.liveFileName
+            .ifBlank { "file" }
+        val uri = try { Uri.parse(uriText) }
+            catch (_: Exception) { null }
+        val openUri = when {
+            uri == null -> null
+            uri.scheme == "file" ->
+                mediaUriForPath(uri.path.orEmpty(), name)
+            else -> uri
+        }
+        if (openUri != null) {
+            val mime = try {
+                contentResolver.getType(openUri)
+            } catch (_: Exception) { null }
+                ?: android.webkit.MimeTypeMap
+                    .getSingleton()
+                    .getMimeTypeFromExtension(
+                        name.substringAfterLast('.', "")
+                            .lowercase())
+                ?: "*/*"
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(openUri, mime)
+                    .addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                return
+            } catch (_: Exception) {}
+            // Koi app file na khole to folder/location
+            // wala VIEW try karo.
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(openUri,
+                        "vnd.android.document/directory")
+                    .addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                return
+            } catch (_: Exception) {}
+        }
+        val where = AppState.liveFileLocation
+            .ifBlank { "Downloads" }
+        toast("Could not open $name. " +
+            "It is in $where.")
+    }
+
+    /** Local path ki MediaStore content uri, mile to. */
+    private fun mediaUriForPath(path: String,
+                                name: String): Uri? {
+        return try {
+            val external = android.provider.MediaStore
+                .Files.getContentUri("external")
+            contentResolver.query(external,
+                arrayOf(android.provider.MediaStore
+                    .MediaColumns._ID),
+                android.provider.MediaStore
+                    .MediaColumns.DATA + " = ?",
+                arrayOf(path), null)?.use { c ->
+                if (c.moveToFirst())
+                    Uri.withAppendedPath(external,
+                        c.getLong(0).toString())
+                else null
+            } ?: contentResolver.query(
+                android.provider.MediaStore.Downloads
+                    .EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.MediaStore
+                    .Downloads._ID),
+                android.provider.MediaStore.Downloads
+                    .DISPLAY_NAME + " = ?",
+                arrayOf(name),
+                android.provider.MediaStore.Downloads
+                    .DATE_MODIFIED + " DESC")?.use { c ->
+                if (c.moveToFirst())
+                    Uri.withAppendedPath(
+                        android.provider.MediaStore
+                            .Downloads
+                            .EXTERNAL_CONTENT_URI,
+                        c.getLong(0).toString())
+                else null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    /** Teen-tab bar dobara banao: active sahi dikhe.
+     *  Browser page par koi tab active nahi (Browser
+     *  tab delete hai; header wahan hide rehta hai). */
+    private fun paintTabBar() {
+        val host = tabBarHost ?: return
         host.removeAllViews()
         val active = when (pageIdx) {
             1 -> "settings"
-            2 -> "browser"
+            2 -> ""
             else -> "dashboard"
         }
-        bottomNavView = BottomNav.build(this, active) { key ->
+        tabBarView = BottomNav.build(this, active,
+            searchBoxView) { key ->
             when (key) {
                 "dashboard" -> showPage(0)
-                "browser" -> openBrowser()
                 "settings" -> showPage(1)
                 else -> openCategory(key)
             }
         }
-        host.addView(bottomNavView)
+        host.addView(tabBarView)
     }
 
-    /** Browser tab: usi window/section mein WebView khule. */
+    /** Received tab/QR se Browser usi window/section
+     *  mein khule (Browser tab option delete hai). */
     private fun openBrowser() {
         if (browserSection == null) {
             // Browser ke Home button se Dashboard wapas.
             val section = BrowserSection(this,
-                onHome = { showPage(0) },
-                onVoice = { startVoice() })
+                onHome = { showPage(0) })
             browserSection = section
             browserHost?.addView(section.build(),
                 FrameLayout.LayoutParams(-1, -1))
@@ -845,9 +984,11 @@ open class MainActivity : Activity() {
 
     private fun openTools() = openCategory("tools")
 
-    // Main Universal Search bar (Encrypted bar ke
-    // bagal) se results screen; wahan dusra search
-    // bar nahi hai, query yahin se jaati hai.
+    // "Search file & settings" live results isi
+    // window mein (rn, 28 Dec 2026): header ke
+    // neeche panel khulta hai, nayi screen nahi.
+    // Scope wahi: phone files + connected Mac/PC
+    // files + app ki asal Settings options.
     private fun openUniversalSearch(raw: String) {
         val q = raw.trim()
         if (q.isBlank()) {
@@ -858,26 +999,352 @@ open class MainActivity : Activity() {
             handler.removeCallbacks(it) }
         lastLiveSearchQuery = q
         lastLiveSearchAt = System.currentTimeMillis()
-        startActivity(Intent(this,
-            RemoteToolsActivity::class.java)
-            .putExtra("mode", "search")
-            .putExtra("query", q))
+        searchActive = true
+        searchPanelView?.visibility = View.VISIBLE
+        runInlineSearch(q)
     }
 
     /** Type karte hi live results (debounce ke baad);
-     *  ek hi query par dobara screen nahi khulti. */
+     *  ek hi query par dobara search nahi. */
     private fun openUniversalSearchLive(raw: String) {
         val q = raw.trim()
         if (!LiveSearch.shouldSearch(q)) return
         val now = System.currentTimeMillis()
         if (q == lastLiveSearchQuery &&
-            now - lastLiveSearchAt < 2_000L) return
+            now - lastLiveSearchAt < 2_000L &&
+            searchActive) return
         openUniversalSearch(q)
     }
 
-    // ---- Voice control (v1.0.9): mic -> SpeechRecognizer
-    // -> command yahin execute. Na pehchane to suna hua
-    // text ke saath saaf message, kuch aur nahi chalta.
+    private fun hideInlineSearch() {
+        searchActive = false
+        inlineSearchSeq++
+        searchPanelView?.visibility = View.GONE
+    }
+
+    private fun runInlineSearch(raw: String) {
+        val q = raw.trim()
+        val seq = ++inlineSearchSeq
+        val requestId = UniversalSearch.newId()
+        UniversalSearch.begin(requestId, q)
+        UniversalSearch.setStatus("phone",
+            "Phone: searching…")
+        val devices = mutableListOf<String>()
+        if (AppState.connected) devices.add("mac")
+        if (AppState.pcConnected) devices.add("pc")
+        listOf("mac", "pc").forEach { device ->
+            if (device !in devices)
+                UniversalSearch.setStatus(device,
+                    "${UniversalSearch.deviceLabel(device)}: " +
+                        "not connected — not searched")
+            else UniversalSearch.setStatus(device,
+                "${UniversalSearch.deviceLabel(device)}: " +
+                    "searching…")
+        }
+        paintInlineSearch()
+        thread(name = "mydesk-search-phone") {
+            val (list, note) = UniversalSearch.searchPhone(
+                this, q, 100)
+            if (seq != inlineSearchSeq ||
+                LiveSearch.isStale(requestId,
+                    UniversalSearch.requestId))
+                return@thread
+            UniversalSearch.addHits("phone", list)
+            UniversalSearch.setStatus("phone",
+                "Phone: " + (if (list.isEmpty())
+                    "no matches"
+                else "${list.size} " +
+                    (if (list.size == 1) "result"
+                    else "results")) +
+                    (if (note != null) "\n$note" else ""))
+        }
+        devices.forEach { device ->
+            thread(name = "mydesk-search-$device") {
+                val r = UniversalSearch.sendToDesktop(
+                    this, device, "file_search_request",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("query", q)
+                        .put("limit", 100))
+                if (r is Hub.Result.Err) {
+                    if (seq == inlineSearchSeq)
+                        UniversalSearch.setStatus(device,
+                            "${UniversalSearch.deviceLabel(device)}: " +
+                                "search could not start — " +
+                                r.message)
+                    return@thread
+                }
+                if (device == "pc") {
+                    // PC jawab yahin poll (Mac jawab
+                    // SyncService command poll se).
+                    val deadline =
+                        System.currentTimeMillis() + 20_000L
+                    while (System.currentTimeMillis() <
+                            deadline &&
+                        UniversalSearch.requestId ==
+                            requestId &&
+                        UniversalSearch.status("pc")
+                            .contains("searching")) {
+                        val commands =
+                            Hub.pollCommandsFrom(
+                                Hub.pcIp(this@MainActivity),
+                                Hub.pcPort(this@MainActivity),
+                                Hub.pcPin(this@MainActivity),
+                                waitMs = 4_000L)
+                        for (cmd in commands)
+                            DesktopCommandDispatch.handle(
+                                this@MainActivity, "pc",
+                                cmd.action, cmd.data)
+                        if (commands.isEmpty())
+                            Thread.sleep(300L)
+                    }
+                }
+                Thread.sleep(20_000L)
+                if (UniversalSearch.requestId == requestId &&
+                    UniversalSearch.status(device)
+                        .contains("searching"))
+                    UniversalSearch.setStatus(device,
+                        "${UniversalSearch.deviceLabel(device)}: " +
+                            "no reply. MyDesk Plus there " +
+                            "may be an older version — " +
+                            "update it and search again.")
+            }
+        }
+    }
+
+    private fun paintInlineSearch() {
+        if (!searchActive) return
+        val col = searchResultsCol ?: return
+        val q = lastLiveSearchQuery
+        searchStatusTv?.text = listOf(
+            listOf("phone", "mac", "pc")
+                .map { UniversalSearch.status(it) }
+                .filter { it.isNotBlank() }
+                .joinToString("\n"),
+            UniversalSearch.copyStatus,
+            UniversalSearch.revealStatus)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        col.removeAllViews()
+        // Settings results pehle (local index, turant).
+        val entries = SettingsIndex.search(q)
+        if (entries.isNotEmpty()) {
+            col.addView(label("Settings", 13f, MUTED, true)
+                .apply {
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2)
+                            .apply { topMargin = dp(14) }
+                })
+            for (entry in entries) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(CARD, 14,
+                        AppTheme.strokeSoft(this@MainActivity))
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    isClickable = true
+                    contentDescription =
+                        "${entry.title} in Settings"
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2)
+                            .apply { topMargin = dp(8) }
+                    setOnClickListener {
+                        searchBoxView?.setText("")
+                        hideInlineSearch()
+                        highlightSetting(entry.title)
+                    }
+                }
+                row.addView(label("⚙️ " + entry.title,
+                    15f, INK, true))
+                row.addView(label(
+                    entry.sub + "  ·  Settings",
+                    12.5f, MUTED))
+                col.addView(row)
+            }
+        }
+        val hits = UniversalSearch.allHits()
+        if (hits.isNotEmpty()) {
+            col.addView(label("Files", 13f, MUTED, true)
+                .apply {
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2)
+                            .apply { topMargin = dp(14) }
+                })
+        }
+        for (hit in hits) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(CARD, 14,
+                    AppTheme.strokeSoft(this@MainActivity))
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                isClickable = true
+                contentDescription =
+                    "${hit.name} on ${hit.deviceName}"
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(8) }
+                setOnClickListener { showHitActions(hit) }
+            }
+            row.addView(label(
+                (if (hit.isDir) "📁 " else "📄 ") + hit.name,
+                15f, INK, true).apply {
+                maxLines = 1
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
+            })
+            row.addView(label(
+                "On ${hit.deviceName}" +
+                    if (hit.folder.isNotBlank())
+                        "  ·  ${hit.folder}" else "",
+                12.5f, MUTED).apply {
+                maxLines = 1
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
+            })
+            col.addView(row)
+        }
+    }
+
+    /** File result tap: Send sirf connected device
+     *  ko (source kabhi nahi) + Find location. */
+    private fun showHitActions(hit: UniversalSearch.Hit) {
+        val dests = SendDestinations.forSource(
+            hit.device, AppState.connected,
+            AppState.pcConnected)
+        lateinit var dialog: AlertDialog
+        val host = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(label("On ${hit.deviceName}" +
+                if (hit.folder.isNotBlank())
+                    "\nFolder: ${hit.folder}" else "",
+                13f, MUTED))
+            for (dest in dests) {
+                addView(btn(SendDestinations.label(dest),
+                    primary = true) {
+                    dialog.dismiss()
+                    UniversalSearch.saveCopy(
+                        this@MainActivity, hit, dest.device)
+                }.apply {
+                    contentDescription =
+                        SendDestinations.label(dest)
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2)
+                            .apply { topMargin = dp(10) }
+                })
+            }
+            addView(btn("Find") {
+                dialog.dismiss()
+                findHit(hit)
+            }.apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(10) }
+            })
+            if (dests.isEmpty()) addView(label(
+                "No device is connected right now. " +
+                    "Connect your Mac or Windows PC " +
+                    "first, then search again.",
+                12.5f, MUTED).apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(-1, -2)
+                        .apply { topMargin = dp(10) }
+            })
+        }
+        dialog = AlertDialog.Builder(
+            this, AppTheme.dialogTheme(this))
+            .setTitle(hit.name)
+            .setView(host)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun findHit(hit: UniversalSearch.Hit) {
+        when (hit.device) {
+            "phone" -> {
+                val file = UniversalSearch.phoneFile(hit.path)
+                if (file == null || !file.exists()) {
+                    toast("\"${hit.name}\" was not found " +
+                        "on this phone any more.")
+                    return
+                }
+                val folderRel = if (hit.isDir) hit.path
+                    else hit.folder
+                try {
+                    val docId = "primary:" +
+                        folderRel.trim('/')
+                    val uri = android.provider
+                        .DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage" +
+                                ".documents", docId)
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri,
+                                "vnd.android.document" +
+                                    "/directory")
+                            addFlags(Intent
+                                .FLAG_GRANT_READ_URI_PERMISSION)
+                        })
+                } catch (_: Exception) {
+                    // Files app initial-uri, phir file
+                    // khud, phir path dialog + Copy.
+                    var opened = false
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        try {
+                            val docId2 = "primary:" +
+                                folderRel.trim('/')
+                            val uri2 = android.provider
+                                .DocumentsContract
+                                .buildDocumentUri(
+                                    "com.android" +
+                                        ".externalstorage" +
+                                        ".documents", docId2)
+                            startActivity(Intent(
+                                Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                .putExtra(
+                                    android.provider
+                                        .DocumentsContract
+                                        .EXTRA_INITIAL_URI,
+                                    uri2))
+                            opened = true
+                        } catch (_: Exception) {}
+                    }
+                    if (!opened) {
+                        val loc = folderRel.ifBlank {
+                            "Phone storage" } +
+                            " / " + hit.name
+                        AlertDialog.Builder(this,
+                            AppTheme.dialogTheme(this))
+                            .setTitle(hit.name)
+                            .setMessage("Location:\n" + loc +
+                                "\n\n" + file.absolutePath)
+                            .setPositiveButton(
+                                "Copy path") { _, _ ->
+                                val cm = getSystemService(
+                                    CLIPBOARD_SERVICE)
+                                    as ClipboardManager
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "path",
+                                        file.absolutePath))
+                                toast("Path copied ✓")
+                            }
+                            .setNegativeButton("Close", null)
+                            .show()
+                    }
+                }
+            }
+            "mac", "pc" ->
+                UniversalSearch.revealOnDesktop(this, hit)
+            else -> toast(
+                "\"${hit.name}\" is on an unknown device.")
+        }
+    }
+
+    // ---- Voice Control delete (rn, 28 Dec 2026):
+    // koi visible mic/card/option nahi hai. Neeche
+    // wala code dormant hai (protocol/compile ke
+    // liye rakha), koi entry point use nahi bulata.
     private fun handleHeardVoice(heard: List<String>) {
         val cmd = heard.firstNotNullOfOrNull {
             parseVoiceCommand(it) }
@@ -902,19 +1369,20 @@ open class MainActivity : Activity() {
         speechVoice?.start()
     }
 
-    // ---- Voice Wake (rn v1.0.9): default phrase
-    // "Hey Desk", Settings se badalta hai, toggle
-    // saved. Default OFF — on karne par hi mic
-    // sunta hai, indicator Live Activity bar par.
+    // ---- Voice Wake delete (rn, 28 Dec 2026):
+    // Settings rows gayi, wake hamesha OFF hai.
+    // Pehle on raha ho to onCreate pref band karta
+    // hai aur listener/service dono rukte hain —
+    // chhupa mic kabhi nahi sunta.
     private fun wakePhrase(): String =
         Hub.prefs(this).getString(
             WakePhrase.PREF_PHRASE,
             WakePhrase.DEFAULT_PHRASE)
             ?: WakePhrase.DEFAULT_PHRASE
 
-    private fun wakeEnabled(): Boolean =
-        Hub.prefs(this).getBoolean(
-            WakePhrase.PREF_ENABLED, false)
+    // Hamesha false: purani pref on ho tab bhi wake
+    // nahi chalega (rn ne option delete kiya hai).
+    private fun wakeEnabled(): Boolean = false
 
     private fun ensureWakeListener(): WakeListener {
         if (wakeListener == null) {
@@ -943,60 +1411,22 @@ open class MainActivity : Activity() {
     }
 
     private fun startWakeIfEnabled() {
-        if (!wakeEnabled()) {
-            wakeListener?.stop()
-            AppState.setWakeListening(false)
-            notifyServiceWake()
-            return
-        }
-        if (checkSelfPermission(
-                android.Manifest.permission
-                    .RECORD_AUDIO) !=
-            android.content.pm.PackageManager
-                .PERMISSION_GRANTED) {
-            // Permission bina wake chalu nahi hoga —
-            // chup-chaap band mat rakho, saaf bolo
-            // (v1.0.10: toggle on dikhta tha, sunta
-            // kuch nahi tha).
-            AppState.setWakeListening(false)
-            live("Voice Wake on hai par microphone " +
-                "permission nahi hai — Settings mein " +
-                "Voice Wake off/on karke Allow karo.")
-            return
-        }
-        // Service wala listener ruke, foreground
-        // wala chale (dono ek saath mic nahi lete).
+        // Wake delete hai: listener hamesha band,
+        // service wala bhi wake_refresh se rukta hai.
+        wakeListener?.stop()
+        AppState.setWakeListening(false)
         notifyServiceWake()
-        ensureWakeListener().start()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun setWakeEnabled(on: Boolean) {
+        // Dormant: on maanga jaye tab bhi band hi
+        // rahega, pref bhi false likha jata hai.
         Hub.prefs(this).edit().putBoolean(
-            WakePhrase.PREF_ENABLED, on).apply()
-        if (!on) {
-            wakeListener?.stop()
-            AppState.setWakeListening(false)
-            notifyServiceWake()
-            toast("Voice Wake off — mic nahi " +
-                "sun raha.")
-            return
-        }
-        if (checkSelfPermission(
-                android.Manifest.permission
-                    .RECORD_AUDIO) !=
-            android.content.pm.PackageManager
-                .PERMISSION_GRANTED) {
-            toast("Voice Wake ke liye microphone " +
-                "permission chahiye — Allow karo.")
-            requestPermissions(arrayOf(
-                android.Manifest.permission
-                    .RECORD_AUDIO),
-                WakeListener.REQ_WAKE_MIC)
-            return
-        }
-        ensureWakeListener().start()
-        toast("Voice Wake on — \"" + wakePhrase() +
-            "\" bolo, phir command.")
+            WakePhrase.PREF_ENABLED, false).apply()
+        wakeListener?.stop()
+        AppState.setWakeListening(false)
+        notifyServiceWake()
     }
 
     override fun onRequestPermissionsResult(
@@ -1018,8 +1448,7 @@ open class MainActivity : Activity() {
                     WakePhrase.PREF_ENABLED, false)
                     .apply()
                 AppState.setWakeListening(false)
-                toast("Microphone permission nahi " +
-                    "mili — Voice Wake off raha.")
+                toast("Microphone permission nahi mili.")
                 refreshUi()
             }
         }
@@ -1099,47 +1528,13 @@ open class MainActivity : Activity() {
         }
     }
 
-    // Dashboard par right se left swipe = Tools (rn).
-    // Sirf tez, zyada-horizontal swipe (90dp+, horizontal
-    // vertical se dugna) — vertical scroll aur tap/click
-    // se takraav nahi. Swipe pakadte hi baaki touch
-    // yahin rukta hai, neeche wale card ka click nahi
-    // chalta. Settings page par swipe nahi chalta.
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (!dropOnly && ::pages.isInitialized &&
-            pageIdx == 0) {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    swipeDownX = ev.x; swipeDownY = ev.y
-                    swipeDownAt = ev.eventTime
-                    swipeFired = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (swipeFired) return true
-                    val dx = ev.x - swipeDownX
-                    val dy = ev.y - swipeDownY
-                    if (dx < -dp(90) &&
-                        kotlin.math.abs(dx) >
-                            2 * kotlin.math.abs(dy) &&
-                        ev.eventTime - swipeDownAt < 800) {
-                        swipeFired = true
-                        openTools()
-                        return true
-                    }
-                }
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> {
-                    if (swipeFired) {
-                        swipeFired = false
-                        return true
-                    }
-                }
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
+    // Swipe se window/tab change band (rn, 28 Dec
+    // 2026): koi dispatchTouchEvent swipe-nav nahi
+    // hai. Scroll, tap, Shelf gestures aur system
+    // back waisi hi chalte hain.
 
     private fun showPage(i: Int) {
+        if (searchActive) hideInlineSearch()
         if (!::pages.isInitialized || pages.isEmpty()) return
         val target = i.coerceIn(0, pages.size - 1)
         if (target != pageIdx && pageIdx != 1)
@@ -1156,16 +1551,14 @@ open class MainActivity : Activity() {
             browserSection?.onBrowserOpened()
         pageIdx = target
         pages.forEachIndexed { j, p -> p.visibility = if (j == pageIdx) View.VISIBLE else View.GONE }
-        // Browser khulne par naam wala header aur poori
-        // 8-tab main tab bar dono hide — sirf browser
-        // dikhe (rule waisa hi). Dashboard (ya Settings)
-        // par wapas aate hi dono phir dikhein.
+        // Browser khulne par header (naam, search,
+        // teen-tab bar) hide — sirf browser dikhe.
+        // Dashboard/Settings par wapas aate hi dikhe.
         val chromeVis = if (target == 2) View.GONE
             else View.VISIBLE
         headerView?.visibility = chromeVis
-        encryptedSearchRow?.visibility = chromeVis
-        bottomNavHost?.visibility = chromeVis
-        // Browser full-screen par Live Activity bar bhi
+        tabBarHost?.visibility = chromeVis
+        // Browser full-screen par status box bhi
         // hide; Dashboard/Settings par wapas.
         liveBarView?.visibility = chromeVis
         if (target != prevIdx) {
@@ -1175,16 +1568,19 @@ open class MainActivity : Activity() {
             page.animate().translationX(0f).setDuration(220)
                 .start()
         }
-        // Tab bar Dashboard/Settings par dikhe;
-        // Browser par upar hide kar diya gaya hai.
-        if (target != 2) paintBottomNav()
+        // Teen-tab bar Dashboard/Settings par dikhe;
+        // Browser par header ke saath hide hai.
+        if (target != 2) paintTabBar()
     }
 
     // System back from Settings returns to the previous
     // screen (v6.09) instead of leaving the app.
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::pages.isInitialized && pageIdx == 2 &&
+        if (searchActive) {
+            searchBoxView?.setText("")
+            hideInlineSearch()
+        } else if (::pages.isInitialized && pageIdx == 2 &&
                 browserSection?.handleBack() == true) {
             // Browser page history mein peeche gaya.
         } else if (::pages.isInitialized && pageIdx == 2) {
@@ -1302,7 +1698,9 @@ open class MainActivity : Activity() {
             // cut nahi.
             val battPill = label(pillText, 10f, MUTED, true)
                 .apply {
-                    gravity = Gravity.CENTER; maxLines = 2
+                    gravity = Gravity.CENTER; maxLines = 1
+                    setSingleLine(true)
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                     background = rounded(
                         AppTheme.pillBg(this@MainActivity),
                         16, AppTheme.stroke(this@MainActivity))
@@ -1310,7 +1708,9 @@ open class MainActivity : Activity() {
                 }
             val storPill = label("💾 Storage —", 9.5f,
                 MUTED, true).apply {
-                gravity = Gravity.CENTER; maxLines = 3
+                gravity = Gravity.CENTER; maxLines = 1
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 background = rounded(
                     AppTheme.pillBg(this@MainActivity),
                     16, AppTheme.stroke(this@MainActivity))
@@ -1341,7 +1741,9 @@ open class MainActivity : Activity() {
                     0, -2, 1f))
             })
             val subTv = label(sub, 10f, MUTED).apply {
-                gravity = Gravity.CENTER; maxLines = 2
+                gravity = Gravity.CENTER; maxLines = 1
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(
                     -1, -2).apply { topMargin = dp(6) }
             }
@@ -1526,10 +1928,12 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(14); bottomMargin = dp(12) }
         })
 
-        // Selected device: naam + meta ek line.
-        macNameTv = label("MacBook", 15f, INK, true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+        // Device naam heading controls ke upar nahi
+        // (rn, 28 Dec 2026): naam sirf device card
+        // par hai. Neeche sirf status line bachi,
+        // khaali gap nahi.
+        macNameTv = label("", 15f, INK, true).apply {
+            visibility = View.GONE
         }
         macSubTv = label("Not connected", 11f, MUTED).apply {
             maxLines = 1
@@ -1537,7 +1941,7 @@ open class MainActivity : Activity() {
         }
         val activeTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(macNameTv); addView(macSubTv)
+            addView(macSubTv)
         }
         // Naam ke bagal type pill nahi (rn photo): naam ek
         // hi baar. Disconnect link symbol tap se hai
@@ -1564,7 +1968,7 @@ open class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(10) }
+                .apply { topMargin = dp(8) }
             addView(topDynamicHost)
         }
         macCard.addView(topControlRow)
@@ -1587,10 +1991,11 @@ open class MainActivity : Activity() {
         // option-choice step bilkul nahi.
         sendFilesBtn = smallBtn("📁 Send Files") {
             when {
-                selectedDevice == "pc" -> toast(
-                    "Send Files is not available for PC yet — " +
-                        "PC controls and clipboard work now")
-                !AppState.connected ->
+                selectedDevice == "pc" &&
+                    !AppState.pcConnected ->
+                    toast("Connect to your Windows PC first")
+                selectedDevice != "pc" &&
+                    !AppState.connected ->
                     toast("Connect to your MacBook first")
                 else -> pickFile()
             }
@@ -1599,9 +2004,11 @@ open class MainActivity : Activity() {
         // "Send Photo" tap par Camera/Gallery choice.
         sendPhotoBtn = smallBtn("📷 Send Photo") {
             when {
-                selectedDevice == "pc" -> toast(
-                    "Send Photo is not available for PC yet")
-                !AppState.connected ->
+                selectedDevice == "pc" &&
+                    !AppState.pcConnected ->
+                    toast("Connect to your Windows PC first")
+                selectedDevice != "pc" &&
+                    !AppState.connected ->
                     toast("Connect to your MacBook first")
                 else -> sendPhotoChoice()
             }
@@ -1689,11 +2096,9 @@ open class MainActivity : Activity() {
         topControlRow.addView(btBtn)
         paintRadioIcons()
 
-        offlineNoteTv = label("", 11.5f, MUTED).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(10) }
-        }
-        macCard.addView(offlineNoteTv)
+        // Clipboard ke neeche wala explanatory
+        // paragraph delete (rn, 28 Dec 2026): koi
+        // text view nahi, khaali gap bhi nahi.
 
         transferCancelBtn = btn("Cancel transfer") {
             AppState.requestTransferCancel()
@@ -2015,7 +2420,6 @@ open class MainActivity : Activity() {
             topControlRow.visibility = View.GONE
             controlsHost.visibility = View.GONE
             primaryHost.visibility = View.GONE
-            offlineNoteTv.visibility = View.GONE
             return
         }
         topControlRow.visibility = View.VISIBLE
@@ -2074,12 +2478,13 @@ open class MainActivity : Activity() {
             if (locked) "🔓" else "🔒",
             if (locked) "Unlock" else "Lock", en) {
             if (locked) {
-                if (mac) macLocked = false else pcLocked = false
-                meshSignature = ""; refreshUi()
+                // Unlock phone se mumkin nahi (Mac/Windows
+                // password maangte hain) — icon locked hi
+                // rahega, jhootha unlocked nahi dikhega.
                 deviceCmd("mac_unlock",
-                    "Unlock sent — $devName will open if " +
-                        "unlock permission is saved on it; " +
-                        "first time, allow it there once.")
+                    "Unlock from the phone is not " +
+                        "possible — unlock the $devName " +
+                        "on the $devName itself.")
             } else {
                 if (mac) macLocked = true else pcLocked = true
                 meshSignature = ""; refreshUi()
@@ -2130,12 +2535,29 @@ open class MainActivity : Activity() {
         // se remove — premium nahi karna tha.
         // Second Monitor ka auto-open rasta alag hai, woh
         // band nahi hua.
-        val primary: List<Button> = listOf(
-            smallBtn("📋 Clipboard") {
+        val primary: List<Button> = buildList {
+            add(smallBtn("📋 Clipboard") {
                 if (mac) clipboardHistoryDialog()
                 else sendClipboardToPc()
-            }
-        )
+            })
+            // Shutdown PC (rn, 28 Dec 2026): sirf PC
+            // controls me, confirmation ke baad.
+            if (!mac) add(smallBtn("⏻ Shutdown PC") {
+                AlertDialog.Builder(this@MainActivity,
+                    AppTheme.dialogTheme(this@MainActivity))
+                    .setTitle("Shutdown Windows PC?")
+                    .setMessage("Your PC will shut down " +
+                        "in 5 seconds. Save your work " +
+                        "on the PC first.")
+                    .setPositiveButton("Shutdown") { _, _ ->
+                        deviceCmd("pc_shutdown",
+                            "PC is shutting down in " +
+                                "5 seconds ✓")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }.apply { setTextColor(RED) })
+        }
         primary.forEachIndexed { i, b ->
             b.textSize = 12f
             b.alpha = featAlpha
@@ -2144,22 +2566,6 @@ open class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (i > 0) leftMargin = dp(8) })
         }
-        offlineNoteTv.text = when {
-            !connected -> "$devName is not connected. Tap " +
-                "the link symbol on the $devName card " +
-                "above and tap Allow on the $devName — " +
-                "its features stay off until it connects."
-            mac && AppState.macCpu < 0 -> "CPU / GPU / RAM " +
-                "will appear in the MacBook card when " +
-                "the Mac app sends live data."
-            !mac && AppState.pcCpu < 0 -> "CPU / GPU / RAM " +
-                "will appear in the Windows PC card " +
-                "when the PC app sends live data."
-            else -> ""
-        }
-        offlineNoteTv.visibility =
-            if (offlineNoteTv.text.isBlank()) View.GONE
-            else View.VISIBLE
     }
 
     private fun paintMesh() {
@@ -2247,19 +2653,16 @@ open class MainActivity : Activity() {
                 "Disconnect ${pcNodeName.text}"
             else "Connect ${pcNodeName.text}"
         macNodeSub.text = when {
-            !connected -> "Not connected"
-            AppState.transport == "Bluetooth" ->
-                "Bluetooth" + if (AppState.latencyMs > 0)
-                    " · ${AppState.latencyMs} ms" else ""
+            !connected -> "● Offline"
             AppState.latencyMs > 0 ->
-                "Wi-Fi · ${AppState.latencyMs} ms"
-            else -> "Wi-Fi"
+                "● Connected · Wi-Fi · ${AppState.latencyMs} ms"
+            else -> "● Connected · Wi-Fi"
         }
-        batteryPill.text =
+        batteryPill.text = "Battery " +
             if (connected && AppState.macBattery >= 0)
-                "${AppState.macBattery}% 🔋" +
+                "${AppState.macBattery}%" +
                     if (AppState.macCharging) " ⚡" else ""
-            else "Battery —"
+            else "—"
         macNodeSub.setTextColor(
             if (connected)
                 AppTheme.greenInk(this@MainActivity)
@@ -2270,17 +2673,15 @@ open class MainActivity : Activity() {
             else AppTheme.dangerInk(this@MainActivity))
         pcNodeSub.text = when {
             pcConnected && AppState.pcLatencyMs > 0 ->
-                "Wi-Fi · ${AppState.pcLatencyMs} ms"
-            pcConnected -> "Wi-Fi"
-            Hub.pcIp(this).isBlank() -> "Not paired"
-            else -> "Not connected"
+                "● Connected · Wi-Fi · ${AppState.pcLatencyMs} ms"
+            pcConnected -> "● Connected · Wi-Fi"
+            else -> "● Offline"
         }
-        pcNodePill.text = when {
+        pcNodePill.text = "Battery " + when {
             pcConnected && AppState.pcBattery >= 0 ->
-                "${AppState.pcBattery}% 🔋" +
+                "${AppState.pcBattery}%" +
                     if (AppState.pcCharging) " ⚡" else ""
-            pcConnected -> "Connected"
-            else -> "Offline"
+            else -> "—"
         }
         pcNodeSub.setTextColor(
             if (pcConnected)
@@ -2290,12 +2691,22 @@ open class MainActivity : Activity() {
             if (pcConnected)
                 AppTheme.greenInk(this@MainActivity)
             else AppTheme.dangerInk(this@MainActivity))
-        storagePill.text =
-            if (connected && AppState.macStorage.isNotBlank())
-                "💾 ${AppState.macStorage}" else "💾 Storage —"
-        pcStoragePill.text =
-            if (pcConnected && AppState.pcStorage.isNotBlank())
-                "💾 ${AppState.pcStorage}" else "💾 Storage —"
+        storagePill.text = "Storage " + when {
+            connected && AppState.macStoragePct >= 0 ->
+                "${AppState.macStoragePct}%"
+            connected && AppState.macDiskPct >= 0 ->
+                "${AppState.macDiskPct}%"
+            connected && AppState.macDisk >= 0 ->
+                "${AppState.macDisk}%"
+            else -> "—"
+        }
+        pcStoragePill.text = "Storage " + when {
+            pcConnected && AppState.pcStoragePct >= 0 ->
+                "${AppState.pcStoragePct}%"
+            pcConnected && AppState.pcDiskPct >= 0 ->
+                "${AppState.pcDiskPct}%"
+            else -> "—"
+        }
         storagePill.setTextColor(
             if (connected)
                 AppTheme.greenInk(this@MainActivity)
@@ -2466,7 +2877,11 @@ open class MainActivity : Activity() {
             gravity = Gravity.CENTER
             background = rounded(AppTheme.pillBg(this@MainActivity), 12,
                 AppTheme.stroke(this@MainActivity))
-            setPadding(dp(9), dp(7), dp(9), dp(7))
+            setPadding(0, dp(7), 0, dp(7))
+            // Har row ka icon box ek chaudaai: title
+            // sab rows mein ek line se shuru.
+            layoutParams =
+                LinearLayout.LayoutParams(dp(40), -2)
         })
         val subTv = label(sub, 11f, MUTED).apply { maxLines = 2 }
         subRef?.invoke(subTv)
@@ -2826,7 +3241,7 @@ open class MainActivity : Activity() {
                 .apply { topMargin = dp(10) }
         })
         host.addView(label(
-            "Phone + Computer + PC, One Desk", 13f, MUTED)
+            "MyDesk Plus by RN", 13f, MUTED)
             .apply { gravity = Gravity.CENTER })
         host.addView(label(
             "Version ${currentVersionName()} " +
@@ -2940,11 +3355,33 @@ open class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(label("Settings", 18f, INK, true))
             addView(label(
-                "MyDesk Plus · Phone + Computer + PC, One Desk",
+                "MyDesk Plus by RN",
                 11f, MUTED))
         }
         head.addView(row(headTexts, closeBtn,
             weights = listOf(1f, 0f)))
+        // Theme (rn, 28 Dec 2026): Connected Devices
+        // ke upar, Settings mein sabse pehli row.
+        // Dark/Light switch asal mein poora app
+        // badalta hai, choice save rehti hai;
+        // recreate ke baad Settings wahin khulti hai
+        // (reopen_settings).
+        val themeSwitch = Switch(this).apply {
+            isChecked = AppTheme.isDark(this@MainActivity)
+            contentDescription = "Dark theme"
+            setOnCheckedChangeListener { _, dark ->
+                AppTheme.setDark(this@MainActivity, dark)
+                Hub.prefs(this@MainActivity).edit()
+                    .putBoolean("reopen_settings", true).apply()
+                toast(if (dark) "Dark theme" else "Light theme")
+                recreate()
+            }
+        }
+        head.addView(settingRow("🌙", "Theme",
+            if (AppTheme.isDark(this@MainActivity))
+                "Dark theme · switch off for Light"
+            else "Light theme · switch on for Dark",
+            trailing = themeSwitch))
         head.addView(settingRow("🔗", "Connected Devices",
             "Mac: Disconnected · Windows PC: Offline",
             subRef = { connDevicesSub = it }) {
@@ -2987,27 +3424,9 @@ open class MainActivity : Activity() {
         head.addView(settingRow("📋", "Clipboard · Auto Sync",
             "Tap for history · switch for auto sync",
             trailing = clipSwitch) { clipboardHistoryDialog() })
-        // Asal bartav saaf likho (rn): Android background
-        // mein clipboard padhne nahi deta, isliye phone se
-        // copy dusri app mein ho to wo MyDesk khulte hi
-        // sync hota hai — jhootha "turant background sync"
-        // nahi dikhana. Mac se aaya clipboard poll se
-        // apne aap phone par lag jaata hai. Off = auto
-        // band, manual "Send clipboard to Mac" phir bhi
-        // chalta hai.
-        head.addView(label(
-            "On: clipboard copied on the Mac arrives on " +
-                "this phone automatically. Text copied on " +
-                "this phone syncs to the Mac when MyDesk " +
-                "can read it — Android blocks background " +
-                "clipboard reading, so a copy made in " +
-                "another app syncs when you next open " +
-                "MyDesk (or tap Send clipboard to Mac). " +
-                "Off: no automatic sync either way; " +
-                "manual send still works.",
-            11f, MUTED).apply {
-            setPadding(dp(12), dp(6), dp(12), 0)
-        })
+        // Clipboard ke neeche wala explanatory
+        // paragraph delete (rn, 28 Dec 2026): sirf
+        // row + switch + history tap bacha hai.
         // Shelf on/off (rn): default ON, prefs mein saved.
         // Off karte hi khuli Shelf band, edge strip hat
         // jaati hai (startSync se service ko pata chalta
@@ -3118,76 +3537,9 @@ open class MainActivity : Activity() {
                 toast(DndSync.statusText(this))
             }
         })
-        // Voice Wake (rn v1.0.9): default phrase
-        // "Hey Desk", default OFF. On ho to app khula
-        // rehne par phrase sunta hai, indicator Live
-        // Activity bar par. Battery zyada lagti hai
-        // (lagatar recognizer), background/screen-off
-        // mein Android mic band kar sakta hai — ye
-        // row ke neeche saaf likha hai.
-        var wakeSub: TextView? = null
-        fun wakeSubText(): String =
-            (if (wakeEnabled())
-                "On · say \"" + wakePhrase() +
-                    "\" then command"
-            else "Off · mic does not listen") +
-                " · app open only · uses more battery"
-        val wakeSwitch = Switch(this).apply {
-            isChecked = wakeEnabled()
-            contentDescription = "Voice Wake"
-            setOnCheckedChangeListener { _, on ->
-                if (suppressSwitch)
-                    return@setOnCheckedChangeListener
-                setWakeEnabled(on)
-                wakeSub?.text = wakeSubText()
-            }
-        }
-        head.addView(settingRow("🎤", "Voice Wake",
-            wakeSubText(),
-            trailing = wakeSwitch,
-            subRef = { wakeSub = it }) {
-            toast(wakeSubText())
-        })
-        head.addView(settingRow("🗣️", "Wake Phrase",
-            "\"" + wakePhrase() +
-                "\" · tap to change") {
-            val input = EditText(this).apply {
-                setText(wakePhrase())
-                setSelection(text.length)
-                hint = WakePhrase.DEFAULT_PHRASE
-                contentDescription = "Wake phrase"
-            }
-            AlertDialog.Builder(
-                this, AppTheme.dialogTheme(this))
-                .setTitle("Wake Phrase")
-                .setMessage("Say this phrase, then " +
-                    "your command. Default: " +
-                    WakePhrase.DEFAULT_PHRASE)
-                .setView(input)
-                .setPositiveButton("Save") { _, _ ->
-                    val entered = input.text
-                        .toString().trim()
-                    if (!WakePhrase
-                            .isValidPhrase(entered)) {
-                        toast("Phrase too short — " +
-                            "not saved.")
-                    } else {
-                        Hub.prefs(this).edit()
-                            .putString(
-                                WakePhrase.PREF_PHRASE,
-                                entered).apply()
-                        wakeSub?.text = wakeSubText()
-                        wakeListener
-                            ?.restartIfRunning()
-                        paintLiveActivity()
-                        toast("Wake phrase: \"" +
-                            entered + "\"")
-                        refreshUi()
-                    }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        })
+        // Voice Wake + Wake Phrase rows delete
+        // (rn, 28 Dec 2026): wake hamesha band hai,
+        // search index mein bhi ye rows nahi hain.
         head.addView(settingRow("🔒", "Privacy & Security",
             "End-to-end encrypted · Allow pairing",
             trailing = label("E2EE ON", 9f,
@@ -3205,28 +3557,6 @@ open class MainActivity : Activity() {
                     "paired devices can read them.")
                 .setPositiveButton("OK", null).show()
         })
-        // Theme (v6.05 rn): Dark/Light switch asal mein
-        // poora app badalta hai, choice save rehti hai.
-        // Settings final list teeno platform ek jaisi:
-        // Connected Devices, Network, File
-        // Transfer, Clipboard, Notifications, Privacy &
-        // Security, Theme, About. Startup/Storage nahi.
-        val themeSwitch = Switch(this).apply {
-            isChecked = AppTheme.isDark(this@MainActivity)
-            contentDescription = "Dark theme"
-            setOnCheckedChangeListener { _, dark ->
-                AppTheme.setDark(this@MainActivity, dark)
-                Hub.prefs(this@MainActivity).edit()
-                    .putBoolean("reopen_settings", true).apply()
-                toast(if (dark) "Dark theme" else "Light theme")
-                recreate()
-            }
-        }
-        head.addView(settingRow("🌙", "Theme",
-            if (AppTheme.isDark(this@MainActivity))
-                "Dark theme · switch off for Light"
-            else "Light theme · switch on for Dark",
-            trailing = themeSwitch))
         head.addView(settingRow("ℹ️", "About",
             "MyDesk Plus v${currentVersionName()} · " +
                 "check and install updates") { showAboutDialog() })
@@ -3381,23 +3711,44 @@ open class MainActivity : Activity() {
                 val (ok, name) = Hub.pingAt(host, port, code,
                     timeoutMs = 2000, lite = true)
                 if (ok) {
+                    pcFailCount = 0
+                    pcLastOkAt = System.currentTimeMillis()
                     AppState.pcConnected = true
-                    AppState.pcLatencyMs =
+                    // Honest latency: last 3 lite-ping
+                    // samples ka median (rn: 2021 ms
+                    // timeout-boundary spike fix).
+                    val sample =
                         (System.nanoTime() - t0) / 1_000_000
+                    synchronized(pcLatencySamples) {
+                        pcLatencySamples.add(sample)
+                        while (pcLatencySamples.size > 3)
+                            pcLatencySamples.removeAt(0)
+                        AppState.pcLatencyMs =
+                            pcLatencySamples.sorted()[
+                                pcLatencySamples.size / 2]
+                    }
                     if (name.isNotBlank() &&
                         name != "Computer") {
                         AppState.pcName = name
                         Hub.prefs(this).edit()
                             .putString("pc_name", cleanDeviceName(name, true)).apply()
                     }
-                    Hub.sendCommandTo(host, port, code,
-                        "task_manager_request", JSONObject())
+                    // Stats har poll nahi: 15s throttle,
+                    // warna PC par bojh + ping late.
+                    if (System.currentTimeMillis() -
+                            pcLastStatsAt > 15_000) {
+                        pcLastStatsAt =
+                            System.currentTimeMillis()
+                        Hub.sendCommandTo(host, port, code,
+                            "task_manager_request",
+                            JSONObject())
+                    }
                     // Windows par stats banne me der lag
                     // sakti hai — jawab ke liye thoda zyada
                     // intezaar, warna GPU/CPU/RAM agle poll
                     // tak atke rehte the.
                     for (cmd in Hub.pollCommandsFrom(
-                        host, port, code, waitMs = 4000)) {
+                        host, port, code, waitMs = 1500)) {
                         val d = cmd.data
                         when (cmd.action) {
                             "mac_status", "task_manager" -> {
@@ -3407,7 +3758,18 @@ open class MainActivity : Activity() {
                                     AppState.pcGpu = it }
                                 parsePct(d, "ram")?.let {
                                     AppState.pcRam = it }
-                                if (cmd.action == "mac_status") {
+                                run {
+                                    parsePct(d, "disk")?.let {
+                                        AppState.pcDiskPct = it
+                                        AppState.pcStoragePct = it }
+                                    val used = d.optLong(
+                                        "storage_used", -1)
+                                    val total = d.optLong(
+                                        "storage_total", -1)
+                                    if (used >= 0 && total > 0)
+                                        AppState.pcStoragePct =
+                                            (used * 100 / total)
+                                                .toInt()
                                     parsePct(d, "battery")
                                         ?.let {
                                             AppState.pcBattery =
@@ -3450,13 +3812,23 @@ open class MainActivity : Activity() {
                                     "pc", cmd.action, d)
                         }
                     }
-                } else if (AppState.pcConnected) {
-                    AppState.pcConnected = false
-                    AppState.pcLatencyMs = -1
-                    // Disconnected par purane CPU/GPU/RAM
-                    // nahi — card dash dikhayega (rn).
-                    AppState.pcCpu = -1; AppState.pcGpu = -1
-                    AppState.pcRam = -1
+                } else {
+                    // Ek fail par disconnect nahi (rn:
+                    // PC baar-baar disconnect): 3 fail
+                    // ya 10s se koi success nahi tabhi.
+                    pcFailCount++
+                    if (AppState.pcConnected &&
+                        (pcFailCount >= 3 ||
+                         System.currentTimeMillis() -
+                             pcLastOkAt > 10_000)) {
+                        AppState.pcConnected = false
+                        AppState.pcLatencyMs = -1
+                        AppState.pcCpu = -1
+                        AppState.pcGpu = -1
+                        AppState.pcRam = -1
+                        synchronized(pcLatencySamples) {
+                            pcLatencySamples.clear() }
+                    }
                 }
             } catch (_: Exception) {
             } finally {
@@ -5133,19 +5505,20 @@ open class MainActivity : Activity() {
             handler.post { drainBrowserTabs() }
             return
         }
-        // Tools screen ke mic se aaya voice command.
-        val voiceKind = intent.getStringExtra(
-            "voice_command")
-        if (!voiceKind.isNullOrBlank()) {
-            val voiceArg = intent.getStringExtra(
-                "voice_arg").orEmpty()
-            intent.removeExtra("voice_command")
-            intent.removeExtra("voice_arg")
-            val kind = try {
-                VoiceKind.valueOf(voiceKind)
-            } catch (_: Exception) { null }
-            if (kind != null) handler.post {
-                executeVoice(VoiceCommand(kind, voiceArg))
+        // Voice Control delete (rn, 28 Dec 2026):
+        // voice_command intent bhi entry point nahi
+        // hai — aaye to ignore, kuch execute nahi.
+        intent.removeExtra("voice_command")
+        intent.removeExtra("voice_arg")
+        val openSearch = intent
+            .getStringExtra("open_search")
+        if (!openSearch.isNullOrBlank()) {
+            intent.removeExtra("open_search")
+            handler.post {
+                searchBoxView?.setText(openSearch)
+                searchBoxView?.setSelection(
+                    openSearch.length)
+                openUniversalSearch(openSearch)
             }
             return
         }
@@ -6909,6 +7282,8 @@ open class MainActivity : Activity() {
         liveHold("Sending ${uris.size} file(s) to PC 0%")
         thread {
             var sent = 0
+            var firstSentUri: Uri? = null
+            var firstSentName = ""
             val failed = mutableListOf<String>()
             for ((index, uri) in uris.withIndex()) {
                 val name = queryName(uri)
@@ -6933,19 +7308,42 @@ open class MainActivity : Activity() {
                     Hub.Result.Err(
                         "File send failed: ${e.message}")
                 }
-                if (r is Hub.Result.Ok) sent++
-                else failed.add(name)
+                if (r is Hub.Result.Ok) {
+                    sent++
+                    if (firstSentUri == null) {
+                        firstSentUri = uri
+                        firstSentName = name
+                    }
+                } else failed.add(name)
             }
             runOnUiThread {
-                val summary = if (failed.isEmpty())
-                    "Sent $sent of ${uris.size} file(s) " +
-                        "100% → PC Downloads ✓"
-                else "Sent $sent of ${uris.size} file(s) " +
-                    "to PC. Failed: " +
-                    failed.joinToString(", ")
+                val destName = AppState.pcName
+                    .ifBlank { "Windows PC" }
+                // Ek file: naam + kahan bheji (rn);
+                // zyada file: summary waisa hi, status
+                // box tap par pehli bheji file khulti hai.
+                val summary = when {
+                    sent == 1 && failed.isEmpty() &&
+                        uris.size == 1 ->
+                        "$firstSentName (sent to $destName)"
+                    failed.isEmpty() ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "100% → PC Downloads ✓"
+                    else ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "to PC. Failed: " +
+                            failed.joinToString(", ")
+                }
                 dropSending = false
                 shelfStatus(summary)
-                live(summary); toast(summary)
+                if (firstSentUri != null) {
+                    AppState.setLiveFileStatus(summary,
+                        firstSentName,
+                        firstSentUri.toString(),
+                        "this phone")
+                    refreshUi()
+                } else live(summary)
+                toast(summary)
                 paintShelfSendButtons()
             }
         }
@@ -6962,6 +7360,8 @@ open class MainActivity : Activity() {
         shelfStatus("Sending ${uris.size} file(s) to Mac 0%")
         thread {
             var sent = 0
+            var firstSentUri: Uri? = null
+            var firstSentName = ""
             val failed = mutableListOf<String>()
             for ((index, uri) in uris.withIndex()) {
                 val name = queryName(uri)
@@ -6994,15 +7394,36 @@ open class MainActivity : Activity() {
                 Hub.sendCommandDetailed(this, "desktop",
                     "file_ready", JSONObject().put("name", name))
                 sent++
+                if (firstSentUri == null) {
+                    firstSentUri = uri
+                    firstSentName = name
+                }
             }
             runOnUiThread {
-                val summary = if (failed.isEmpty())
-                    "Sent $sent of ${uris.size} file(s) " +
-                        "100% → MacBook Downloads ✓"
-                else "Sent $sent of ${uris.size} file(s) " +
-                    "to MacBook. Failed: " +
-                    failed.joinToString(", ")
-                live(summary)
+                val destName = AppState.macName
+                    .ifBlank { "MacBook" }
+                // Ek file: naam + kahan bheji (rn);
+                // zyada file: summary waisa hi, status
+                // box tap par pehli bheji file khulti hai.
+                val summary = when {
+                    sent == 1 && failed.isEmpty() &&
+                        uris.size == 1 ->
+                        "$firstSentName (sent to $destName)"
+                    failed.isEmpty() ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "100% → MacBook Downloads ✓"
+                    else ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "to MacBook. Failed: " +
+                            failed.joinToString(", ")
+                }
+                if (firstSentUri != null) {
+                    AppState.setLiveFileStatus(summary,
+                        firstSentName,
+                        firstSentUri.toString(),
+                        "this phone")
+                    refreshUi()
+                } else live(summary)
                 toast(summary)
                 shelfStatus(summary)
                 onDone()
@@ -7013,7 +7434,12 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------ Files
     // Send photo (rn): ek option, andar Camera / Gallery choice.
     private fun sendPhotoChoice() {
-        if (!AppState.connected && Hub.ip(this).isBlank()) {
+        pickDest = selectedDevice
+        if (pickDest == "pc" && !AppState.pcConnected) {
+            toast("Connect to your Windows PC first"); return
+        }
+        if (pickDest != "pc" && !AppState.connected &&
+            Hub.ip(this).isBlank()) {
             toast("Connect to your MacBook first"); return
         }
         AlertDialog.Builder(this, AppTheme.dialogTheme(this@MainActivity))
@@ -7121,28 +7547,47 @@ open class MainActivity : Activity() {
     }
 
     private fun sendPhotoUri(uri: Uri, name: String) {
-        liveHold("Sending photo to MacBook 0%")
+        val pc = pickDest == "pc"
+        val devName = if (pc) "Windows PC" else "MacBook"
+        liveHold("Sending photo to $devName 0%")
         thread {
             val size = querySize(uri)
             val r = try {
-                Hub.uploadDetailed(this, name, size,
+                if (pc) Hub.saveToPcFile(this, name, size,
                     { contentResolver.openInputStream(uri) },
                     { done, total ->
                         val pct = if (total > 0)
                             (done * 100 / total).toInt()
-                            .coerceIn(0, 100) else 0
+                                .coerceIn(0, 100) else 0
                         runOnUiThread {
-                            liveHold("Sending photo to MacBook $pct%")
+                            liveHold("Sending photo to " +
+                                "$devName $pct%")
+                        }
+                    })
+                else Hub.uploadDetailed(this, name, size,
+                    { contentResolver.openInputStream(uri) },
+                    { done, total ->
+                        val pct = if (total > 0)
+                            (done * 100 / total).toInt()
+                                .coerceIn(0, 100) else 0
+                        runOnUiThread {
+                            liveHold("Sending photo to " +
+                                "$devName $pct%")
                         }
                     })
             } catch (e: Exception) {
                 Hub.Result.Err("Photo send failed: ${e.message}")
             }
             if (r is Hub.Result.Ok) {
-                Hub.sendCommandDetailed(this, "desktop",
-                    "file_ready", JSONObject().put("name", name))
+                if (!pc) Hub.sendCommandDetailed(
+                    this, "desktop", "file_ready",
+                    JSONObject().put("name", name))
                 runOnUiThread {
-                    live("Photo sent 100% → MacBook Downloads ✓")
+                    AppState.setLiveFileStatus(
+                        "$name (sent to $devName)", name,
+                        uri.toString(), "this phone")
+                    refreshUi()
+                    toast("Photo sent to $devName Downloads ✓")
                 }
             } else {
                 val msg = (r as Hub.Result.Err).message
@@ -7150,8 +7595,78 @@ open class MainActivity : Activity() {
             }
         }
     }
+    /** Picker files seedha PC slot par (Hub.saveToPcFile,
+     *  Shelf wala hi rasta): Mac slot kabhi nahi. */
+    private fun sendPickedToPc(uris: List<Uri>) {
+        if (!AppState.pcConnected) {
+            toast("Connect to your Windows PC first"); return
+        }
+        liveHold("Sending ${uris.size} file(s) to Windows PC 0%")
+        thread {
+            var sent = 0
+            var firstUri: Uri? = null
+            var firstName = ""
+            val failed = mutableListOf<String>()
+            for ((index, uri) in uris.withIndex()) {
+                val name = queryName(uri)
+                val size = querySize(uri)
+                val r = try {
+                    Hub.saveToPcFile(this, name, size,
+                        { contentResolver.openInputStream(uri) },
+                        { done, total ->
+                            val pct = if (total > 0)
+                                (done * 100 / total).toInt()
+                                    .coerceIn(0, 100) else 0
+                            runOnUiThread {
+                                liveHold("Sending " +
+                                    "${index + 1}/${uris.size} " +
+                                    "to Windows PC $pct% · $name")
+                            }
+                        })
+                } catch (e: Exception) {
+                    Hub.Result.Err(
+                        "File send failed: ${e.message}")
+                }
+                if (r is Hub.Result.Ok) {
+                    sent++
+                    if (firstUri == null) {
+                        firstUri = uri; firstName = name
+                    }
+                } else failed.add(name)
+            }
+            runOnUiThread {
+                val summary = when {
+                    sent == 1 && failed.isEmpty() &&
+                        uris.size == 1 ->
+                        "$firstName (sent to Windows PC)"
+                    failed.isEmpty() ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "100% → Windows PC Downloads ✓"
+                    else ->
+                        "Sent $sent of ${uris.size} file(s) " +
+                            "to Windows PC. Failed: " +
+                            failed.joinToString(", ")
+                }
+                if (firstUri != null) {
+                    AppState.setLiveFileStatus(summary,
+                        firstName, firstUri.toString(),
+                        "this phone")
+                    refreshUi()
+                } else live(summary)
+                toast(summary)
+            }
+        }
+    }
     private fun pickFile() {
-        if (!AppState.connected && Hub.ip(this).isBlank()) {
+        // Selected device hi destination hai (rn PC
+        // controls bug): PC selected ho to file PC
+        // slot par jayegi, Mac par kabhi nahi.
+        pickDest = selectedDevice
+        if (pickDest == "pc" && !AppState.pcConnected) {
+            toast("Connect to your Windows PC first"); return
+        }
+        if (pickDest != "pc" && !AppState.connected &&
+            Hub.ip(this).isBlank()) {
             toast("Connect to your MacBook first"); return
         }
         // Multi-select: kai files ek saath chuno, saari
@@ -7270,6 +7785,9 @@ open class MainActivity : Activity() {
                     firstMime == android.provider.DocumentsContract
                         .Document.MIME_TYPE_DIR) {
                     sendFolder(uris[0]); return
+                }
+                if (pickDest == "pc") {
+                    sendPickedToPc(uris); return
                 }
                 liveHold("Sending ${uris.size} file(s) to MacBook 0%")
                 thread {
@@ -8341,6 +8859,8 @@ open class MainActivity : Activity() {
                 i, i + part.length,
                 android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        paintPart("●", if (connected || pcConn) green else red)
+        paintPart("○", red)
         paintPart("Mac online", green)
         paintPart("PC online", green)
         paintPart("Mac offline", red)
@@ -8354,20 +8874,8 @@ open class MainActivity : Activity() {
             (showPc() && pcConn)
         val visOff = (showMac() && !connected) ||
             (showPc() && !pcConn)
-        connPill.background = rounded(
-            when {
-                visConn && !visOff ->
-                    AppTheme.greenBg(this@MainActivity)
-                visOff && !visConn ->
-                    AppTheme.dangerBg(this@MainActivity)
-                else -> AppTheme.pillBg(this@MainActivity)
-            }, 20,
-            when {
-                visConn && !visOff ->
-                    AppTheme.greenStroke(this@MainActivity)
-                visOff && !visConn -> RED
-                else -> AppTheme.stroke(this@MainActivity)
-            })
+        // Plain text hai: koi pill background/border
+        // nahi (rn final design), sirf dot+shabd rang.
         paintConnectPanel()
         paintLiveActivity()
         if (devicesDlg?.isShowing == true)

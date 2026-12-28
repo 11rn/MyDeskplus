@@ -35,6 +35,7 @@ sync = read("SyncService.kt")
 aivoice = read("AiVoice.kt")
 wake = read("WakePhrase.kt")
 appstate = read("AppState.kt")
+browser = read("BrowserSection.kt")
 manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
 gradle = (ROOT / "app/build.gradle").read_text()
 
@@ -53,8 +54,8 @@ def segment(src, start, end=None):
     return src[i:j]
 
 
-check("versionName 1.0.10",
-      "versionName '1.0.10'" in gradle)
+check("versionName 1.0.13",
+      "versionName '1.0.13'" in gradle)
 
 # ---- 1. Pairing code entry in connect panel ----
 panel = segment(main, "connectActions = LinearLayout",
@@ -113,30 +114,26 @@ check("QR save only after ping hit",
       qr_fn.index("Hub.pingCandidates(")
       < qr_fn.index("saveConnection(pc, hitIp"))
 
-# ---- 3. Category windows not blank ----
+# ---- 3. Tools window not blank (rn, 28 Dec 2026:
+# Browser/AI/Devices/Social/Files tab delete,
+# sirf Tools category) ----
 check("hub in manifest", ".ToolsHubActivity" in manifest)
-check("categories list", all(
-    f'"{k}"' in bottomnav
-    for k in ("devices", "ai", "social", "files", "tools")))
+check("categories sirf tools",
+      'val CATEGORIES = listOf("tools")' in bottomnav)
+for dead in ("browser", "ai", "devices", "social",
+             "files"):
+    check(f"deleted tab/category absent {dead}",
+          f'"{dead}" to "' not in bottomnav
+          and f'"{dead}" -> {{' not in tools)
 check("hub defaults to tools, intent category used",
       'getStringExtra("category")' in tools
       and "BottomNav.CATEGORIES" in tools
       and 'private var category = "tools"' in tools)
 check("showCategory called in onCreate before setContentView",
       tools.index("showCategory(category)")
-      < tools.index("setContentView(root)"))
-branches = {}
-for key in ("devices", "ai", "social", "files"):
-    branches[key] = tools.index(f'"{key}" -> {{')
-branches["tools"] = tools.index("else -> { // tools")
-order = [branches[k] for k in
-         ("devices", "ai", "social", "files", "tools")]
-bounds = order + [len(tools)]
-for i, key in enumerate(
-        ("devices", "ai", "social", "files", "tools")):
-    seg = tools[bounds[i]:bounds[i + 1]]
-    check(f"category {key} adds >=2 cards (not blank)",
-          seg.count("content.addView(toolCard(") >= 2)
+          < tools.index("setContentView(root)"))
+check("tools category 4 cards (not blank)",
+      tools.count("content.addView(toolCard(") == 4)
 check("category content full width, no collapse",
       "FrameLayout.LayoutParams(-1, -2)" in tools
       and "content = LinearLayout" in tools)
@@ -145,6 +142,13 @@ check("slide animation ends at translation 0",
       and "contentScroll.translationX = 0f" in tools)
 check("category content never GONE",
       "content.visibility = View.GONE" not in tools)
+check("tab bar Tools screen ke upar, ek hi",
+      tools.index("root.addView(navHost)")
+          < tools.index("root.addView(contentScroll")
+      and tools.count("BottomNav.build") == 1)
+check("swipe-nav delete Main+Tools",
+      "override fun dispatchTouchEvent" not in main
+      and "override fun dispatchTouchEvent" not in tools)
 
 # ---- 4. Shortcuts under device ----
 check("controls row Lock/Mute/Volume",
@@ -168,13 +172,16 @@ check("shortcuts enabled only when connected",
       and "isEnabled = en" in main
       and "macWifiBtn?.apply" in main)
 
-# ---- 5. Live Activity bar ----
-check("live bar built above tab bar",
-      main.index("liveBarView = liveBar")
-      < main.index("bottomNavHost = LinearLayout"))
-check("live bar shows real liveStatus",
+# ---- 5. Status box (rn, 28 Dec 2026: "Live
+# Activity" label delete) ----
+check("status box page ke neeche, tab bar header me",
+      "liveBarView = liveBar" in main
+      and main.index("header.addView(tabBarHost)")
+          < main.index("liveBarView = liveBar"))
+check("status box asal liveStatus, label nahi",
       "AppState.liveStatus" in main
-      and '"● Live Activity"' in main
+      and '"● Live Activity"' not in main
+      and "liveBarTitleTv" not in main
       and "paintLiveActivity()" in main)
 check("paintLiveActivity driven by refreshUi poll",
       segment(main, "private fun refreshUi()")
@@ -185,24 +192,52 @@ check("big activity expands, then original size",
       and "EXPAND_MS" in livebar
       and "HOLD_STALE_MS" in livebar
       and "ValueAnimator" in main)
-check("live bar hides on Browser, returns after",
+check("status box hides on Browser, returns after",
       "liveBarView?.visibility = chromeVis" in main)
+check("received file naam+source, tap khule",
+      "(received from $sourceName)" in sync
+      and "AppState.macName" in sync
+      and "setLiveFileStatus(" in sync
+      and "fun openLiveFile()" in main
+      and "setOnClickListener { openLiveFile() }"
+          in main
+      and "FLAG_GRANT_READ_URI_PERMISSION" in main
+      and "Could not open $name" in main)
+check("sent file naam+destination",
+      "(sent to ${destName(dest)})" in sync
+      and '(sent to ${destName("mac")})' in sync
+      and "(sent to $destName)" in main
+      and "firstSentUri" in main)
+check("aam status purani file saaf kare",
+      "liveFileUri = \"\"" in appstate
+      and "fun setLiveFileStatus" in appstate)
+check("preview status file nahi banta",
+      "Preview sent to" in sync)
 
-# ---- 6. E2E pill layout (phone approved spec) ----
-# Phone par E2E pill 'MyDesk Plus by RN' ke bagal
-# upar wali line me NAHI hai; title ke seedha neeche
-# wali row me hai, dono 10sp. Desktop wala upar-bagal
-# rule phone par nahi toda gaya.
-check("E2E pill below title line on phone",
-      main.index('label("MyDesk Plus by RN", 10f')
-      < main.index(r'"\uD83D\uDD12 End-to-End Encrypted"')
-      < main.index('hint = "Universal Search"'))
-check("E2E + title same size 10sp",
-      'label("MyDesk Plus by RN", 10f, INK, true)' in main
-      and "10f, GREEN, true" in main)
-check("E2E pill not cut (wrap width, one line)",
-      "LinearLayout.LayoutParams(-2, dp(20))" in main
-      and "ellipsize = null" in main)
+# ---- 6. Header layout (rn, 28 Dec 2026 preview) ----
+_header = main[main.index("// Header (rn, 28 Dec 2026"):
+               main.index("val home = buildHome()")]
+check("header logo<naam<conn<encrypted<search<tab",
+      _header.index("headerLogo = ImageView")
+          < _header.index('label("MyDesk Plus by RN", 14.5f')
+          < _header.index("connPill = label")
+          < _header.index("val encryptedPill = label(")
+          < _header.index('hint = "Search file & settings"')
+          < _header.index("header.addView(tabBarHost)"))
+check("tagline header me nahi, round button nahi",
+      "Phone + Computer + PC, One Desk" not in _header
+      and "universalSearchBtn" not in main)
+check("encrypted plain top-right, chhota text",
+      "topRow.addView(encryptedPill)" in main
+      and "9.5f, GREEN, true" in main
+      and "TruncateAt.END" in _header)
+check("search bar ke andar naya naam",
+      'hint = "Search file & settings"' in main
+      and 'contentDescription = "Search file & settings"'
+          in main
+      and 'hint = "Universal Search"' not in main
+      and 'label("Search file & settings", 26f' in remote
+      and 'hint = "Search file & settings"' in remote)
 
 # ---- 7. Universal Search live typing ----
 check("header typing debounce opens live results",
@@ -233,7 +268,19 @@ setting_titles = re.findall(
 index_titles = re.findall(r'Entry\("([^"]+)"', live)
 check("settings index = asal Settings options",
       setting_titles == index_titles
-      and len(index_titles) == 15)
+      and len(index_titles) == 13
+      and index_titles[0] == "Theme"
+      and index_titles[1] == "Connected Devices"
+      and "Voice Wake" not in index_titles
+      and "Wake Phrase" not in index_titles)
+check("Theme Connected Devices ke upar, reopen waisa",
+      main.index('settingRow("🌙", "Theme"')
+          < main.index('settingRow("🔗", "Connected Devices"')
+      and "reopen_settings" in main)
+check("Clipboard paragraph delete",
+      "On: clipboard copied on the Mac" not in main
+      and 'settingRow("📋", "Clipboard · Auto Sync"'
+          in main)
 settings_seg = segment(remote,
                        "private fun paintSettingsResults",
                        "private fun openSetting")
@@ -333,84 +380,107 @@ check("listener content dedupe still there",
       "alreadySent(sentKey)" in notif
       and "recentContent" in notif)
 
-# ---- 12. Tab order (rn naya) ----
+# ---- 12. Tab order (rn, 28 Dec 2026: sirf teen
+# tab, ek bar search ke neeche) ----
 tab_pairs = re.findall(r'"(\w+)" to "([^"]+)"', bottomnav)
-check("tab order Dashboard Tools Browser AI Devices Social Files Settings",
+check("tab order Dashboard Tools Settings",
       tab_pairs == [("dashboard", "Dashboard"),
                     ("tools", "Tools"),
-                    ("browser", "Browser"),
-                    ("ai", "AI"),
-                    ("devices", "Devices"),
-                    ("social", "Social"),
-                    ("files", "Files"),
                     ("settings", "Settings")])
-check("tabs one line left-right scroll, align sahi",
+check("teen tab+search ek bar, 16dp side",
       "orientation = LinearLayout.HORIZONTAL" in bottomnav
-      and "HorizontalScrollView" in bottomnav
-      and "isFillViewport = false" in bottomnav
-      and "setSingleLine(true)" in bottomnav
-      and "ellipsize = null" in bottomnav)
-check("active tab state + scroll into view",
+      and "weights[key] ?: 1f" in bottomnav
+      and "searchView" in bottomnav
+      and "setPadding(dp(16), dp(6), dp(16), dp(8))"
+          in bottomnav
+      and "HorizontalScrollView" not in bottomnav
+      and "setSingleLine(true)" in bottomnav)
+check("active tab state saaf",
       "val selected = key == active" in bottomnav
-      and "smoothScrollTo" in bottomnav
-      and "activeBtn" in bottomnav)
-check("categories in tab order",
-      '"tools", "ai", "devices", "social", "files"'
-      in bottomnav)
+      and '"#4F6BFF"' in bottomnav
+      and "DEFAULT_BOLD" in bottomnav)
+check("categories sirf tools (tab order me)",
+      'val CATEGORIES = listOf("tools")' in bottomnav)
+check("tab+search ek bar, bottom nahi",
+      "header.addView(tabBarHost)" in main
+      and "searchRow" not in main
+      and "searchBoxView) { key ->" in main
+      and "bottomNavHost" not in main
+      and "paintTabBar()" in main)
 
-# ---- 13. Mic / voice control (rn bug) ----
-check("mic permission + recognition service query",
-      "RECORD_AUDIO" in manifest
-      and "android.speech.RecognitionService" in manifest)
-check("mic tap turant sunna + feedback",
-      "fun start()" in aivoice
-      and "Sun raha hoon" in aivoice
-      and "EXTRA_PREFER_OFFLINE" in aivoice)
-check("dobara tap toggle stop, cancel+restart race nahi",
-      "stopListening()" in aivoice
-      and "if (listening) recognizer?.cancel()" not in aivoice)
-check("busy result/error tak, endOfSpeech par nahi",
-      "override fun onEndOfSpeech() {}" in aivoice)
-check("error par recognizer recreate (retry chale)",
-      aivoice.count("destroyRecognizer()") >= 3)
-check("on-device fail par offline-prefer fallback, online nahi",
-      "forceRegular = true" in aivoice
-      and "online retry kabhi nahi" in aivoice)
-check("permission hamesha band ho to app settings",
-      "ACTION_APPLICATION_DETAILS_SETTINGS" in aivoice
-      and "mic_permission_asked" in aivoice)
-check("command execute path wired",
+# ---- 13. Voice Control delete (rn, 28 Dec 2026):
+# koi visible card/mic/option nahi; dormant code
+# compile/protocol ke liye reh sakta hai ----
+check("Voice Control card/mic kahin nahi",
+      '"Voice Control"' not in tools
+      and "Voice control —" not in browser
+      and "onVoice" not in browser
+      and "onVoice" not in main)
+check("voice code dormant, entry point nahi",
       "handleHeardVoice" in main
-      and "parseVoiceCommand" in main
-      and "executeVoice(cmd)" in main)
+      and "parseVoiceCommand" in main)
 
-# ---- 14. Voice Wake (rn: default Hey Desk) ----
-check("default wake phrase Hey Desk",
-      'DEFAULT_PHRASE = "Hey Desk"' in wake)
-check("wake toggle + phrase saved, default off",
+# ---- 14. Voice Wake delete (rn, 28 Dec 2026):
+# rows gayi, wake hamesha band, purani pref bhi
+# band ho jati hai, chhupa mic nahi sunta ----
+check("wake rows + search index se gayi",
+      'settingRow("🎤", "Voice Wake"' not in main
+      and '"Wake Phrase"' not in main
+      and '"Voice Wake"' not in live
+      and '"Wake Phrase"' not in live)
+check("wakeEnabled hamesha false",
+      "private fun wakeEnabled(): Boolean = false"
+          in main)
+check("purani wake pref startup par band",
       "WakePhrase.PREF_ENABLED, false" in main
-      and "WakePhrase.PREF_PHRASE" in main)
-check("settings rows Voice Wake + Wake Phrase",
-      '"Voice Wake"' in main and '"Wake Phrase"' in main
-      and '"Voice Wake"' in live
-      and '"Wake Phrase"' in live)
-check("phrase sunte hi command activate",
-      "class WakeListener" in aivoice
-      and "commandAfterPhrase" in aivoice
-      and "onCommand(listOf(remainder))" in aivoice
-      and "commandMode = true" in aivoice)
-check("off ho to mic band, on ho to indicator",
-      "wakeListener?.stop()" in main
-      and "AppState.wakeListening" in main
-      and "Wake listening" in main
-      and "setWakeListening" in appstate)
-check("wake sirf foreground, pause par stop",
-      "override fun onPause()" in main
-      and "startWakeIfEnabled()" in main)
-check("battery limit saaf likha",
-      "uses more battery" in main
-      and "app open only" in main)
+      and "WakePhrase.PREF_ENABLED, false" in sync)
+check("service wake listener hamesha rukta hai",
+      "wakeListener?.stop()" in sync
+      and "wakeListener = null" in sync
+      and "setWakeListening(false)" in sync
+      and "Wake listening" not in main)
+check("wake background gate wajah nahi",
+      "val wakeOn" not in sync)
 
+# ---- PC controls (rn, 28 Dec 2026): PC selected +
+# connected ho to controls PC slot par hi jayein,
+# Send Files/Photo PC par band na hon, asal
+# desktop_result PC se bhi dikhe ----
+check("PC controls selected slot only",
+      'if (selectedDevice != "pc")' in main
+      and "Hub.sendCommandTo(host, port, code, action, data)"
+          in main
+      and "Hub.pcIp(this)" in main
+      and "Hub.pcPin(this)" in main)
+check("PC controls enabled when pcConnected",
+      "val connected = selectedConnected()" in main
+      and "pcConnected, AppState.macMuted" in main
+      and "b.isEnabled = connected" in main)
+check("Send Files/Photo PC route, not blocked",
+      "Send Files is not available for PC" not in main
+      and "Send Photo is not available for PC" not in main
+      and "fun sendPickedToPc(uris: List<Uri>)" in main
+      and "Hub.saveToPcFile(this, name, size" in main
+      and 'pickDest = selectedDevice' in main)
+check("PC desktop_result shown, no fake success",
+      '"desktop_result" -> {' in sync
+      and "Done on Windows PC" in sync)
+check("device name heading above controls removed",
+      "addView(macNameTv); addView(macSubTv)" not in main
+      and "addView(macSubTv)" in main)
+check("tab+search ek bar final design",
+      "searchView: View? = null" in bottomnav
+      and '"#4F6BFF"' in bottomnav
+      and "searchBoxView) { key ->" in main
+      and "searchBoxView) { key ->" in tools
+      and "searchRow" not in main
+      and "searchRow" not in tools)
+
+check("Clipboard paragraph Dashboard se delete",
+      "offlineNoteTv" not in main
+      and "its features stay off until it connects"
+          not in main
+      and 'smallBtn("📋 Clipboard")' in main)
 
 print()
 if fails:

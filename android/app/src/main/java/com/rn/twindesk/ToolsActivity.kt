@@ -611,10 +611,20 @@ class ToolsActivity : Activity() {
                                 pdfPage = pdfPage.coerceIn(0,
                                     renderer.pageCount - 1)
                                 renderer.openPage(pdfPage).use { page ->
-                                    val w = dp(320)
-                                    val h = (w.toFloat() * page.height /
-                                        page.width).toInt()
-                                        .coerceIn(dp(120), dp(420))
+                                    // rn (28 Dec 2026): poora page
+                                    // preview window ke andar fit
+                                    // ho, crop/overflow nahi. Pehle
+                                    // height cap se aspect bigadta
+                                    // tha aur page kat jata tha —
+                                    // ab bitmap page ke asal aspect
+                                    // mein, box ke andar fit karke.
+                                    val scale = minOf(
+                                        dp(720).toFloat() / page.width,
+                                        dp(920).toFloat() / page.height)
+                                    val w = (page.width * scale)
+                                        .toInt().coerceAtLeast(1)
+                                    val h = (page.height * scale)
+                                        .toInt().coerceAtLeast(1)
                                     bmp = Bitmap.createBitmap(
                                         w, h, Bitmap.Config.ARGB_8888)
                                     bmp!!.eraseColor(Color.WHITE)
@@ -630,7 +640,25 @@ class ToolsActivity : Activity() {
             runOnUiThread {
                 if (bmp != null) {
                     val shownBmp = bmp!!
+                    // Naya page hamesha poora fit dikhe —
+                    // purana pinch zoom reset.
+                    previewScale = 1f
+                    previewIv.scaleX = 1f
+                    previewIv.scaleY = 1f
                     previewIv.setImageBitmap(shownBmp)
+                    // Preview window ki height page ke
+                    // aspect ke hisaab se, taaki poora page
+                    // andar aaye aur window overflow na kare.
+                    val availW = if (previewWrap.width > 0)
+                        previewWrap.width
+                    else resources.displayMetrics.widthPixels -
+                        dp(36)
+                    val fitH = (availW.toFloat() *
+                        shownBmp.height / shownBmp.width)
+                        .toInt().coerceIn(dp(160), dp(460))
+                    previewWrap.layoutParams =
+                        LinearLayout.LayoutParams(-1, fitH)
+                            .apply { topMargin = dp(8) }
                     previewWrap.visibility = View.VISIBLE
                 } else previewWrap.visibility = View.GONE
             }

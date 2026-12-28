@@ -154,7 +154,7 @@ pub fn run_tool(tool: &str, body: &Value) -> Result<ToolOutput, String> {
             })
         }
         other => Err(format!(
-            "not implemented in Tauri build yet: tool '{other}'"
+            "This tool could not be done on this computer ('{other}'). Update MyDesk Plus and try again."
         )),
     }
 }

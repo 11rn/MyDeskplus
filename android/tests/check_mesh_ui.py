@@ -38,8 +38,8 @@ def check(name, cond):
 
 
 # Version / package / name
-check("versionCode 138", "versionCode 138" in gradle)
-check("versionName 6.11", "versionName '6.11'" in gradle)
+check("versionCode 157", "versionCode 157" in gradle)
+check("versionName 1.0.13", "versionName '1.0.13'" in gradle)
 check("package com.rn.twindesk",
       "applicationId 'com.rn.twindesk'" in gradle)
 check("app name MyDesk Plus", "MyDesk Plus" in strings)
@@ -48,16 +48,15 @@ check("app name MyDesk Plus", "MyDesk Plus" in strings)
 check("topology label removed (v6.06)",
       "Live Topology" not in main)
 check("CPU/GPU/RAM stats where topology was",
-      main.index("macCard.addView(statsHost)")
-      < main.index('node("🖥️"')
+      "n.addView(stats)" in main
       and '"CPU"' in main and '"GPU"' in main
       and '"RAM"' in main
       and "AppState.pcCpu" in main)
-check("link symbol centre", '"🔗"' in main)
+check("link symbol in cards", 'R.drawable.ic_link' in main)
 check("no MESH centre text", "Mesh OK" not in main
       and '"MESH"' not in main)
 check("PC node left of Mac node",
-      main.index('node("🖥️"') < main.index('node("💻"'))
+      main.index('node("pc"') < main.index('node("mac"'))
 check("PC honest offline", '"Not paired"' in main
       and '"Offline"' in main)
 check("no mock PC battery/latency",
@@ -114,12 +113,25 @@ check("E2EE shown in settings", "E2EE ON" in main)
 check("Update from File preserved",
       "Update from File" in main and "pickUpdateFile" in main)
 
-# Bottom nav (rn): Dashboard, Tools, Browser, Settings
-for label in ["Dashboard", "Tools", "Browser", "Settings"]:
-    check(f"bottom nav {label}", f'"{label}"' in nav)
-check("bottom nav order Dashboard<Tools<Browser<Settings",
+# Tab bar (rn, 28 Dec 2026): sirf Dashboard,
+# Tools, Settings ek bar search ke neeche;
+# Browser/AI/Devices/Social/Files tab delete.
+for label in ["Dashboard", "Tools", "Settings"]:
+    check(f"tab bar {label}", f'"{label}"' in nav)
+for dead in ["browser", "ai", "devices", "social",
+             "files"]:
+    check(f"deleted tab absent {dead}",
+          f'"{dead}" to "' not in nav)
+check("tab order Dashboard<Tools<Settings",
       nav.index('"dashboard"') < nav.index('"tools"')
-      < nav.index('"browser"') < nav.index('"settings"'))
+      < nav.index('"settings"'))
+check("tab+search ek bar, bottom nahi",
+      "searchRow" not in main
+      and "searchBoxView) { key ->" in main
+      and "bottomNavHost" not in main)
+check("swipe-nav delete Main+Tools hub",
+      "override fun dispatchTouchEvent" not in main
+      and "override fun dispatchTouchEvent" not in hub)
 check("no separate settings gear (rn)",
       "settingsGearBtn" not in main and '"⚙️"' not in main)
 check("no Mesh Hub / Studio nav labels",
@@ -127,11 +139,15 @@ check("no Mesh Hub / Studio nav labels",
       and "Image Studio" not in nav
       and '"Mesh Hub"' not in main)
 check("nav in MainActivity", "BottomNav.build" in main)
-check("no bottom nav inside PDF Tool (v6.07)",
+check("no tab bar inside PDF Tool (v6.07)",
       "BottomNav.build" not in pdf)
-check("no bottom nav inside Image Tool (v6.07)",
+check("no tab bar inside Image Tool (v6.07)",
       "BottomNav.build" not in img)
-check("nav in Tools hub", "BottomNav.build" in hub)
+check("nav in Tools hub upar, ek hi",
+      "BottomNav.build" in hub
+      and hub.count("BottomNav.build") == 1
+      and hub.index("root.addView(navHost)")
+          < hub.index("root.addView(contentScroll"))
 check("PDF Tool title", '"PDF Tool"' in pdf)
 check("Image Tool title", '"Image Tool"' in img)
 check("Tools hub has PDF + Image options",
@@ -186,10 +202,18 @@ check("PC connect panel same page (v6.06)",
       and "AppState.pcConnected" in main
       and "sendCommandTo" in hubkt)
 
-# v6.05 header: pill cut nahi
-check("conn pill below tagline, no ellipsize on pill",
-      main.index("Phone + Computer + PC, One Desk")
-      < main.index('connPill = label("○ 1 Mac + 1 PC"'))
+# Header (rn, 28 Dec 2026): naam bold, conn pill
+# uske neeche, tagline header se delete, search
+# full width naya naam.
+_header = main[main.index("// Header (rn, 28 Dec 2026"):
+               main.index("val home = buildHome()")]
+check("conn pill below naam, header me tagline nahi",
+      _header.index('label("MyDesk Plus by RN", 14.5f')
+          < _header.index("connPill = label")
+      and "Phone + Computer + PC, One Desk"
+          not in _header
+      and 'hint = "Search file & settings"' in _header
+      and "universalSearchBtn" not in main)
 check("heading font padding", "includeFontPadding = true" in main)
 
 # v6.05 Account real device detail + Connected Devices live
@@ -237,9 +261,10 @@ check("about logo name tagline version updates",
       and '"Check for Updates"' not in main
       and '"Previous Version"' in main
       and "confirmPreviousVersion()" in main)
-check("bottom nav visible on settings, tab highlighted",
-      "bottomNavView?.visibility" not in main
-      and '1 -> "settings"' in main)
+check("tab bar visible on settings, tab highlighted",
+      "tabBarHost?.visibility = chromeVis" in main
+      and '1 -> "settings"' in main
+      and "paintTabBar()" in main)
 
 check("no Mac screen control entry",
       "Mac screen · tap = control" not in main
@@ -251,8 +276,12 @@ check("live stats request every 2s",
       "pollCount % 8 == 0" in main
       and "requestTaskManager()" in main)
 
-check("Wake option removed both tabs (v6.09)",
-      "Wake" not in main and "wakeMac" not in main)
+check("Voice Wake/Wake Phrase rows delete, wake band",
+      'settingRow("🎤", "Voice Wake"' not in main
+      and '"Wake Phrase"' not in main
+      and "private fun wakeEnabled(): Boolean = false"
+          in main
+      and "wakeMac" not in main)
 
 check("Shutdown/Restart removed both tabs (v6.06)",
       "mac_shutdown" not in main and "mac_restart" not in main
@@ -318,8 +347,10 @@ for bad in ["buildBrowser", "WebView", "activePill",
             "Phone Hub", "Horizontal Mesh", "wifiPill",
             "btPill", "tabBtns"]:
     check(f"old design absent: {bad}", bad not in main)
-check("tagline under name",
-      "Phone + Computer + PC, One Desk" in main)
+check("tagline header se delete (Settings/About me hai)",
+      "Phone + Computer + PC, One Desk" in main
+      and "Phone + Computer + PC, One Desk"
+          not in _header)
 check("Send Photo opens Camera/Gallery choice (v6.09)",
       '.setTitle("Send Photo")' in main
       and 'arrayOf("Camera", "Gallery")' in main
@@ -348,6 +379,13 @@ check("connected always green, selected offline red",
       and "AppTheme.dangerBg" in main
       and "mac -> RED" in main
       and "!mac -> RED" in main)
+check("Theme Connected Devices ke upar (rn)",
+      main.index('settingRow("🌙", "Theme"')
+          < main.index('settingRow("🔗", "Connected Devices"'))
+check("Clipboard paragraph delete, Live Activity label delete",
+      "On: clipboard copied on the Mac" not in main
+      and '"● Live Activity"' not in main
+      and "fun openLiveFile()" in main)
 check("settings ends at About, nothing below",
       'label("Other"' not in main
       and 'label("Updates"' not in main
@@ -443,8 +481,10 @@ check("Image preview fixed-size window + crop (v6.09)",
       and "FIT_XY" not in img
       and "imageRect()" in img
       and "CropOverlayView" in img)
-check("no Wake beside Lock/Unlock",
-      "Wake" not in main)
+check("no Voice Wake row, wake hamesha band",
+      'settingRow("🎤", "Voice Wake"' not in main
+      and "private fun wakeEnabled(): Boolean = false"
+          in main)
 check("settings close visible + back to previous (v6.09)",
       '"Close settings"' in main
       and "onBackPressed" in main

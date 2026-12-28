@@ -117,10 +117,9 @@ import kotlin.concurrent.thread
  */
 class BrowserSection(
     private val activity: Activity,
-    private val onHome: () -> Unit = {},
-    // Voice mic (v1.0.9): sunna MainActivity karta hai,
-    // command wapas yahin ke tab/search par lagta hai.
-    private val onVoice: () -> Unit = {}
+    private val onHome: () -> Unit = {}
+    // Voice Control mic delete (rn, 28 Dec 2026):
+    // Browser mein bhi koi voice option nahi hai.
 ) {
     // Browser ke rang browser appearance se: Follow
     // app (default) par app theme jaisa, Dark/Light
@@ -4216,24 +4215,8 @@ class BrowserSection(
             }
         }
         topRow.addView(modeSwitchBtn)
-        // Voice mic (v1.0.9): bolkar search / tab /
-        // screen badlo. Sunna MainActivity karta hai.
-        topRow.addView(Button(activity).apply {
-            text = "\uD83C\uDFA4"; isAllCaps = false
-            textSize = 15f
-            setTextColor(ink)
-            contentDescription =
-                "Voice control — bolkar command do"
-            background = rounded(card2, 12,
-                stroke)
-            minWidth = 0; minimumWidth = 0
-            minHeight = 0; minimumHeight = 0
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            layoutParams =
-                LinearLayout.LayoutParams(-2, -2)
-                    .apply { leftMargin = dp(6) }
-            setOnClickListener { onVoice() }
-        })
+        // Voice Control mic button delete (rn,
+        // 28 Dec 2026) — yahan koi mic nahi hai.
         // Browser ki apni Settings (gear).
         topRow.addView(Button(activity).apply {
             text = "\u2699"; isAllCaps = false

@@ -462,6 +462,18 @@ object UniversalSearch {
     }
 
     private fun copyDone(text: String) = setCopy(text, 100, false)
+
+    /** File wala done (rn, 28 Dec 2026): status box
+     *  mein "<name> (received from/sent to ...)" aur
+     *  tap par wahi local file khulti hai. */
+    private fun copyDoneFile(text: String, name: String,
+                             uri: String,
+                             location: String) {
+        setCopy(text, 100, false)
+        AppState.setLiveFileStatus(text, name, uri,
+            location)
+        AppState.notifyChanged()
+    }
     private fun copyFailed(text: String) = setCopy(text, -1, false)
 
     @Volatile private var pendingCopyId: String = ""
@@ -778,9 +790,14 @@ object UniversalSearch {
                         val cmd = Hub.sendCommandDetailed(
                             ctx, "desktop", "file_ready",
                             JSONObject().put("name", sendName))
-                        if (cmd is Hub.Result.Ok) copyDone(
-                            "Saved to ${deviceLabel("mac")} " +
-                                "Downloads: ${hit.name} ✓")
+                        if (cmd is Hub.Result.Ok)
+                            copyDoneFile(
+                                "${hit.name} (sent to " +
+                                    "${deviceLabel("mac")})",
+                                hit.name,
+                                "file://" + src.path,
+                                src.parent.orEmpty()
+                                    .ifBlank { "this phone" })
                         else copyFailed(
                             "File reached the Mac but the " +
                                 "save message failed: " +
@@ -802,9 +819,12 @@ object UniversalSearch {
                         setCopy("Sending ${hit.name} to " +
                             "${deviceLabel("pc")}… $pct%", pct)
                     }
-                    if (r is Hub.Result.Ok) copyDone(
-                        "Saved to ${deviceLabel("pc")} " +
-                            "Downloads: ${hit.name} ✓")
+                    if (r is Hub.Result.Ok) copyDoneFile(
+                        "${hit.name} (sent to " +
+                            "${deviceLabel("pc")})",
+                        hit.name, "file://" + src.path,
+                        src.parent.orEmpty()
+                            .ifBlank { "this phone" })
                     else copyFailed(
                         "\"${hit.name}\" could not be sent " +
                             "to the PC: " +
@@ -976,9 +996,13 @@ object UniversalSearch {
                             }
                         }
                         clearPending()
-                        if (saved != null) copyDone(
-                            "Saved to Phone Downloads: " +
-                                "$saved ✓")
+                        if (saved != null) copyDoneFile(
+                            "$saved (received from " +
+                                "${deviceLabel(source)})",
+                            saved,
+                            "file:///storage/emulated/0/" +
+                                "Download/" + saved,
+                            "Downloads")
                         else copyFailed(
                             "\"$displayName\" could not be " +
                                 "saved to Phone Downloads.")

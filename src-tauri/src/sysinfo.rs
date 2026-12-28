@@ -100,6 +100,11 @@ pub fn run_capture_input(
     timeout_ms: u64,
 ) -> Option<(String, bool)> {
     let mut cmd = Command::new(file);
+    // rn (28 Dec 2026): PC par PowerShell window kabhi
+    // saamne nahi aayegi — har PowerShell call hidden.
+    if file.to_ascii_lowercase().contains("powershell") {
+        cmd.args(["-WindowStyle", "Hidden"]);
+    }
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -134,6 +139,11 @@ pub fn run_capture_input(
 
 pub fn spawn_detached(file: &str, args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new(file);
+    // rn (28 Dec 2026): PC par PowerShell window kabhi
+    // saamne nahi aayegi — har PowerShell call hidden.
+    if file.to_ascii_lowercase().contains("powershell") {
+        cmd.args(["-WindowStyle", "Hidden"]);
+    }
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -141,7 +151,11 @@ pub fn spawn_detached(file: &str, args: &[&str]) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+        // Explorer ko window chahiye (search Find);
+        // baaki sab hidden (koi console nahi).
+        if !file.to_ascii_lowercase().contains("explorer") {
+            cmd.creation_flags(0x0800_0000);
+        }
     }
     cmd.spawn()
         .map(|_| ())
@@ -410,8 +424,130 @@ pub fn format_bytes(n: u64) -> String {
     }
 }
 
+
+// ------------------------------------------------- Windows stats (ek call)
+// rn (28 Dec 2026): PC bar-bar disconnect ho raha tha aur
+// latency 2021 ms dikhi. Jad: har stats poll par 5-6 alag
+// PowerShell process (CPU/GPU/RAM/disk/battery) chalte the,
+// PC slow pad jaata tha, lite ping bhi der se jawab deta
+// tha aur phone ek fail par disconnected maan leta tha.
+// Ab Windows ke saare stats EK hidden PowerShell call se
+// aate hain aur 8 second cache rehte hain.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Default)]
+struct WinStats {
+    cpu: Option<f64>,
+    gpu: Option<f64>,
+    ram: Option<f64>,
+    disk_used: u64,
+    disk_free: u64,
+    battery: Option<i64>,
+    charging: bool,
+}
+
+#[cfg(target_os = "windows")]
+fn windows_stats() -> WinStats {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, WinStats)>> =
+        Mutex::new(None);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, v)) = &*g {
+            if at.elapsed() < Duration::from_secs(8) {
+                return v.clone();
+            }
+        }
+    }
+    let script = concat!(
+        "$cpu=(Get-CimInstance Win32_Processor | Measure-Object ",
+        "-Property LoadPercentage -Average).Average; ",
+        "$os=Get-CimInstance Win32_OperatingSystem; ",
+        "$ram=if($os.TotalVisibleMemorySize -gt 0)",
+        "{100*(1-$os.FreePhysicalMemory/$os.TotalVisibleMemorySize)}else{-1}; ",
+        "$d=Get-PSDrive -Name $env:SystemDrive.TrimEnd(':'); ",
+        "$b=Get-CimInstance Win32_Battery | Select-Object -First 1; ",
+        "$gpu=-1; try { $s=(Get-Counter ",
+        "'\\GPU Engine(*engtype_3D)\\Utilization Percentage' ",
+        "-ErrorAction Stop).CounterSamples | Measure-Object ",
+        "-Property CookedValue -Sum; if($null -ne $s.Sum){$gpu=$s.Sum} } catch {}; ",
+        "\"$cpu|$gpu|$ram|$($d.Used)|$($d.Free)|",
+        "$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)\""
+    );
+    let mut out = WinStats::default();
+    if let Some(text) = run_capture(
+        "powershell",
+        &["-NoProfile", "-Command", script],
+        12000,
+    ) {
+        let line = text.lines().rev()
+            .find(|l| l.contains('|')).unwrap_or("");
+        let f: Vec<&str> = line.split('|').collect();
+        let num = |i: usize| f.get(i)
+            .and_then(|v| v.trim().parse::<f64>().ok());
+        out.cpu = num(0).filter(|v| *v >= 0.0);
+        out.gpu = num(1).filter(|v| *v >= 0.0)
+            .map(|v| v.clamp(0.0, 100.0));
+        out.ram = num(2).filter(|v| *v >= 0.0);
+        out.disk_used = num(3).unwrap_or(0.0) as u64;
+        out.disk_free = num(4).unwrap_or(0.0) as u64;
+        out.battery = num(5).map(|v| v as i64)
+            .filter(|v| (0..=100).contains(v));
+        let status = num(6).unwrap_or(0.0) as i64;
+        out.charging = [2, 3, 6, 7, 8, 9].contains(&status);
+    }
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((std::time::Instant::now(), out.clone()));
+    }
+    out
+}
+
+/// Battery/storage ke liye cache wala rasta (30s): state
+/// poll / mac_status har baar subprocess na chalaye.
+pub fn battery_info_cached() -> (Option<i64>, bool) {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, (Option<i64>, bool))>> =
+        Mutex::new(None);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, v)) = &*g {
+            if at.elapsed() < Duration::from_secs(30) {
+                return *v;
+            }
+        }
+    }
+    let v = battery_info();
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((std::time::Instant::now(), v));
+    }
+    v
+}
+
+pub fn disk_info_cached() -> (u64, u64, u64) {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, (u64, u64, u64))>> =
+        Mutex::new(None);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, v)) = &*g {
+            if at.elapsed() < Duration::from_secs(30) {
+                return *v;
+            }
+        }
+    }
+    let v = disk_info();
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((std::time::Instant::now(), v));
+    }
+    v
+}
+
 /// (used, total, free) bytes of the home volume; zeros if unmeasurable.
 pub fn disk_info() -> (u64, u64, u64) {
+    #[cfg(target_os = "windows")]
+    {
+        let s = windows_stats();
+        if s.disk_used + s.disk_free > 0 {
+            return (s.disk_used, s.disk_used + s.disk_free, s.disk_free);
+        }
+        return (0, 0, 0);
+    }
     #[cfg(not(target_os = "windows"))]
     {
         let home = home_dir();
@@ -454,6 +590,13 @@ pub fn disk_info() -> (u64, u64, u64) {
 }
 
 pub fn battery_info() -> (Option<i64>, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        // Desktop PC par battery na ho to None = dash,
+        // storage phir bhi dikhega (rn: dono gayab the).
+        let s = windows_stats();
+        return (s.battery, s.charging);
+    }
     #[cfg(target_os = "macos")]
     {
         if let Some(text) = run_capture("pmset", &["-g", "batt"], 4000) {
@@ -516,6 +659,10 @@ fn pct_or_minus1(v: Option<f64>) -> i64 {
 }
 
 fn cpu_percent() -> Option<f64> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_stats().cpu;
+    }
     #[cfg(target_os = "macos")]
     {
         // Two samples: the first is a since-boot average, the second
@@ -583,6 +730,10 @@ fn cpu_percent() -> Option<f64> {
 }
 
 fn gpu_percent() -> Option<f64> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_stats().gpu;
+    }
     #[cfg(target_os = "macos")]
     {
         // rn (27 Dec 2026): GPU "-" dikh raha tha. Apple
@@ -597,15 +748,28 @@ fn gpu_percent() -> Option<f64> {
                 &["-r", "-d", "1", "-w", "0", "-c", class],
                 8000,
             ) else { continue };
-            for line in text.lines() {
-                if line.contains("Device Utilization %")
-                    || line.contains("GPU Activity(%)")
-                    || line.contains("\"Utilization %\"")
-                {
-                    if let Some(v) = line.rsplit('=').next() {
-                        let v = v.trim().trim_end_matches(',')
-                            .trim();
-                        if let Ok(n) = v.parse::<f64>() {
+            // rn (28 Dec 2026): GPU phir "-" dikha.
+            // PerformanceStatistics ek hi line me poora
+            // dict hota hai: {"Device Utilization %"=12,
+            // "Renderer Utilization %"=...} — line ke
+            // aakhri '=' ka number GPU ka nahi hota tha,
+            // parse fail = dash. Ab key ke theek baad
+            // wala number padho.
+            for key in ["Device Utilization %",
+                        "GPU Activity(%)",
+                        "\"Utilization %\"",
+                        "Renderer Utilization %"] {
+                if let Some(at) = text.find(key) {
+                    let rest = &text[at + key.len()..];
+                    if let Some(eq) = rest.find('=') {
+                        let digits: String = rest[eq + 1..]
+                            .trim_start()
+                            .chars()
+                            .take_while(|c| {
+                                c.is_ascii_digit() || *c == '.'
+                            })
+                            .collect();
+                        if let Ok(n) = digits.parse::<f64>() {
                             return Some(n.clamp(0.0, 100.0));
                         }
                     }
@@ -643,6 +807,10 @@ fn gpu_percent() -> Option<f64> {
 }
 
 fn ram_percent() -> Option<f64> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_stats().ram;
+    }
     #[cfg(target_os = "macos")]
     {
         if let Some(text) = run_capture("vm_stat", &[], 5000) {
@@ -819,8 +987,8 @@ fn app_name_from_comm(comm: &str) -> String {
 /// Task Manager payload: real CPU/GPU/RAM/disk %, `-1` when a value
 /// cannot be measured on this machine (UI shows a dash).
 pub fn task_manager(now_ms: u64) -> Value {
-    let (used, total, _free) = disk_info();
-    let (battery, charging) = battery_info();
+    let (used, total, _free) = disk_info_cached();
+    let (battery, charging) = battery_info_cached();
     let disk = if total > 0 {
         Some(used as f64 / total as f64 * 100.0)
     } else {
@@ -835,6 +1003,13 @@ pub fn task_manager(now_ms: u64) -> Value {
         // ke liye asal value; na mile to null/0 = dash.
         "battery": battery,
         "charging": charging,
+        // rn (28 Dec 2026): phone card storage string
+        // padhta hai; sirf used/total bhejne se storage
+        // gayab rehta tha. Dono roop bhejo.
+        "storage": if total > 0 {
+            format!("{} of {}", format_bytes(used),
+                    format_bytes(total))
+        } else { String::new() },
         "storage_used": used,
         "storage_total": total,
         "processes": running_apps(),
@@ -847,7 +1022,8 @@ pub fn task_manager(now_ms: u64) -> Value {
 /// (halka). `-1` = is machine par value nahi mili, UI dash
 /// dikhayega — fake number kabhi nahi.
 pub fn local_stats(now_ms: u64) -> Value {
-    let (used, total, _free) = disk_info();
+    let (used, total, _free) = disk_info_cached();
+    let (battery, charging) = battery_info_cached();
     let disk = if total > 0 {
         Some(used as f64 / total as f64 * 100.0)
     } else {
@@ -858,6 +1034,14 @@ pub fn local_stats(now_ms: u64) -> Value {
         "gpu": pct_or_minus1(gpu_percent()),
         "ram": pct_or_minus1(ram_percent()),
         "disk": pct_or_minus1(disk),
+        "battery": battery,
+        "charging": charging,
+        "storage": if total > 0 {
+            format!("{} of {}", format_bytes(used),
+                    format_bytes(total))
+        } else { String::new() },
+        "storage_used": used,
+        "storage_total": total,
         "at": now_ms,
     })
 }
@@ -991,7 +1175,8 @@ pub fn reveal_file(path: &Path) -> Result<(), String> {
     {
         spawn_detached(
             "explorer.exe",
-            &[&format!("/select,{}", path.to_string_lossy())],
+            &[&format!("/select,\"{}\"",
+                       path.to_string_lossy())],
         )
     }
     #[cfg(target_os = "linux")]

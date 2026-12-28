@@ -1081,10 +1081,17 @@ async fn browser_video_download(
         .unwrap_or_else(|| name.clone());
     let folder = dir.clone();
     std::thread::spawn(move || {
-        let ok = std::process::Command::new("curl")
+        let mut curl_cmd = std::process::Command::new("curl");
+        curl_cmd
             .args(["-L", "--fail", "--silent", "-o"])
             .arg(&dest)
-            .arg(&url)
+            .arg(&url);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            curl_cmd.creation_flags(0x0800_0000);
+        }
+        let ok = curl_cmd
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
@@ -1152,9 +1159,13 @@ async fn browser_screenshot(
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", "ms-screenclip:"])
-            .spawn()
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", "ms-screenclip:"]);
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn()
             .map_err(|e| {
                 format!("Snipping Tool could not open: {e}")
             })?;

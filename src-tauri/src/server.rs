@@ -24,6 +24,9 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
+
+static LAST_DESKTOP_RESULT: Mutex<Option<(String, bool, String)>> =
+    Mutex::new(None);
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const PORT: u16 = 8765;
@@ -949,6 +952,13 @@ impl Inner {
     }
 
     fn report_desktop_result(&mut self, action: &str, ok: bool, message: &str, value: Value) {
+        // Peer (dusra computer) command ka result bhi
+        // yahin se milega (rn, 28 Dec 2026: Mac se PC
+        // controls + Shutdown PC).
+        if let Ok(mut slot) = LAST_DESKTOP_RESULT.lock() {
+            *slot = Some((action.to_string(), ok,
+                          message.to_string()));
+        }
         self.add_command(
             "phone",
             "desktop_result",
@@ -1869,6 +1879,12 @@ fn route(state: &Arc<ServerState>, req: &Request, body: &mut BodyReader) -> Resp
     if p == "/api/file-reveal" && method == "POST" {
         return handle_peer_file_reveal(state, req, body);
     }
+    // Peer controls (rn, 28 Dec 2026): dusra computer
+    // is machine ko Lock/Mute/Volume/Wi-Fi/Bluetooth/
+    // Shutdown/Restart bheje — encrypted, paired only.
+    if p == "/api/peer-command" && method == "POST" {
+        return handle_peer_command(state, req, body);
+    }
     // Notes sync peer side: dusra desktop apne notes bheje,
     // yahan merge hokar merged list wapas jaye (two-way).
     if p == "/api/notes-sync" && method == "POST" {
@@ -2702,6 +2718,20 @@ fn voice_helper_command(phrase: &str)
 fn voice_start(state: &Arc<ServerState>, wake: bool,
     phrase_raw: &str) -> Response
 {
+    // rn (28 Dec 2026): Voice Control / Voice Wake /
+    // Wake Phrase teeno device se delete. Helper
+    // (PC par PowerShell) kabhi start nahi hoga.
+    let _ = (wake, phrase_raw);
+    voice_stop(state);
+    {
+        let mut inner = state.lock();
+        inner.settings.insert(
+            "voiceWakeOn".to_string(), json!(false));
+        inner.save_settings();
+    }
+    return err_json(400,
+        "Voice control has been removed from MyDesk Plus.");
+    #[allow(unreachable_code)]
     let phrase = voice_sanitize_phrase(phrase_raw);
     voice_stop(state);
     let Some(mut cmd) = voice_helper_command(&phrase)
@@ -4270,10 +4300,38 @@ fn hub_route(
                     if now.saturating_sub(last) > 5_000 {
                         LAST_MAC_STATUS.store(now,
                             std::sync::atomic::Ordering::Relaxed);
+                        // rn (28 Dec 2026): pehle sirf
+                        // naam/version jaata tha, isliye
+                        // phone par Mac/PC battery aur
+                        // storage kabhi dikhte hi nahi the.
+                        // Ab poora live status (cache se,
+                        // bhaari subprocess poll par nahi).
+                        let stats = local_stats_cached(true);
                         let _ = queue_command(state, "mac_status",
                             json!({
                                 "name": sysinfo::hostname(),
                                 "appVersion": app_version(),
+                                "platform": own_platform(),
+                                "cpu": stats.get("cpu").cloned()
+                                    .unwrap_or(json!(-1)),
+                                "gpu": stats.get("gpu").cloned()
+                                    .unwrap_or(json!(-1)),
+                                "ram": stats.get("ram").cloned()
+                                    .unwrap_or(json!(-1)),
+                                "disk": stats.get("disk").cloned()
+                                    .unwrap_or(json!(-1)),
+                                "battery": stats.get("battery")
+                                    .cloned().unwrap_or(Value::Null),
+                                "charging": stats.get("charging")
+                                    .cloned().unwrap_or(json!(false)),
+                                "storage": stats.get("storage")
+                                    .cloned().unwrap_or(json!("")),
+                                "storage_used": stats
+                                    .get("storage_used").cloned()
+                                    .unwrap_or(json!(0)),
+                                "storage_total": stats
+                                    .get("storage_total").cloned()
+                                    .unwrap_or(json!(0)),
                             }), "phone");
                     }
                 }
@@ -5072,6 +5130,88 @@ fn peer_enc_response(state: &ServerState, payload: Value)
     }
 }
 
+
+const PEER_COMMANDS: &[&str] = &[
+    "lock", "mac_lock", "mac_unlock", "mac_sleep",
+    "mac_mute", "mac_volume", "mac_wifi", "mac_bluetooth",
+    "mac_brightness", "mac_media_play", "mac_media_pause",
+    "mac_media_toggle", "mac_media_next", "mac_media_prev",
+    "mac_shutdown", "pc_shutdown", "shutdown",
+    "mac_restart", "pc_restart", "restart",
+    "dnd_toggle", "dnd_set", "ring_computer",
+];
+
+fn handle_peer_command(
+    state: &Arc<ServerState>,
+    req: &Request,
+    body: &mut BodyReader,
+) -> Response {
+    if !peer_authorized(state, req) {
+        drain_body(body);
+        return err_json(403, "Connection not allowed");
+    }
+    let raw = match read_json_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(d) = peer_payload(state, &raw) else {
+        return err_json(403, "Encrypted request could not be read — reconnect the devices and update MyDesk Plus on both.");
+    };
+    let action = d.get("action").and_then(|a| a.as_str())
+        .unwrap_or("").to_string();
+    if !PEER_COMMANDS.contains(&action.as_str()) {
+        return peer_enc_response(state, json!({
+            "ok": false,
+            "message": "This control is not available on this computer.",
+        }));
+    }
+    let data = d.get("data").cloned().unwrap_or_else(|| json!({}));
+    if let Ok(mut slot) = LAST_DESKTOP_RESULT.lock() {
+        *slot = None;
+    }
+    execute_desktop_command(state, &json!({
+        "action": action, "data": data,
+        "ts": now_ms() / 1000,
+    }));
+    let (ok, message) = LAST_DESKTOP_RESULT.lock().ok()
+        .and_then(|slot| slot.clone())
+        .map(|(_, ok, msg)| (ok, msg))
+        .unwrap_or((true, "Done ✓".to_string()));
+    peer_enc_response(state, json!({
+        "ok": ok, "message": message,
+    }))
+}
+
+fn send_peer_command(
+    state: &Arc<ServerState>,
+    action: &str,
+    data: Value,
+) -> Result<Value, String> {
+    let (token, mut candidates, port) = peer_candidates(state);
+    if candidates.is_empty() {
+        candidates = connect_candidates(state, "pc", "");
+    }
+    if candidates.is_empty() {
+        return Err(format!(
+            "{} is not connected — keep MyDesk Plus open on it on the same Wi-Fi, then try again.",
+            peer_label()));
+    }
+    let mut last_err = String::new();
+    for ip in &candidates {
+        match peer_enc_call(
+            state, ip, port, "/api/peer-command",
+            &json!({ "action": action, "data": data }),
+            Duration::from_secs(15), &token,
+        ) {
+            Ok(value) => return Ok(value),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!(
+        "{} did not answer ({last_err}). Update MyDesk Plus on both computers and try again.",
+        peer_label()))
+}
+
 /// POST /api/file-search {query} — dusra desktop is machine
 /// ke Downloads/Documents/Desktop me dhundhe (seema wahi).
 fn handle_peer_file_search(
@@ -5134,7 +5274,11 @@ fn reveal_local_path(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let select = format!("/select,{shown}");
+        // rn (28 Dec 2026): Search Find se file ki
+        // jagah nahi khulti thi. Space wale path par
+        // Explorer ko /select,"path" chahiye; bina
+        // quote ke woh folder hi nahi kholta tha.
+        let select = format!("/select,\"{shown}\"");
         sysinfo::spawn_detached("explorer.exe", &[&select])
             .map_err(|e| {
                 format!("Explorer could not open: {e}")
@@ -6118,21 +6262,81 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
         // lekin yahan handler hi nahi tha, command
         // "not implemented" me gir jata tha.
         "mac_volume" => {
-            let vol = data
-                .get("volume")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(-1);
-            let (ok, message) = set_computer_volume(vol);
+            let (ok, message) =
+                if let Some(delta) = data.get("delta")
+                    .and_then(|v| v.as_i64()) {
+                    change_computer_volume(delta)
+                } else {
+                    let vol = data.get("volume")
+                        .or_else(|| data.get("percent"))
+                        .or_else(|| data.get("value"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(-1);
+                    set_computer_volume(vol)
+                };
             let mut inner = state.lock();
             inner.report_desktop_result(action, ok, &message, Value::Null);
             drop(inner);
             state.notify();
         }
         "mac_bluetooth" => {
-            let on = data.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            let on = if data.get("toggle")
+                .and_then(|v| v.as_bool()).unwrap_or(false) {
+                // Toggle: pehle asal state padho (Mac
+                // blueutil -p), na mile to ON maano.
+                #[cfg(target_os = "macos")]
+                {
+                    let cur = sysinfo::run_capture(
+                        "blueutil", &["-p"], 3000)
+                        .map(|s| s.trim() == "1")
+                        .unwrap_or(false);
+                    !cur
+                }
+                #[cfg(not(target_os = "macos"))]
+                { true }
+            } else {
+                data.get("on").and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            };
             let (ok, message) = set_computer_bluetooth(on);
             let mut inner = state.lock();
             inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        // rn (28 Dec 2026): Mute/Wi-Fi phone se aate the
+        // lekin handler nahi tha — ab asal handler, fail
+        // par saaf error, jhoothi success kabhi nahi.
+        // Unlock phone se surakshit tareeke se mumkin
+        // nahi hai (Mac/Windows password maangte hain),
+        // isliye imaandaar message hi jayega.
+        "mac_mute" => {
+            let muted = data
+                .get("muted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let (ok, message) = set_computer_mute(muted);
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_wifi" => {
+            let on = data.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            let (ok, message) = set_computer_wifi(on);
+            let mut inner = state.lock();
+            inner.report_desktop_result(action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_unlock" => {
+            let mut inner = state.lock();
+            inner.report_desktop_result(
+                action,
+                false,
+                "Unlock from the phone is not possible —                  unlock this computer on the computer itself.",
+                Value::Null,
+            );
             drop(inner);
             state.notify();
         }
@@ -6421,10 +6625,110 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
                 "",
             );
         }
+        // rn (28 Dec 2026): Shutdown PC phone aur Mac
+        // dono se. Pehle result wapas bhejo, phir 5
+        // second me shutdown — warna phone ko pata hi
+        // nahi chalega ki command lagi. Restart bhi.
+        "mac_shutdown" | "pc_shutdown" | "shutdown"
+        | "mac_restart" | "pc_restart" | "restart" => {
+            let restart = action.contains("restart");
+            let (ok, message) = shutdown_computer(restart);
+            let mut inner = state.lock();
+            inner.report_desktop_result(
+                action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_brightness" => {
+            let level = data.get("brightness")
+                .or_else(|| data.get("level"))
+                .or_else(|| data.get("value"))
+                .and_then(|v| v.as_i64()).unwrap_or(-1);
+            let (ok, message) = set_computer_brightness(level);
+            let mut inner = state.lock();
+            inner.report_desktop_result(
+                action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        "mac_media_play" | "mac_media_pause"
+        | "mac_media_toggle" | "mac_media_next"
+        | "mac_media_prev" | "mac_media_previous" => {
+            let key = action.trim_start_matches("mac_media_");
+            let (ok, message) = send_media_key(key);
+            let mut inner = state.lock();
+            inner.report_desktop_result(
+                action, ok, &message, Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        // Phone se Mac/PC screen control (second
+        // monitor touch): click/move/scroll/text/key.
+        "mac_input" => {
+            let (ok, message) = handle_mac_input(&data);
+            if !ok {
+                let mut inner = state.lock();
+                inner.report_desktop_result(
+                    action, false, &message, Value::Null);
+                drop(inner);
+                state.notify();
+            }
+        }
+        // Phone second-monitor view khole/band kare:
+        // frame /api/mac-screen se jaata hai, yahan
+        // sirf haalat pakki karo taaki "not
+        // implemented" kabhi na aaye.
+        "mac_screen_start" | "mac_screen_stop" => {
+            let on = action == "mac_screen_start";
+            let mut inner = state.lock();
+            inner.second_monitor["active"] = json!(on);
+            inner.second_monitor["state"] =
+                json!(if on { "active" } else { "stopped" });
+            inner.second_monitor["at"] = json!(now_ms());
+            inner.report_desktop_result(
+                action, true,
+                if on { "Screen sharing is on ✓" }
+                else { "Screen sharing is off ✓" },
+                Value::Null);
+            drop(inner);
+            state.notify();
+        }
+        // Do Not Disturb sync phone se: MyDesk
+        // notifications is computer par band/chalu.
+        // System Focus/DND OS permission bina nahi
+        // badalta — message me saaf likha hai.
+        "dnd_state" | "dnd_set" | "dnd_toggle"
+        | "set_dnd" | "do_not_disturb" | "dnd_sync" => {
+            let on = data.get("on")
+                .or_else(|| data.get("enabled"))
+                .or_else(|| data.get("dnd"))
+                .or_else(|| data.get("value"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(action == "dnd_toggle");
+            let mut inner = state.lock();
+            inner.settings.insert(
+                "notificationsOn".to_string(), json!(!on));
+            inner.save_settings();
+            inner.report_desktop_result(
+                action, true,
+                if on {
+                    "Do Not Disturb is on for MyDesk \
+                     notifications on this computer ✓"
+                } else {
+                    "Do Not Disturb is off on this \
+                     computer ✓"
+                },
+                Value::Null);
+            drop(inner);
+            state.notify();
+        }
         _ => {
-            // Not ported yet (second monitor, Mac screen control,
-            // media/volume/brightness keys, ...): tell the phone
-            // honestly instead of silently dropping it.
+            // rn (28 Dec 2026): "not implemented in
+            // Tauri build yet" kai feature me aata tha.
+            // Upar ke saare asal handler lag gaye hain;
+            // jo action phir bhi yahan aaye uske liye
+            // imaandaar saaf message, jhoothi success
+            // kabhi nahi.
             let mut inner = state.lock();
             inner.log_line(format!(
                 "Desktop command '{action}' is {NOT_IMPLEMENTED}"
@@ -6432,7 +6736,9 @@ fn execute_desktop_command(state: &Arc<ServerState>, cmd: &Value) {
             inner.report_desktop_result(
                 action,
                 false,
-                &format!("This action is {NOT_IMPLEMENTED}"),
+                "This action could not be done on this \
+                 computer. Update MyDesk Plus on both \
+                 devices and try again.",
                 Value::Null,
             );
             drop(inner);
@@ -6532,7 +6838,385 @@ fn sleep_computer() -> (bool, String) {
     }
 }
 
+
+/// Shutdown/restart (rn, 28 Dec 2026): phone aur dusre
+/// computer dono se. 5 second ki deri taaki result
+/// pehle wapas pahunch jaye aur user ko band hone ka
+/// pata chale. Windows: shutdown.exe hidden; Mac:
+/// System Events; Linux: systemctl.
+fn shutdown_computer(restart: bool) -> (bool, String) {
+    #[cfg(target_os = "windows")]
+    {
+        let flag = if restart { "/r" } else { "/s" };
+        match sysinfo::spawn_detached(
+            "shutdown.exe",
+            &[flag, "/t", "5", "/c",
+              "MyDesk Plus: shutting down in 5 seconds"],
+        ) {
+            Ok(()) => (true, if restart {
+                "PC is restarting in 5 seconds ✓".to_string()
+            } else {
+                "PC is shutting down in 5 seconds ✓".to_string()
+            }),
+            Err(e) => (false, format!(
+                "PC could not shut down from MyDesk: {e}")),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = if restart {
+            "tell application \"System Events\" to restart"
+        } else {
+            "tell application \"System Events\" to shut down"
+        };
+        // Result pehle jaaye isliye 5s baad chalao.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = sysinfo::run_capture(
+                "osascript", &["-e", script], 10000);
+        });
+        (true, if restart {
+            "Mac is restarting in 5 seconds ✓".to_string()
+        } else {
+            "Mac is shutting down in 5 seconds ✓".to_string()
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let verb = if restart { "reboot" } else { "poweroff" };
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = sysinfo::run_capture(
+                "systemctl", &[verb], 10000);
+        });
+        (true, if restart {
+            "Computer is restarting in 5 seconds ✓".to_string()
+        } else {
+            "Computer is shutting down in 5 seconds ✓"
+                .to_string()
+        })
+    }
+}
+
+fn set_computer_brightness(level: i64) -> (bool, String) {
+    if !(0..=100).contains(&level) {
+        return (false,
+            "Brightness must be between 0 and 100".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "(Get-WmiObject -Namespace root/WMI \
+             -Class WmiMonitorBrightnessMethods).\
+             WmiSetBrightness(1,{level})");
+        match sysinfo::run_capture_input(
+            "powershell", &["-NoProfile", "-Command", &script],
+            None, 8000,
+        ) {
+            Some((_, true)) => (true,
+                format!("PC brightness {level}% ✓")),
+            _ => (false,
+                "PC brightness could not be changed — \
+                 this PC's display may not support it."
+                    .to_string()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Mac par seedha brightness API nahi; F1/F2
+        // brightness keys (key code 145/144) steps me.
+        // 16 step = poori range; pehle sabse kam, phir
+        // level ke hisaab se upar.
+        let steps = (level * 16 / 100) as usize;
+        let mut script = String::from(
+            "tell application \"System Events\"\n");
+        for _ in 0..16 {
+            script.push_str("key code 145\n");
+        }
+        for _ in 0..steps {
+            script.push_str("key code 144\n");
+        }
+        script.push_str("end tell");
+        match sysinfo::run_capture_input(
+            "osascript", &["-e", &script], None, 8000,
+        ) {
+            Some((_, true)) => (true,
+                format!("Mac brightness about {level}% ✓")),
+            _ => (false,
+                "Mac brightness could not be changed — \
+                 allow MyDesk Plus in System Settings > \
+                 Privacy & Security > Accessibility."
+                    .to_string()),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let arg = format!("{level}%");
+        match sysinfo::run_capture_input(
+            "brightnessctl", &["set", &arg], None, 5000,
+        ) {
+            Some((_, true)) => (true,
+                format!("Brightness {level}% ✓")),
+            _ => (false,
+                "Brightness could not be changed on this \
+                 computer.".to_string()),
+        }
+    }
+}
+
+fn send_media_key(key: &str) -> (bool, String) {
+    let (label, mac_code, win_vk) = match key {
+        "play" | "pause" | "toggle" =>
+            ("Play/Pause", 100, 0xB3),
+        "next" => ("Next track", 101, 0xB0),
+        "prev" | "previous" => ("Previous track", 98, 0xB1),
+        _ => return (false,
+            format!("Unknown media command: {key}")),
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = win_vk;
+        let script = format!(
+            "tell application \"System Events\" to key code {mac_code}");
+        match sysinfo::run_capture_input(
+            "osascript", &["-e", &script], None, 5000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (false, format!(
+                "{label} could not be sent — allow \
+                 MyDesk Plus in Accessibility settings.")),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = mac_code;
+        let script = format!(
+            "Add-Type -TypeDefinition 'using System; \
+             using System.Runtime.InteropServices; \
+             public class K {{ [DllImport(\"user32.dll\")] \
+             public static extern void keybd_event(byte b, \
+             byte s, uint f, UIntPtr e); }}'; \
+             [K]::keybd_event({win_vk},0,0,[UIntPtr]::Zero); \
+             [K]::keybd_event({win_vk},0,2,[UIntPtr]::Zero)");
+        match sysinfo::run_capture_input(
+            "powershell", &["-NoProfile", "-Command", &script],
+            None, 8000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (false, format!("{label} could not be sent on this PC.")),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (mac_code, win_vk);
+        let arg = match key {
+            "next" => "next",
+            "prev" | "previous" => "previous",
+            _ => "play-pause",
+        };
+        match sysinfo::run_capture_input(
+            "playerctl", &[arg], None, 5000,
+        ) {
+            Some((_, true)) => (true, format!("{label} ✓")),
+            _ => (false, format!("{label} could not be sent.")),
+        }
+    }
+}
+
+/// Phone touch -> is computer ka mouse/keyboard.
+/// x/y screen ke fraction (0..1) hain.
+fn handle_mac_input(data: &Value) -> (bool, String) {
+    let kind = data.get("type").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let x = data.get("x").and_then(|v| v.as_f64())
+        .unwrap_or(0.0).clamp(0.0, 1.0);
+    let y = data.get("y").and_then(|v| v.as_f64())
+        .unwrap_or(0.0).clamp(0.0, 1.0);
+    let dx = data.get("dx").and_then(|v| v.as_i64()).unwrap_or(0);
+    let dy = data.get("dy").and_then(|v| v.as_i64()).unwrap_or(0);
+    let text = data.get("text").and_then(|v| v.as_str())
+        .unwrap_or("").chars().take(500).collect::<String>();
+    let key = data.get("key").and_then(|v| v.as_str())
+        .unwrap_or("").to_string();
+    #[cfg(target_os = "macos")]
+    {
+        // Screen size Finder desktop bounds se.
+        let bounds = sysinfo::run_capture(
+            "osascript",
+            &["-e", "tell application \"Finder\" to get \
+                      bounds of window of desktop"],
+            5000,
+        ).unwrap_or_default();
+        let nums: Vec<f64> = bounds
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        let (w, h) = if nums.len() >= 4 {
+            (nums[2], nums[3])
+        } else { (1440.0, 900.0) };
+        let px = (x * w) as i64;
+        let py = (y * h) as i64;
+        let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = match kind {
+            "click" => format!(
+                "tell application \"System Events\" to \
+                 click at {{{px}, {py}}}"),
+            "right_click" => format!(
+                "tell application \"System Events\" to \
+                 right click at {{{px}, {py}}}"),
+            "move" | "drag_move" | "drag_start" | "drag_end" =>
+                format!(
+                    "tell application \"System Events\" to \
+                     set position of mouse to {{{px}, {py}}}"),
+            "scroll" => format!(
+                "tell application \"System Events\" to \
+                 scroll at {{{px}, {py}}} by {{{}, {}}}",
+                -dx / 10, -dy / 10),
+            "text" => format!(
+                "tell application \"System Events\" to \
+                 keystroke \"{esc}\""),
+            "key" => {
+                let code = match key.as_str() {
+                    "enter" => 36, "backspace" => 51,
+                    "escape" | "esc" => 53, "tab" => 48,
+                    "space" => 49, _ => 0,
+                };
+                if code == 0 {
+                    return (false, format!("Unknown key: {key}"));
+                }
+                format!(
+                    "tell application \"System Events\" to \
+                     key code {code}")
+            }
+            _ => return (false,
+                format!("Unknown screen control: {kind}")),
+        };
+        match sysinfo::run_capture_input(
+            "osascript", &["-e", &script], None, 5000,
+        ) {
+            Some((_, true)) => (true, String::new()),
+            _ => (false,
+                "Screen control could not reach this Mac — \
+                 allow MyDesk Plus in System Settings > \
+                 Privacy & Security > Accessibility."
+                    .to_string()),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let esc = text.replace('\'', "''")
+            .replace('{', "{{").replace('}', "}}")
+            .replace('+', "{+}").replace('^', "{^}")
+            .replace('%', "{%}").replace('~', "{~}")
+            .replace('(', "{(}").replace(')', "{)}");
+        let head = "Add-Type -AssemblyName System.Windows.Forms; \
+            Add-Type -TypeDefinition 'using System; \
+            using System.Runtime.InteropServices; \
+            public class M { [DllImport(\"user32.dll\")] \
+            public static extern bool SetCursorPos(int x,int y); \
+            [DllImport(\"user32.dll\")] public static extern \
+            void mouse_event(uint f,int x,int y,int d,UIntPtr e); }'; \
+            $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; ";
+        let pos = format!(
+            "[M]::SetCursorPos([int]($s.Width*{x}),[int]($s.Height*{y})); ");
+        let script = match kind {
+            "click" => format!(
+                "{head}{pos}[M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); \
+                 [M]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"),
+            "right_click" => format!(
+                "{head}{pos}[M]::mouse_event(8,0,0,0,[UIntPtr]::Zero); \
+                 [M]::mouse_event(16,0,0,0,[UIntPtr]::Zero)"),
+            "move" | "drag_move" => format!("{head}{pos}"),
+            "drag_start" => format!(
+                "{head}{pos}[M]::mouse_event(2,0,0,0,[UIntPtr]::Zero)"),
+            "drag_end" => format!(
+                "{head}{pos}[M]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"),
+            "scroll" => format!(
+                "{head}{pos}[M]::mouse_event(2048,0,0,{},[UIntPtr]::Zero)",
+                -dy * 4),
+            "text" => format!(
+                "{head}[System.Windows.Forms.SendKeys]::SendWait('{esc}')"),
+            "key" => {
+                let k = match key.as_str() {
+                    "enter" => "{ENTER}",
+                    "backspace" => "{BACKSPACE}",
+                    "escape" | "esc" => "{ESC}",
+                    "tab" => "{TAB}", "space" => " ",
+                    _ => return (false,
+                        format!("Unknown key: {key}")),
+                };
+                format!(
+                    "{head}[System.Windows.Forms.SendKeys]::SendWait('{k}')")
+            }
+            _ => return (false,
+                format!("Unknown screen control: {kind}")),
+        };
+        match sysinfo::run_capture_input(
+            "powershell", &["-NoProfile", "-Command", &script],
+            None, 8000,
+        ) {
+            Some((_, true)) => (true, String::new()),
+            _ => (false,
+                "Screen control could not reach this PC."
+                    .to_string()),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (x, y, dx, dy, text, key);
+        (false,
+         "Screen control is not available on this computer."
+            .to_string())
+    }
+}
+
 /// Android se Mac/PC volume (rn, 27 Dec 2026).
+fn change_computer_volume(delta: i64) -> (bool, String) {
+    let delta = delta.clamp(-50, 50);
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "set volume output volume ((output volume of (get volume settings)) + {delta})");
+        match sysinfo::run_capture_input(
+            "osascript", &["-e", &script], None, 5000) {
+            Some((_, true)) => (true,
+                format!("Volume {} ✓",
+                    if delta >= 0 { "up" } else { "down" })),
+            _ => (false,
+                "Volume could not be changed".to_string()),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let vk = if delta >= 0 { 0xAF } else { 0xAE };
+        let steps = ((delta.abs() + 1) / 2).max(1);
+        let script = format!(
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K {{ [DllImport(\"user32.dll\")] public static extern void keybd_event(byte b, byte s, uint f, UIntPtr e); }}'; 1..{steps} | ForEach-Object {{ [K]::keybd_event({vk},0,0,[UIntPtr]::Zero); [K]::keybd_event({vk},0,2,[UIntPtr]::Zero) }}");
+        match sysinfo::run_capture_input(
+            "powershell", &["-NoProfile", "-Command", &script],
+            None, 8000) {
+            Some((_, true)) => (true,
+                format!("PC volume {} ✓",
+                    if delta >= 0 { "up" } else { "down" })),
+            _ => (false,
+                "PC volume could not be changed".to_string()),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let arg = format!("{}%{}", delta.abs(),
+            if delta >= 0 { "+" } else { "-" });
+        match sysinfo::run_capture_input(
+            "pactl",
+            &["set-sink-volume", "@DEFAULT_SINK@", &arg],
+            None, 5000) {
+            Some((_, true)) => (true, "Volume ✓".to_string()),
+            _ => (false,
+                "Volume could not be changed".to_string()),
+        }
+    }
+}
+
 fn set_computer_volume(vol: i64) -> (bool, String) {
     if !(0..=100).contains(&vol) {
         return (false, "Volume must be between 0 and 100".to_string());
@@ -6670,6 +7354,169 @@ fn set_computer_bluetooth(on: bool) -> (bool, String) {
             );
         }
         (false, "Bluetooth could not be switched".to_string())
+    }
+}
+
+/// Android se Mac/PC mute/unmute (rn, 28 Dec 2026).
+fn set_computer_mute(muted: bool) -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "set volume output muted {}",
+            if muted { "true" } else { "false" }
+        );
+        if sysinfo::run_capture("osascript", &["-e", &script], 5000).is_some() {
+            return (
+                true,
+                format!(
+                    "MacBook {} ✓",
+                    if muted { "muted" } else { "unmuted" }
+                ),
+            );
+        }
+        (false, "MacBook mute could not be changed".to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // PowerShell + Core Audio COM SetMute (vtable
+        // mein SetMasterVolumeLevelScalar ke baad ke
+        // placeholder gin kar). Fail ho to saaf error.
+        let script = format!(
+            "$m={}; Add-Type -TypeDefinition 'using System.Runtime.InteropServices; \
+             [Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IAudioEndpointVolume {{ int a();int b();int c();int d(); \
+             int e(float f,System.Guid g);int f2(out float x);int g2(out float x); \
+             int h(int c,float f,System.Guid g);int i(int c,float f,System.Guid g); \
+             int j(int c,out float x);int k(int c,out float x); \
+             int SetMute([MarshalAs(UnmanagedType.Bool)] bool m,System.Guid g); }} \
+             [Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IMMDeviceEnumerator {{ int EnumAudioEndpoints(int a,int b,out object c); \
+             int GetDefaultAudioEndpoint(int a,int b,out IMMDevice c); }} \
+             [Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] \
+             interface IMMDevice {{ int Activate(ref System.Guid a,int b,System.IntPtr c, \
+             [MarshalAs(UnmanagedType.IUnknown)] out object d); }} \
+             [ComImport,Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumerator {{}} \
+             public class Mute {{ public static void Set(bool m) {{ var e=(IMMDeviceEnumerator)new MMDeviceEnumerator(); \
+             IMMDevice d; e.GetDefaultAudioEndpoint(0,1,out d); var g=typeof(IAudioEndpointVolume).GUID; object o; \
+             d.Activate(ref g,23,System.IntPtr.Zero,out o); ((IAudioEndpointVolume)o).SetMute(m,System.Guid.Empty); }} }}'; \
+             [Mute]::Set($m -eq 1)",
+            if muted { 1 } else { 0 }
+        );
+        if sysinfo::run_capture(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            8000,
+        )
+        .is_some()
+        {
+            return (
+                true,
+                format!(
+                    "PC {} ✓",
+                    if muted { "muted" } else { "unmuted" }
+                ),
+            );
+        }
+        (false, "PC mute could not be changed".to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if sysinfo::run_capture(
+            "pactl",
+            &[
+                "set-sink-mute",
+                "@DEFAULT_SINK@",
+                if muted { "1" } else { "0" },
+            ],
+            5000,
+        )
+        .is_some()
+        {
+            return (
+                true,
+                format!(
+                    "Computer {} ✓",
+                    if muted { "muted" } else { "unmuted" }
+                ),
+            );
+        }
+        (false, "Mute could not be changed".to_string())
+    }
+}
+
+/// Android se Mac/PC Wi-Fi on/off (rn, 28 Dec 2026).
+/// Off karne par MyDesk disconnect hoga — phone pehle
+/// hi chetaavni deta hai; result phone tak na bhi
+/// pahunche to Wi-Fi wapas on computer se hi hoga.
+fn set_computer_wifi(on: bool) -> (bool, String) {
+    #[cfg(target_os = "macos")]
+    {
+        for dev in ["en0", "en1", "en2"] {
+            if sysinfo::run_capture(
+                "networksetup",
+                &[
+                    "-setairportpower",
+                    dev,
+                    if on { "on" } else { "off" },
+                ],
+                5000,
+            )
+            .is_some()
+            {
+                return (
+                    true,
+                    format!(
+                        "MacBook Wi-Fi {} ✓",
+                        if on { "on" } else { "off" }
+                    ),
+                );
+            }
+        }
+        (
+            false,
+            "Mac Wi-Fi could not be switched from MyDesk. \
+             Turn it on/off from the Mac menu bar for now."
+                .to_string(),
+        )
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let state = if on { "On" } else { "Off" };
+        let script = format!(
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+             $m=[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]; \
+             $r=[Windows.Devices.Radios.Radio]::GetRadiosAsync(); \
+             while($r.Status -eq 'Started'){{Start-Sleep -Milliseconds 100}}; \
+             foreach($x in $r.GetResults()){{ if($x.Kind -eq 'WiFi'){{ \
+             $s=$x.SetStateAsync('{state}'); \
+             while($s.Status -eq 'Started'){{Start-Sleep -Milliseconds 100}} }} }}"
+        );
+        if sysinfo::run_capture(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            10000,
+        )
+        .is_some()
+        {
+            return (true, format!("PC Wi-Fi {} ✓", state.to_lowercase()));
+        }
+        (false, "PC Wi-Fi could not be switched".to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if sysinfo::run_capture(
+            "rfkill",
+            &[if on { "unblock" } else { "block" }, "wifi"],
+            5000,
+        )
+        .is_some()
+        {
+            return (
+                true,
+                format!("Wi-Fi {} ✓", if on { "on" } else { "off" }),
+            );
+        }
+        (false, "Wi-Fi could not be switched".to_string())
     }
 }
 
@@ -8254,8 +9101,20 @@ fn quit_app(name: &str, force: bool) -> Result<String, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = force;
-        Err("App quit is not implemented in Tauri build yet on Windows".to_string())
+        // Windows app quit: taskkill (force = /F).
+        let image = if clean.to_lowercase()
+            .ends_with(".exe") {
+            clean.to_string()
+        } else { format!("{clean}.exe") };
+        let mut args: Vec<&str> = vec!["/IM", &image];
+        if force { args.push("/F"); }
+        match sysinfo::run_capture_input(
+            "taskkill", &args, None, 8000) {
+            Some((_, true)) => Ok(format!(
+                "{clean} quit ✓")),
+            _ => Err(format!(
+                "{clean} could not be quit on this PC — it may not be running, or it is asking to save work. Close it on the PC itself.")),
+        }
     }
 }
 
@@ -8287,7 +9146,7 @@ fn task_manager_data(state: &ServerState, force: bool) -> Value {
         let inner = state.lock();
         if !force
             && !inner.task_manager_cache.1.is_null()
-            && now_ms() - inner.task_manager_cache.0 < 1200
+            && now_ms() - inner.task_manager_cache.0 < 8000
         {
             return inner.task_manager_cache.1.clone();
         }
@@ -8748,8 +9607,8 @@ fn local_state(state: &Arc<ServerState>) -> Value {
     let (battery, _charging, disk, lan, mac_info) = {
         let inner = state.lock();
         let now = now_ms();
-        let battery_fresh = now - inner.battery_cache.0 < 2000;
-        let disk_fresh = now - inner.disk_cache.0 < 5000;
+        let battery_fresh = now - inner.battery_cache.0 < 30000;
+        let disk_fresh = now - inner.disk_cache.0 < 30000;
         let lan_fresh = now - inner.lan_cache.0 < 5000 && !inner.lan_cache.1.is_empty();
         (
             if battery_fresh {
@@ -9934,6 +10793,22 @@ fn local_route(
                 .and_then(|v| v.as_str()).unwrap_or("")
                 .to_string();
             return voice_start(state, wake, &phrase);
+        }
+        ("POST", "/api/local/peer-command") => {
+            let d = match read_json_body(body) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let action = d.get("action")
+                .and_then(|a| a.as_str()).unwrap_or("")
+                .to_string();
+            let data = d.get("data").cloned()
+                .unwrap_or_else(|| json!({}));
+            return match send_peer_command(state, &action, data) {
+                Ok(v) => ok_json(v),
+                Err(e) => ok_json(json!({
+                    "ok": false, "message": e, "error": e })),
+            };
         }
         ("POST", "/api/local/voice/stop") => {
             voice_stop(state);
@@ -12070,14 +12945,20 @@ fn update_download_worker(rollback: bool,
     set_update_progress("downloading", Some(0),
         format!("Downloading {what}… 0%"), true);
     // curl child chalao, file size se percent nikalo.
-    let mut child = match std::process::Command::new("curl")
+    let mut curl_cmd = std::process::Command::new("curl");
+    curl_cmd
         .args(["-sL", "-m", "300", "--fail",
                "-H", "User-Agent: MyDeskPlus",
                "-o", &tmp.to_string_lossy(), &url])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn() {
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        curl_cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match curl_cmd.spawn() {
         Ok(c) => c,
         Err(e) => { fail(format!("Download could not start: {e}")); return; }
     };
@@ -13376,8 +14257,9 @@ fn send_peer_presence(state: &Arc<ServerState>) -> bool {
         return false;
     }
     let stats = local_stats_cached(true);
-    let (battery, charging) = sysinfo::battery_info();
-    let (disk_used, disk_total, _disk_free) = sysinfo::disk_info();
+    let (battery, charging) = sysinfo::battery_info_cached();
+    let (disk_used, disk_total, _disk_free) =
+        sysinfo::disk_info_cached();
     let telemetry = json!({
         "name": sysinfo::hostname(),
         "platform": own_platform(),

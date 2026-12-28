@@ -26,7 +26,7 @@
          bar naam ke right se shuru; band hote hi sab
          wapas. Temp/Save sirf Browser me, right corner. -->
     <div class="titlebar-row titlebar-row-top" data-tauri-drag-region>
-      <span class="titlebar-title"><span class="titlebar-name">MyDesk Plus by RN</span><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-search" title="Universal Search — files on this computer, phone and the other computer"><span aria-hidden="true">🔍</span><input id="titlebarSearchInput" type="search" placeholder="Search files…" autocomplete="off" aria-label="Universal Search — search files on all connected devices"></span></span>
+      <span class="titlebar-title"><span class="titlebar-name">MyDesk Plus by RN</span><span class="titlebar-badge titlebar-badge-e2ee">🔒 End-to-End Encrypted</span><span class="titlebar-search" title="Universal Search — files on this computer, phone and the other computer"><span aria-hidden="true">🔍</span><input id="titlebarSearchInput" type="search" placeholder="Search file & settings" autocomplete="off" aria-label="Universal Search — search files on all connected devices"></span></span>
       <button class="temp-save-switch save-on" id="tempSaveBtn"
         type="button" role="switch" aria-checked="false"
         aria-label="Temp/Save" title="Temp/Save"><span
@@ -49,27 +49,13 @@
           <button type="button" class="dash-tab"
             id="dashTabTools">Tools</button>
           <button type="button" class="dash-tab"
-            id="dashTabSocial">Social</button>
-          <button type="button" class="dash-tab"
             id="dashTabSettings">Settings</button>
         </nav>
-        <!-- Voice control (rn, 1.0.9): mic dabao, bolo —
-             Dashboard/Tools/Browser/Settings, naya tab,
-             tab band, search. Web Speech API jahan chale
-             wahan; na chale to saaf message. -->
-        <button type="button" class="voice-cmd-btn"
-          id="voiceCmdBtn" aria-pressed="false"
-          title="Voice control — tap and speak a command"
-          aria-label="Voice control"><svg viewBox="0 0 24 24"
-          aria-hidden="true"><path fill="currentColor"
-          d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></button>
         <!-- rn (27 Dec 2026, 1.0.9): Settings chautha
              tab hai, alag gear duplicate nahi. -->
       </span>
     </div>
   </header>
-  <div class="voice-cmd-status hidden" id="voiceCmdStatus"
-    role="status" aria-live="polite"></div>
   <!-- v4.23 (rn final design): MyDesk Plus Mac dashboard.
        Sirf Phone + PC cards, beech mein link symbol — Mac
        card nahi (yeh Mac khud hai). Phone Settings nahi,
@@ -321,80 +307,7 @@
         </div>
       </div>
     </div>
-    <!-- QR (rn, 1.0.9): QR banana + camera/image se scan.
-         Link aaye to ek tap par MyDesk Browser me khule,
-         bahar ke browser me nahi. -->
-    <div class="dash-overlay hidden" id="dashQrOverlay">
-      <div class="dash-sheet">
-        <div class="dash-sheet-head"><h2>⬛ QR Code</h2>
-          <span class="dash-spacer"></span>
-          <button type="button" class="dash-gear"
-            id="dashQrClose" aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub">Make a QR code, or scan
-          one with the camera or an image. A scanned link
-          opens in MyDesk Browser only.</div>
-        <input id="dashQrText" type="text"
-          placeholder="Text or link for QR code"
-          autocomplete="off" aria-label="QR text or link">
-        <div class="dash-sheet-btns">
-          <button type="button" class="dash-btn"
-            id="dashQrMakeBtn">Make QR</button>
-          <button type="button" class="dash-btn hidden"
-            id="dashQrDownloadBtn">Download QR</button>
-        </div>
-        <div id="dashQrBox" class="dash-qr-box hidden"></div>
-        <div class="dash-qr-camwrap">
-          <video id="dashQrVideo" autoplay playsinline
-            class="dash-cam-video hidden"></video>
-          <button type="button" class="dash-qr-camclose hidden"
-            id="dashQrCamCloseBtn" title="Close camera"
-            aria-label="Close camera">✕</button>
-        </div>
-        <input id="dashQrFile" class="hidden" type="file"
-          accept="image/*">
-        <div class="dash-sheet-btns">
-          <button type="button" class="dash-btn"
-            id="dashQrCameraBtn">Scan with Camera</button>
-          <button type="button" class="dash-btn"
-            id="dashQrImageBtn">Scan from Image</button>
-        </div>
-        <div class="dash-feature-status" id="dashQrStatus"
-          role="status"></div>
-        <div id="dashQrResult" class="dash-qr-result hidden">
-          <div id="dashQrResultText"></div>
-          <div class="dash-sheet-btns">
-            <button type="button" class="dash-btn hidden"
-              id="dashQrOpenBtn">Open in MyDesk Browser</button>
-            <button type="button" class="dash-btn"
-              id="dashQrCopyBtn">Copy</button>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="dash-overlay hidden" id="dashAiOverlay">
-      <div class="dash-sheet">
-        <div class="dash-sheet-head"><h2>🤖 AI Chat</h2>
-          <span class="dash-spacer"></span>
-          <button type="button" class="dash-gear"
-            data-dash-close="dashAiOverlay"
-            aria-label="Close">✕</button></div>
-        <div class="dash-sheet-sub">Choose an AI. It opens
-          here in MyDesk Plus — sign in once and you stay
-          signed in. Choose the model inside that AI.
-          Internet is required.</div>
-        <div class="dash-ai-grid">
-          <button type="button" class="dash-ai-tile"
-            data-ai-provider="claude">Claude</button>
-          <button type="button" class="dash-ai-tile"
-            data-ai-provider="chatgpt">ChatGPT</button>
-          <button type="button" class="dash-ai-tile"
-            data-ai-provider="flow">Google Flow</button>
-          <button type="button" class="dash-ai-tile"
-            data-ai-provider="deepseek">DeepSeek</button>
-        </div>
-      </div>
-    </div>
-    <div class="dash-overlay hidden" id="dashInfoOverlay">
+<div class="dash-overlay hidden" id="dashInfoOverlay">
       <div class="dash-sheet">
         <div class="dash-sheet-head"><h2 id="dashInfoTitle"></h2>
           <span class="dash-spacer"></span>
@@ -1268,22 +1181,11 @@
         <div class="dash-srow dash-account-row" id="setFileTransferRow"
           role="button" tabindex="0"
           title="Allow file and folder access">📁 File Transfer<span class="right" id="setFileTransferStatus">Tap to allow file access</span></div>
-        <div class="dash-srow">📋 Auto Clipboard Sync<span class="right"><span class="set-clip-sub">Phone ⇄ Mac ⇄ PC</span>
-          <button type="button" class="dash-toggle" id="setClipToggle" role="switch"
+        <div class="dash-srow">📋 Auto Clipboard Sync<span class="right"><button type="button" class="dash-toggle" id="setClipToggle" role="switch"
             aria-label="Auto Clipboard Sync"></button></span></div>
         <div class="dash-srow">🔔 Notifications<span class="right"><span class="set-clip-sub">History — Dashboard</span>
           <button type="button" class="dash-toggle" id="setNotifToggle" role="switch" aria-checked="true"
             aria-label="Notifications"></button></span></div>
-        <!-- Voice wake (rn): default phrase "Hey Desk".
-             Toggle OFF = mic bilkul nahi sunta. ON =
-             wake phrase sunne ke liye listening, mic
-             button par indicator dikhta hai. -->
-        <div class="dash-srow" id="setVoiceWakeRow">🎙️ Voice Wake<span class="right"><span class="set-clip-sub" id="setVoiceWakeSub">Say "Hey Desk"</span>
-          <button type="button" class="dash-toggle off" id="setVoiceWakeToggle" role="switch" aria-checked="false"
-            aria-label="Voice wake listening"></button></span></div>
-        <div class="dash-srow">Wake Phrase<span class="right">
-          <input type="text" id="setVoiceWakePhrase" maxlength="40" value="Hey Desk"
-            aria-label="Wake phrase" style="width:130px"></span></div>
         <!-- rn (27 Dec 2026, 1.0.9): Desktop Widget Mac + PC
              dono par, default OFF. On = chhoti window
              wallpaper ke upar (CPU/GPU/RAM/Disk, speed,
@@ -1350,19 +1252,6 @@
           <button class="btn" id="previousVersionBtn" type="button">Previous Version</button>
 </div>
           <div class="muted pad">Check and Install Updates checks first; if a new version is available it asks for confirmation, then downloads and installs with live progress. If there is no new version it shows up to date. Previous Version goes back to the version before this one, after confirmation — pairing and settings are kept. Updates are applied only from Settings.</div>
-          <!-- Update confirmation (rn, 27 Dec 2026): window.confirm
-               Tauri WebView mein dikhta nahi, isliye app ke andar
-               ka dialog. OK ke bina download/install shuru nahi. -->
-          <div class="dash-overlay hidden" id="updateConfirmOverlay" role="alertdialog" aria-label="Confirm update">
-            <div class="dash-sheet">
-              <div class="dash-sheet-head"><h2 id="updateConfirmTitle">Install update?</h2></div>
-              <div class="dash-sheet-sub" id="updateConfirmText">Download and install the update now? The app will restart after installing.</div>
-              <div class="dash-sheet-btns">
-                <button type="button" class="dash-btn" id="updateConfirmCancel">Cancel</button>
-                <button type="button" class="dash-btn primary" id="updateConfirmOk">OK — Download &amp; Install</button>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </div>
@@ -1404,6 +1293,28 @@
     <input type="file" id="shelfFilePick" class="hidden" multiple>
   </div>
 </main>
+
+<!-- Update confirmation (rn, 27 Dec 2026): window.confirm
+     Tauri WebView mein dikhta nahi, isliye app ke andar
+     ka dialog. Confirm ke bina download/install shuru
+     nahi. Ye overlay jaan-boojh kar About/Settings ke
+     scroll area ke BAHAR, body level par hai: pehle ye
+     About detail ke andar tha, isliye Settings scroll
+     karne par dialog ka title/text upar clip ho jata
+     tha (rn photo, 27 Dec 21:53 IST). -->
+<div class="dash-overlay hidden" id="updateConfirmOverlay"
+  role="alertdialog" aria-modal="true"
+  aria-labelledby="updateConfirmTitle"
+  aria-describedby="updateConfirmText">
+  <div class="dash-sheet">
+    <div class="dash-sheet-head"><h2 id="updateConfirmTitle">Install update?</h2></div>
+    <div class="dash-sheet-sub" id="updateConfirmText">Download and install the update now? The app will restart after installing.</div>
+    <div class="dash-sheet-btns">
+      <button type="button" class="dash-btn" id="updateConfirmCancel">Cancel</button>
+      <button type="button" class="dash-btn primary" id="updateConfirmOk">Download &amp; Install</button>
+    </div>
+  </div>
+</div>
 
 <script src="api-base.js"></script>
 <script>

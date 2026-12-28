@@ -44,14 +44,14 @@ check('native window title MyDesk Plus by RN (rn, 1.0.9)',
 check('identifier is com.rn.twindesk',
   conf.identifier === 'com.rn.twindesk');
 // rn (27 Dec 2026): teeno platforms ka version ek hi — 1.0.1 se shuru.
-check('version is 1.0.11', conf.version === '1.0.11');
+check('version is 1.0.13', conf.version === '1.0.13');
 check('package version matches tauri version',
   JSON.parse(read('package.json')).version === conf.version);
-check('android versionName matches (1.0.11)',
-  read('android/app/build.gradle').includes("versionName '1.0.11'") &&
-  read('android/app/build.gradle').includes('versionCode 155'));
-check('cargo version matches (1.0.11)',
-  read('src-tauri/Cargo.toml').includes('version = "1.0.11"'));
+check('android versionName matches (1.0.13)',
+  read('android/app/build.gradle').includes("versionName '1.0.13'") &&
+  read('android/app/build.gradle').includes('versionCode 157'));
+check('cargo version matches (1.0.13)',
+  read('src-tauri/Cargo.toml').includes('version = "1.0.13"'));
 // rn (27 Dec 2026): update file naam me version, purana naam fallback.
 check('mac updater versioned+old asset pattern',
   read('src-tauri/src/server.rs').includes('name.ends_with("-Mac.dmg")') &&
@@ -247,6 +247,31 @@ check('Update confirm in-page dialog (no window.confirm)',
   html.includes('updateConfirmOverlay') &&
   appJs.includes('askUpdateConfirm') &&
   !appJs.includes('window.confirm(\n    `Update'));
+// rn photo (27 Dec 2026, 21:53 IST): dialog ka title/text
+// upar clip tha aur "OK" label button se overlap kar
+// raha tha. Overlay About/Settings scroll area ke bahar
+// (body level, </main> ke baad) hona chahiye, label sirf
+// "Download & Install", aur CSS sirf isi overlay par
+// scoped — baaki dash-overlay sheets nahi badalni.
+check('Update confirm dialog not clipped, no OK overlap (rn)', (() => {
+  const css = read('src/style.css');
+  return html.indexOf('id="updateConfirmOverlay"') >
+      html.indexOf('</main>') &&
+    html.includes('id="updateConfirmOk">Download &amp; Install</button>') &&
+    !html.includes('OK — Download') &&
+    appJs.includes("o.okLabel || 'Download & Install'") &&
+    !appJs.includes('OK — Download') &&
+    !appJs.includes('OK — Install') &&
+    css.includes('#updateConfirmOverlay.hidden{display:none!important}') &&
+    css.includes('position:fixed!important;inset:0!important') &&
+    css.includes('#updateConfirmOverlay .dash-sheet{') &&
+    css.includes('width:min(460px,100%)!important') &&
+    css.includes('#updateConfirmOverlay .dash-sheet-btns .dash-btn{') &&
+    css.includes('flex:1 1 0;min-width:0') &&
+    css.includes('z-index:1100') &&
+    appJs.includes("e.key === 'Escape'") &&
+    appJs.includes('cancelBtn.focus()');
+})());
 check('Window fixed size, not resizable (rn)',
   conf.app.windows[0].resizable === false);
 check('Left panel: no Task Manager, Live Activity bottom',
@@ -378,13 +403,13 @@ check('Dashboard/Tools/Browser/Settings tabs neeche wali line me (rn, 1.0.9)', (
   const iNav = html.indexOf('class="titlebar-nav"');
   const iDashTab = html.indexOf('id="dashTabDash"');
   const iToolsTab = html.indexOf('id="dashTabTools"');
-  const iBrowserTab = html.indexOf('id="dashTabSocial"');
+  const iBrowserTab = html.indexOf('id="dashTabSettings"');
   const iGear = html.indexOf('id="dashTabSettings"');
   const iDash = html.indexOf('class="dash-head"');
   const css = read('src/style.css');
   return iStats > -1 && iStats < iNav && iNav < iDashTab &&
-    iDashTab < iToolsTab && iToolsTab < iBrowserTab && iBrowserTab < iGear && iGear < iDash &&
-    ['dashTabDash','dashTabTools','dashTabSocial','dashTabSettings'].every((id) =>
+    iDashTab < iToolsTab && iToolsTab < iGear && iGear < iDash &&
+    ['dashTabDash','dashTabTools','dashTabSettings'].every((id) =>
       html.split('id="' + id + '"').length === 2) &&
     css.includes('.titlebar-nav{display:flex') &&
     css.includes('body.settings-open .titlebar-nav') &&
@@ -653,7 +678,7 @@ check('Shortcuts hamesha left panel me (rn)', (() => {
     appJs.includes("DASH_CATS[dashCat] || 'Shortcuts'") &&
     css.includes('#dashControls{flex:1 1 auto;min-height:0;') &&
     css.includes('overflow-y:auto;align-content:flex-start;') &&
-    appJs.includes("l: 'Browser'") &&
+    !appJs.includes("l: 'Browser'") && !appJs.includes("l: 'AI Chat'") && !appJs.includes("l: 'QR Code'") && !html.includes('id="dashTabSocial"') &&
     !html.includes('id="dashTabBrowser"') &&
     !html.includes('id="dashTabAi"') &&
     !html.includes('id="dashTabDevices"') &&
@@ -768,8 +793,7 @@ check('Notification sirf Live Activity, duplicate nahi (rn)', (() => {
 // rn tab order: Dashboard, Tools, Browser, AI,
 // Devices, Social, Files, Settings — koi duplicate nahi.
 check('Top bar tab order (rn)', (() => {
-  const ids = ['dashTabDash', 'dashTabTools',
-    'dashTabSocial', 'dashTabSettings'];
+  const ids = ['dashTabDash', 'dashTabTools', 'dashTabSettings'];
   const at = ids.map((id) => html.indexOf('id="' + id + '"'));
   return at.every((x) => x >= 0) &&
     at.every((x, i) => i === 0 || x > at[i - 1]) &&
@@ -780,20 +804,7 @@ check('Top bar tab order (rn)', (() => {
 
 // rn: mic native bridge + wake phrase "Hey Desk"
 // default, Settings toggle/phrase saved, off = mic band.
-check('Voice native bridge + Hey Desk wake (rn)', (() => {
-  const server = read('src-tauri/src/server.rs');
-  return server.includes('System.Speech') &&
-    server.includes('NSSpeechRecognizer') &&
-    server.includes('/api/local/voice/start') &&
-    server.includes('"voiceWakePhrase": "Hey Desk"') &&
-    server.includes('"voiceWakeOn": false') &&
-    html.includes('setVoiceWakeToggle') &&
-    html.includes('setVoiceWakePhrase') &&
-    appJs.includes("|| 'Hey Desk'") &&
-    appJs.includes('voiceWakeSync') &&
-    appJs.includes('wake-listening') &&
-    appJs.includes('handleVoiceState');
-})());
+check('Voice Control/Wake removed (rn, 1.0.13)', (() => { const server = read('src-tauri/src/server.rs'); return !html.includes('setVoiceWakeToggle') && !html.includes('voiceCmdBtn') && server.includes('Voice control has been removed') && appJs.includes('const on = false;'); })());
 
 
 // rn 27 Dec 2026 evening WhatsApp list (Mac scope).
@@ -810,14 +821,9 @@ check('WhatsApp evening list (rn)', (() => {
     css.includes('body:not(.is-windows) .dash-livebar') &&
     appJs.includes('dialDigitCount(dialFieldValue()) >= 3') &&
     appJs.includes('SOCIAL_SVG') &&
-    appJs.includes('data-ai-provider') &&
-    html.includes('data-ai-provider="claude"') &&
-    html.includes('data-ai-provider="chatgpt"') &&
-    html.includes('data-ai-provider="flow"') &&
-    html.includes('data-ai-provider="deepseek"') &&
+    !html.includes('data-ai-provider') &&
     !appJs.includes('only in full-screen Browser. Tap') &&
-    html.includes('id="dashQrCamCloseBtn"') &&
-    appJs.includes('dashQrCamCloseBtn') &&
+    !html.includes('id="dashQrOverlay"') &&
     css.includes('.dash-ocr-preview{width:100%;height:240px') &&
     css.includes('#dashNotesList{max-height:180px;overflow-y:auto') &&
     html.includes('id="dashNoteText" rows="11"') &&

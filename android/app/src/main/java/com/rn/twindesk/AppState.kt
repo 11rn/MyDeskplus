@@ -27,6 +27,8 @@ object AppState {
     @Volatile var macMuted: Boolean? = null      // null = unknown yet
     @Volatile var macLocked: Boolean? = null     // Mac bheje tabhi
     @Volatile var macStorage: String = ""       // e.g. "120 GB free of 512 GB"
+    @Volatile var macStoragePct: Int = -1
+    @Volatile var macDiskPct: Int = -1
     @Volatile var internet: String = ""         // e.g. "↓ 12.4 Mbps  ↑ 3.1 Mbps"
     @Volatile var latencyMs: Long = -1          // -1 = unknown
     /** "Wi-Fi" | "Bluetooth" | "" — abhi kis raste se jude hain.
@@ -46,6 +48,8 @@ object AppState {
     @Volatile var pcBattery: Int = -1
     @Volatile var pcCharging: Boolean = false
     @Volatile var pcStorage: String = ""
+    @Volatile var pcStoragePct: Int = -1
+    @Volatile var pcDiskPct: Int = -1
     @Volatile var pcMuted: Boolean? = null
     @Volatile var pcLocked: Boolean? = null
     @Volatile var pcCpu: Int = -1
@@ -148,8 +152,11 @@ object AppState {
         notifyChanged()
     }
 
-    /** Voice Wake asal mein sun raha hai ya nahi
-     *  (indicator isi se dikhta hai — jhootha nahi). */
+    /** Voice Wake band hai (rn, 28 Dec 2026: option
+     *  delete) — ye hamesha false rehta hai, koi
+     *  indicator nahi dikhta. Dormant code ke liye
+     *  field rakha hai taaki purane call site na
+     *  tootein. */
     @Volatile var wakeListening: Boolean = false
         private set
     fun setWakeListening(on: Boolean) {
@@ -158,10 +165,40 @@ object AppState {
         notifyChanged()
     }
 
+    // Live status box mein file (rn, 28 Dec 2026):
+    // file received/sent par naam + source/destination
+    // dikhta hai aur box tap karne par file khulti
+    // hai. Uri/path yahan rehta hai; aam status aate
+    // hi ye saaf ho jata hai taaki purani file tap par
+    // galti se na khule.
+    @Volatile var liveFileName: String = ""
+        private set
+    @Volatile var liveFileUri: String = ""
+        private set
+    /** Tap par file na khule to ye jagah batayi jati hai. */
+    @Volatile var liveFileLocation: String = ""
+        private set
+
     fun setLiveStatus(text: String, hold: Boolean = false) {
         liveStatus = text
         liveStatusHold = hold
         liveStatusAt = System.currentTimeMillis()
+        liveFileName = ""
+        liveFileUri = ""
+        liveFileLocation = ""
+        notifyChanged()
+    }
+
+    /** File wala status: tap par [uri] khulega. */
+    fun setLiveFileStatus(text: String, fileName: String,
+                          uri: String,
+                          location: String = "") {
+        liveStatus = text
+        liveStatusHold = false
+        liveStatusAt = System.currentTimeMillis()
+        liveFileName = fileName
+        liveFileUri = uri
+        liveFileLocation = location
         notifyChanged()
     }
 

@@ -82,9 +82,12 @@ object SendDestinations {
 /**
  * Phone app ki asal Settings options ka index —
  * wahi 13 row jo MainActivity.buildSettings()
- * dikhata hai, usi order mein, asal title/sub ke
- * saath. Yahan koi option invent nahi hota; guard
- * test har title ko buildSettings se milata hai.
+ * dikhata hai, usi order mein (Theme sabse upar,
+ * Connected Devices ke upar — rn, 28 Dec 2026;
+ * Voice Wake / Wake Phrase delete, isliye index
+ * mein bhi nahi), asal title/sub ke saath. Yahan
+ * koi option invent nahi hota; guard test har
+ * title ko buildSettings se milata hai.
  */
 object SettingsIndex {
 
@@ -95,6 +98,9 @@ object SettingsIndex {
     )
 
     val ENTRIES = listOf(
+        Entry("Theme",
+            "Dark theme · switch off for Light",
+            "theme dark light appearance colour color"),
         Entry("Connected Devices",
             "Mac and Windows PC connection status",
             "mac pc windows connected devices status"),
@@ -132,20 +138,10 @@ object SettingsIndex {
         Entry("Do Not Disturb",
             "Phone, Mac and PC stay in sync",
             "do not disturb dnd silent focus"),
-        Entry("Voice Wake",
-            "Say the wake phrase, then command",
-            "voice wake hey desk mic listen " +
-                "microphone command"),
-        Entry("Wake Phrase",
-            "Tap to change the wake phrase",
-            "wake phrase hey desk change voice"),
         Entry("Privacy & Security",
             "End-to-end encrypted · Allow pairing",
             "privacy security encrypted e2ee pairing " +
                 "allow safety"),
-        Entry("Theme",
-            "Dark theme · switch off for Light",
-            "theme dark light appearance colour color"),
         Entry("About",
             "MyDesk Plus · check and install updates",
             "about version update updates check " +

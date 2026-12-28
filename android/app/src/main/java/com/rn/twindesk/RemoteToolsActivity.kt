@@ -262,7 +262,7 @@ class RemoteToolsActivity : Activity() {
             "notes" -> showNotes()
             "screenshot" -> showScreenshot()
             "ocr" -> showOcr()
-            "qr" -> showQr()
+            "qr" -> showOcr() // QR Code tool delete (rn)
             else -> showPresentation()
         }
     }
@@ -608,8 +608,8 @@ class RemoteToolsActivity : Activity() {
     @Volatile private var searchSeq = 0
 
     private fun showSearch() {
-        // Live search (rn v1.0.9): Dashboard ke main
-        // Universal Search bar me type karte hi ye
+        // Live search (rn): Dashboard ke
+        // "Search file & settings" bar me type karte hi ye
         // screen khulti hai aur focus yahin ke box me
         // aa jaata hai, taaki typing jaari rahe aur
         // results bina Enter/button ke live badlein.
@@ -618,7 +618,7 @@ class RemoteToolsActivity : Activity() {
         val query = intent?.getStringExtra("query")
             ?.trim().orEmpty()
         val col = column()
-        col.addView(label("Universal Search", 26f, ink, true))
+        col.addView(label("Search file & settings", 26f, ink, true))
         col.addView(label(
             "Files on this phone and your connected " +
                 "Mac/PC, plus this app's Settings. " +
@@ -633,8 +633,8 @@ class RemoteToolsActivity : Activity() {
                 .apply { topMargin = dp(4) }
         })
         val searchBox = EditText(this).apply {
-            hint = "Universal Search"
-            contentDescription = "Universal Search"
+            hint = "Search file & settings"
+            contentDescription = "Search file & settings"
             setText(query)
             setSelection(text.length)
             setTextColor(ink); setHintTextColor(muted)
@@ -1225,33 +1225,49 @@ class RemoteToolsActivity : Activity() {
     }
 
     // ------------------------------------------------ notes
+    // rn approved design (28 Dec 2026): two-column note
+    // cards with coloured dot, sync logo top-right,
+    // round teal + bottom-right; editor with back /
+    // sync / save tick, Note title bar, tall body box,
+    // Delete / Share / Send at the bottom. Background
+    // colour covers the full screen in both, light and
+    // dark (rn condition). No explanatory paragraph.
 
     private var notesStatus: TextView? = null
     private var notesCol: LinearLayout? = null
     private var notesListener: (() -> Unit)? = null
+    private var notesEditorOpen = false
+
+    private fun syncIconButton(click: () -> Unit) =
+        android.widget.ImageButton(this).apply {
+            setImageResource(R.drawable.ic_sync)
+            setColorFilter(muted)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = rounded(card2, 22,
+                AppTheme.strokeSoft(this@RemoteToolsActivity))
+            contentDescription = "Sync notes now"
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setOnClickListener { click() }
+        }
 
     private fun showNotes() {
+        notesEditorOpen = false
+        AppTheme.applyWindow(this)
         val col = column()
-        col.addView(label("Notes", 26f, ink, true))
-        col.addView(label(
-            "Notes sync between this phone and your " +
-                "connected Mac/PC over your local " +
-                "network only — no cloud. A note written " +
-                "here shows on the Mac/PC, and a note " +
-                "written there shows here.",
-            13f, muted).apply {
+        col.setPadding(dp(18), dp(18), dp(18), dp(96))
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(4) }
+        }
+        header.addView(label("Notes", 26f, ink, true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
-        col.addView(bigButton("New note") {
-            editNote(null)
-        })
-        col.addView(plainButton("Sync notes now") {
+        header.addView(syncIconButton {
             NotesSync.syncNow(this)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                .apply { topMargin = dp(10) }
         })
+        col.addView(header)
         val status = statusLabel()
         notesStatus = status
         col.addView(status)
@@ -1262,18 +1278,75 @@ class RemoteToolsActivity : Activity() {
         }
         notesCol = list
         col.addView(list)
-        val listener = { runOnUiThread { paintNotes() } }
-        notesListener = listener
-        NotesSync.addListener(listener)
+        if (notesListener == null) {
+            val listener = { runOnUiThread {
+                if (!notesEditorOpen) paintNotes()
+            } }
+            notesListener = listener
+            NotesSync.addListener(listener)
+        }
         paintNotes()
         if (connectedDesktops().isEmpty()) {
-            status.text = "Mac/PC is not connected. Notes " +
-                "are saved on this phone and will sync " +
-                "when you connect."
+            if (NotesSync.syncStatus.isBlank())
+                status.text = "Mac/PC is not connected — " +
+                    "notes are saved on this phone."
         } else {
             NotesSync.syncNow(this)
         }
-        setContentView(scrollOf(col))
+        // Full-screen background (rn): root fills the
+        // whole screen with the theme colour, scroll
+        // area and + button sit on top of it.
+        val root = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(bg)
+            layoutParams = android.widget.FrameLayout
+                .LayoutParams(-1, -1)
+        }
+        root.addView(scrollOf(col).apply {
+            isFillViewport = true
+            layoutParams = android.widget.FrameLayout
+                .LayoutParams(-1, -1)
+        })
+        val fab = Button(this).apply {
+            text = "+"; isAllCaps = false; textSize = 30f
+            setTextColor(AppTheme.onPrimary(
+                this@RemoteToolsActivity))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(AppTheme.teal(
+                    this@RemoteToolsActivity))
+            }
+            contentDescription = "New note"
+            layoutParams = android.widget.FrameLayout
+                .LayoutParams(dp(60), dp(60)).apply {
+                    gravity = Gravity.BOTTOM or Gravity.END
+                    rightMargin = dp(20)
+                    bottomMargin = dp(24)
+                }
+            setOnClickListener { editNote(null) }
+        }
+        root.addView(fab)
+        setContentView(root)
+    }
+
+    private fun noteDateLabel(updatedAt: Long): String {
+        if (updatedAt <= 0L) return ""
+        val cal = java.util.Calendar.getInstance()
+        val today = cal.get(java.util.Calendar.DAY_OF_YEAR) to
+            cal.get(java.util.Calendar.YEAR)
+        cal.timeInMillis = updatedAt
+        val that = cal.get(java.util.Calendar.DAY_OF_YEAR) to
+            cal.get(java.util.Calendar.YEAR)
+        val yesterday = java.util.Calendar.getInstance()
+            .apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+        val y = yesterday.get(java.util.Calendar.DAY_OF_YEAR) to
+            yesterday.get(java.util.Calendar.YEAR)
+        return when (that) {
+            today -> "Today"
+            y -> "Yesterday"
+            else -> java.text.SimpleDateFormat(
+                "d MMM", java.util.Locale.ENGLISH)
+                .format(java.util.Date(updatedAt))
+        }
     }
 
     private fun paintNotes() {
@@ -1284,82 +1357,271 @@ class RemoteToolsActivity : Activity() {
         val notes = NotesSync.notes(this)
         if (notes.isEmpty()) {
             list.addView(label(
-                "No notes yet. Tap New note to write one.",
+                "No notes yet. Tap + to write one.",
                 13.5f, muted))
             return
         }
-        for (note in notes) {
+        val dotColors = intArrayOf(
+            Color.parseColor("#2DD4BF"),
+            Color.parseColor("#818CF8"),
+            Color.parseColor("#FBBF24"),
+            Color.parseColor("#F472B6"),
+            Color.parseColor("#34D399"),
+            Color.parseColor("#38BDF8"))
+        var i = 0
+        while (i < notes.size) {
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = rounded(card, 14,
-                    AppTheme.strokeSoft(this@RemoteToolsActivity))
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                isClickable = true
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
                 layoutParams = LinearLayout.LayoutParams(-1, -2)
-                    .apply { topMargin = dp(8) }
-                setOnClickListener { editNote(note) }
+                    .apply { if (i > 0) topMargin = dp(12) }
             }
-            row.addView(label(
-                note.title.ifBlank { "Untitled note" },
-                15.5f, ink, true))
-            if (note.body.isNotBlank())
-                row.addView(label(
-                    note.body.lineSequence().firstOrNull()
-                        .orEmpty().take(90),
-                    12.5f, muted))
+            for (j in 0..1) {
+                val idx = i + j
+                if (idx >= notes.size) {
+                    row.addView(View(this).apply {
+                        layoutParams = LinearLayout
+                            .LayoutParams(0, 1, 1f)
+                            .apply { leftMargin = dp(12) }
+                    })
+                    continue
+                }
+                val note = notes[idx]
+                val cardView = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(card, 20,
+                        AppTheme.strokeSoft(
+                            this@RemoteToolsActivity))
+                    setPadding(dp(14), dp(14), dp(14), dp(12))
+                    isClickable = true
+                    layoutParams = LinearLayout
+                        .LayoutParams(0, -2, 1f).apply {
+                            gravity = Gravity.TOP
+                            if (j == 1) leftMargin = dp(12)
+                        }
+                    setOnClickListener { editNote(note) }
+                }
+                cardView.addView(View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(dotColors[
+                            Math.floorMod(
+                                note.id.hashCode(),
+                                dotColors.size)])
+                    }
+                    layoutParams = LinearLayout
+                        .LayoutParams(dp(12), dp(12))
+                })
+                cardView.addView(label(
+                    note.title.ifBlank { "Untitled note" },
+                    16f, ink, true).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils
+                        .TruncateAt.END
+                    layoutParams = LinearLayout
+                        .LayoutParams(-1, -2)
+                        .apply { topMargin = dp(10) }
+                })
+                if (note.body.isNotBlank())
+                    cardView.addView(label(
+                        note.body.trim().take(120),
+                        12.5f, muted).apply {
+                        maxLines = 3
+                        ellipsize = android.text.TextUtils
+                            .TruncateAt.END
+                        layoutParams = LinearLayout
+                            .LayoutParams(-1, -2)
+                            .apply { topMargin = dp(4) }
+                    })
+                cardView.addView(label(
+                    noteDateLabel(note.updatedAt),
+                    11.5f, muted).apply {
+                    layoutParams = LinearLayout
+                        .LayoutParams(-1, -2)
+                        .apply { topMargin = dp(8) }
+                })
+                row.addView(cardView)
+            }
             list.addView(row)
+            i += 2
         }
     }
 
     private fun editNote(existing: NotesSync.Note?) {
-        val box = LinearLayout(this).apply {
+        notesEditorOpen = true
+        AppTheme.applyWindow(this)
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(4))
+            setBackgroundColor(bg)
+            setPadding(dp(18), dp(14), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(-1, -1)
         }
         val titleBox = EditText(this).apply {
-            hint = "Title"
+            hint = "Note title"
             setText(existing?.title ?: "")
             setTextColor(ink); setHintTextColor(muted)
-            textSize = 16f
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(card, 18,
+                AppTheme.strokeSoft(this@RemoteToolsActivity))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(16) }
         }
         val bodyBox = EditText(this).apply {
             hint = "Write your note…"
             setText(existing?.body ?: "")
             setTextColor(ink); setHintTextColor(muted)
-            textSize = 15f
-            minLines = 5
+            textSize = 15.5f
             gravity = Gravity.TOP
+            background = rounded(card, 18,
+                AppTheme.strokeSoft(this@RemoteToolsActivity))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+                .apply { topMargin = dp(12) }
         }
-        box.addView(titleBox)
-        box.addView(bodyBox)
-        val builder = AlertDialog.Builder(
-            this, AppTheme.dialogTheme(this))
-            .setTitle(if (existing == null) "New note"
-            else "Edit note")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val title = titleBox.text.toString()
-                val body = bodyBox.text.toString()
-                if (title.isBlank() && body.isBlank()) {
+        fun saveNote(send: Boolean): Boolean {
+            val title = titleBox.text.toString()
+            val body = bodyBox.text.toString()
+            if (title.isBlank() && body.isBlank()) {
+                Toast.makeText(this,
+                    "Note is empty — nothing saved",
+                    Toast.LENGTH_SHORT).show()
+                return false
+            }
+            NotesSync.upsert(this, existing?.id, title, body)
+            if (send) NotesSync.syncNow(this)
+            return true
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        header.addView(label("‹", 34f, ink, true).apply {
+            contentDescription = "Back"
+            setPadding(dp(4), 0, dp(12), 0)
+            isClickable = true
+            setOnClickListener { showNotes() }
+        })
+        header.addView(label(
+            if (existing == null) "New note" else "Edit note",
+            22f, ink, true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        header.addView(syncIconButton {
+            if (saveNote(send = false) ||
+                (titleBox.text.isBlank() &&
+                    bodyBox.text.isBlank()))
+                NotesSync.syncNow(this)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams)
+                .rightMargin = dp(10)
+        })
+        header.addView(Button(this).apply {
+            text = "✓"; isAllCaps = false; textSize = 20f
+            setTextColor(AppTheme.onPrimary(
+                this@RemoteToolsActivity))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(AppTheme.teal(
+                    this@RemoteToolsActivity))
+            }
+            contentDescription = "Save note"
+            layoutParams = LinearLayout
+                .LayoutParams(dp(44), dp(44))
+            setOnClickListener {
+                if (saveNote(send = false)) showNotes()
+            }
+        })
+        root.addView(header)
+        root.addView(titleBox)
+        root.addView(bodyBox)
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                .apply { topMargin = dp(14) }
+        }
+        fun bottomBtn(
+            text: String, fill: Int, textColor: Int,
+            stroke: Int = 0, click: () -> Unit
+        ) = Button(this).apply {
+            this.text = text; isAllCaps = false
+            textSize = 15f; setTextColor(textColor)
+            background = rounded(fill, 26, stroke)
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setOnClickListener { click() }
+        }
+        bottom.addView(bottomBtn(
+            "Delete", bg, AppTheme.red(this),
+            AppTheme.dangerStroke(this)) {
+            if (existing == null) {
+                showNotes()
+            } else {
+                AlertDialog.Builder(
+                    this, AppTheme.dialogTheme(this))
+                    .setTitle("Delete this note?")
+                    .setMessage("It will be deleted on " +
+                        "this phone and on your connected " +
+                        "Mac/PC.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        NotesSync.delete(this, existing.id)
+                        showNotes()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { rightMargin = dp(10) }
+        })
+        bottom.addView(bottomBtn(
+            "Share", card2, ink,
+            AppTheme.strokeSoft(this)) {
+            val title = titleBox.text.toString().trim()
+            val body = bodyBox.text.toString().trim()
+            val text = listOf(title, body)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+            if (text.isBlank()) {
+                Toast.makeText(this,
+                    "Note is empty — nothing to share",
+                    Toast.LENGTH_SHORT).show()
+            } else {
+                startActivity(Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, title)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }, "Share note"))
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                .apply { rightMargin = dp(10) }
+        })
+        bottom.addView(bottomBtn(
+            "Send", Color.parseColor(
+                if (AppTheme.isDark(this)) "#4B5CF0"
+                else "#4338CA"),
+            Color.WHITE) {
+            if (saveNote(send = true)) {
+                if (connectedDesktops().isEmpty())
                     Toast.makeText(this,
-                        "Note is empty — nothing saved",
-                        Toast.LENGTH_SHORT).show()
-                } else {
-                    NotesSync.upsert(
-                        this, existing?.id, title, body)
-                    paintNotes()
-                }
+                        "Saved on this phone. Mac/PC is " +
+                            "not connected — it will sync " +
+                            "when you connect.",
+                        Toast.LENGTH_LONG).show()
+                showNotes()
             }
-            .setNegativeButton("Cancel", null)
-        if (existing != null) {
-            builder.setNeutralButton("Delete") { _, _ ->
-                NotesSync.delete(this, existing.id)
-                paintNotes()
-            }
-        }
-        builder.show()
+        }.apply {
+            layoutParams = LinearLayout
+                .LayoutParams(0, -2, 1.2f)
+        })
+        root.addView(bottom)
+        setContentView(root)
     }
 
     // ------------------------------------------------ screenshot
@@ -1501,11 +1763,12 @@ class RemoteToolsActivity : Activity() {
 
     private fun showOcr() {
         val col = column()
-        col.addView(label("OCR — Photo to Text", 26f, ink, true))
+        col.addView(label("OCR — Photo & PDF to Text", 26f, ink, true))
         col.addView(label(
-            "Pick a photo and MyDesk reads the text in " +
-                "it on this phone itself (ML Kit " +
-                "on-device — the photo is not sent to " +
+            "Pick a photo or PDF and MyDesk reads " +
+                "the text in it on this phone itself " +
+                "(ML Kit on-device — the file is not " +
+                "sent to " +
                 "any cloud). Tap Copy and the text is " +
                 "copied and automatically saved as a " +
                 "note, which syncs to your connected " +
@@ -1514,14 +1777,17 @@ class RemoteToolsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
                 .apply { topMargin = dp(4) }
         })
-        col.addView(bigButton("Pick a photo") {
+        col.addView(bigButton("Pick a photo or PDF") {
             try {
                 startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .apply {
                             addCategory(
                                 Intent.CATEGORY_OPENABLE)
-                            type = "image/*"
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES,
+                                arrayOf("image/*",
+                                    "application/pdf"))
                             addFlags(
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }, REQ_OCR_PICK)
@@ -1532,7 +1798,7 @@ class RemoteToolsActivity : Activity() {
             }
         })
         val textBox = EditText(this).apply {
-            hint = "Text from the photo will appear here"
+            hint = "Text from the photo or PDF will appear here"
             setTextColor(ink); setHintTextColor(muted)
             textSize = 15f
             minLines = 8
@@ -1574,89 +1840,123 @@ class RemoteToolsActivity : Activity() {
      *    result chup-chaap gayab. Ab screen dobara
      *    bankar result wahi dikhta hai.
      */
+    private fun ocrBitmap(bitmap: Bitmap): String {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val latin = TextRecognition.getClient(
+            TextRecognizerOptions.DEFAULT_OPTIONS)
+        val devanagari = TextRecognition.getClient(
+            DevanagariTextRecognizerOptions.Builder()
+                .build())
+        fun score(t: String?) =
+            t?.count { it.isLetterOrDigit() } ?: -1
+        var best = ""
+        var lastError: String? = null
+        for (client in listOf(latin, devanagari)) {
+            try {
+                val result = com.google.android.gms
+                    .tasks.Tasks.await(
+                        client.process(image), 30,
+                        java.util.concurrent.TimeUnit.SECONDS)
+                if (score(result.text) > score(best))
+                    best = result.text
+            } catch (e: Exception) {
+                lastError = e.message
+            }
+        }
+        try { latin.close() } catch (_: Exception) {}
+        try { devanagari.close() } catch (_: Exception) {}
+        if (best.isBlank() && lastError != null)
+            throw Exception(lastError)
+        return best.trim()
+    }
+
     private fun runOcr(uri: Uri) {
         if (ocrTextBox == null || ocrStatus == null)
             showOcr()
-        ocrStatus?.text = "Reading text from the photo…"
+        val mime = try {
+            contentResolver.getType(uri) } catch (_: Exception) { null }
+        val isPdf = mime == "application/pdf" ||
+            uri.toString().lowercase().endsWith(".pdf")
+        ocrStatus?.text = if (isPdf)
+            "Reading text from the PDF…"
+        else "Reading text from the photo…"
         thread(name = "mydesk-ocr") {
-            val bitmap = try {
-                decodeOcrBitmap(uri)
-            } catch (e: Exception) {
-                runOnUiThread {
-                    ocrStatus?.text =
-                        "That photo could not be opened: " +
-                            (e.message ?: "unknown error")
+            try {
+                val text = if (isPdf) ocrPdf(uri) else {
+                    val bitmap = decodeOcrBitmap(uri)
+                        ?: throw Exception(
+                            "That photo could not be opened. Pick a JPG/PNG photo and try again.")
+                    ocrBitmap(bitmap)
                 }
-                return@thread
-            }
-            if (bitmap == null) {
                 runOnUiThread {
-                    ocrStatus?.text =
-                        "That photo could not be opened. " +
-                            "Pick a JPG/PNG photo and " +
-                            "try again."
-                }
-                return@thread
-            }
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val latin = TextRecognition.getClient(
-                TextRecognizerOptions.DEFAULT_OPTIONS)
-            val devanagari = TextRecognition.getClient(
-                DevanagariTextRecognizerOptions.Builder()
-                    .build())
-            val results = arrayOfNulls<String>(2)
-            val errors = arrayOfNulls<String>(2)
-            var remaining = 2
-            fun done() {
-                if (--remaining > 0) return
-                try { latin.close() } catch (_: Exception) {}
-                try { devanagari.close() }
-                catch (_: Exception) {}
-                // Zyada asal akshar (letter/digit) wala
-                // result: Hindi photo par Devanagari,
-                // English par Latin apne aap jeetega.
-                fun score(t: String?) =
-                    t?.count { it.isLetterOrDigit() } ?: -1
-                val best = listOfNotNull(
-                    results[0], results[1])
-                    .maxByOrNull { score(it) }
-                    ?.trim().orEmpty()
-                runOnUiThread {
-                    if (best.isNotBlank()) {
-                        ocrTextBox?.setText(best)
+                    if (text.isNotBlank()) {
+                        ocrTextBox?.setText(text)
                         ocrLastNoteId = null
                         ocrLastSavedText = ""
                         ocrStatus?.text =
-                            "Text found. Check it, then " +
-                                "tap Copy text + save " +
-                                "as note."
-                    } else if (results.all { it == null }) {
-                        ocrStatus?.text =
-                            "Text could not be read " +
-                                "from that photo: " +
-                                (errors.firstOrNull {
-                                    !it.isNullOrBlank() }
-                                    ?: "unknown error")
+                            "Text found. Check it, then tap Copy text + save as note."
                     } else {
                         ocrTextBox?.setText("")
                         ocrStatus?.text =
-                            "No text was found in that " +
-                                "photo. Try a clearer, " +
-                                "straight photo of " +
-                                "printed text."
+                            "No text was found. Try a clearer, straight photo/PDF of printed text."
                     }
                 }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    ocrStatus?.text =
+                        "Text could not be read: " +
+                            (e.message ?: "unknown error")
+                }
             }
-            latin.process(image)
-                .addOnSuccessListener {
-                    results[0] = it.text; done() }
-                .addOnFailureListener {
-                    errors[0] = it.message; done() }
-            devanagari.process(image)
-                .addOnSuccessListener {
-                    results[1] = it.text; done() }
-                .addOnFailureListener {
-                    errors[1] = it.message; done() }
+        }
+    }
+
+    private fun ocrPdf(uri: Uri): String {
+        val pfd = contentResolver
+            .openFileDescriptor(uri, "r")
+            ?: throw Exception("That PDF could not be opened.")
+        pfd.use {
+            val renderer = try {
+                android.graphics.pdf.PdfRenderer(it)
+            } catch (e: Exception) {
+                throw Exception(
+                    "That PDF could not be opened — it may be password-protected or damaged.")
+            }
+            renderer.use { r ->
+                val pages = minOf(r.pageCount, 10)
+                val out = StringBuilder()
+                for (i in 0 until pages) {
+                    r.openPage(i).use { page ->
+                        val scale = 2000f /
+                            maxOf(page.width, 1)
+                        val w = (page.width * scale)
+                            .toInt().coerceIn(1, 2400)
+                        val h = (page.height * scale)
+                            .toInt().coerceIn(1, 3400)
+                        val bmp = Bitmap.createBitmap(
+                            w, h, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null,
+                            android.graphics.pdf
+                                .PdfRenderer.Page
+                                .RENDER_MODE_FOR_DISPLAY)
+                        val t = ocrBitmap(bmp)
+                        bmp.recycle()
+                        if (t.isNotBlank()) {
+                            if (r.pageCount > 1)
+                                out.append("— Page ")
+                                    .append(i + 1)
+                                    .append(" —\n")
+                            out.append(t).append("\n\n")
+                        }
+                    }
+                }
+                if (r.pageCount > 10)
+                    out.append("(First 10 pages read; PDF has ")
+                        .append(r.pageCount)
+                        .append(" pages.)")
+                return out.toString().trim()
+            }
         }
     }
 
@@ -2033,6 +2333,14 @@ class RemoteToolsActivity : Activity() {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("open_browser_tab", true))
         finish()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // Note editor se back = Notes list, activity
+        // band nahi (rn approved editor window).
+        if (notesEditorOpen) showNotes()
+        else super.onBackPressed()
     }
 
     override fun onDestroy() {

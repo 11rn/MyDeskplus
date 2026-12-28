@@ -3855,7 +3855,12 @@ async function voiceNativeStop() {
 // Wake toggle ON ho to helper wake mode me chale;
 // OFF ho to mic bilkul band (privacy, rn).
 async function voiceWakeSync() {
-  const on = !!(settings && settings.voiceWakeOn);
+  // rn (28 Dec 2026): Voice Control/Wake delete —
+  // helper kabhi start nahi hoga (PC par PowerShell
+  // bhi nahi khulega), purani setting on ho tab bhi.
+  if (settings && settings.voiceWakeOn)
+    saveSettings({ voiceWakeOn: false });
+  const on = false;
   if (on && voiceMode === 'off' &&
       Date.now() >= voiceWakeRetryAt) {
     try {
@@ -4388,20 +4393,33 @@ function askUpdateConfirm(versionName, opts) {
       resolve(false); return;
     }
     if (title) title.textContent = o.title || 'Install update?';
-    okBtn.textContent = o.okLabel || 'OK — Download & Install';
+    okBtn.textContent = o.okLabel || 'Download & Install';
     if (text) text.textContent = o.text ||
       (`Update ${versionName} is available. Download and ` +
       'install it now? The app will restart after installing.');
+    const prevFocus = document.activeElement;
+    let settled = false;
+    const onKey = (e) => {
+      if (e.key === 'Escape') done(false);
+    };
     const done = (v) => {
+      if (settled) return;
+      settled = true;
       overlay.classList.add('hidden');
       okBtn.onclick = null; cancelBtn.onclick = null;
       overlay.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      if (prevFocus && prevFocus.focus &&
+          document.contains(prevFocus)) prevFocus.focus();
       resolve(v);
     };
     okBtn.onclick = () => done(true);
     cancelBtn.onclick = () => done(false);
     overlay.onclick = (e) => { if (e.target === overlay) done(false); };
+    document.addEventListener('keydown', onKey);
     overlay.classList.remove('hidden');
+    // Safe default par focus: galti se Enter dabne par
+    // Cancel hoga, install shuru nahi hoga.
     cancelBtn.focus();
   });
 }
@@ -4523,7 +4541,7 @@ async function previousVersion() {
     text: `Go back to previous version ${d.versionName}? ` +
       `You have ${d.currentVersion}. Pairing and settings ` +
       'will be kept. The app will restart after installing.',
-    okLabel: `OK — Install ${d.versionName}`,
+    okLabel: `Install ${d.versionName}`,
   });
   if (!confirmed) {
     window.__updateBusy = false;
@@ -5972,9 +5990,9 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
   // Social, Settings. AI/Devices/Files ke feature
   // Tools category me aate hain taaki koi feature
   // gayab na ho.
-  const DASH_CATS = { social: 'Social', tools: 'Tools' };
+  const DASH_CATS = { tools: 'Tools' };
   const DASH_TAB_IDS = { dash: '#dashTabDash',
-    social: '#dashTabSocial', tools: '#dashTabTools' };
+    tools: '#dashTabTools' };
   function dashPaintTabOn() {
     for (const [tab, sel] of Object.entries(DASH_TAB_IDS))
       $(sel)?.classList.toggle('on', dashTab === tab);
@@ -6815,9 +6833,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         'auto clipboard sync copy paste settings'),
       S('Notifications', '#setNotifToggle',
         'notifications history settings'),
-      S('Voice Wake', '#setVoiceWakeRow',
-        'voice wake phrase hey desk mic listening ' +
-        'voice control'),
       S('Desktop Widget', '#setWidgetToggle',
         'desktop widget wallpaper settings'),
       S('Shelf', '#setShelfToggle',
@@ -6841,39 +6856,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       S('Previous Version', '#previousVersionBtn',
         'previous version rollback update settings',
         '#setAboutDetail'),
-      B('Search engine', '#browserSettingsEngine',
-        'browser search engine google settings'),
-      B('Browser mode', '#browserModeSelect',
-        'browser mode follow app settings'),
-      B('Bookmark bar', '#browserBookmarkBarToggle',
-        'browser bookmark bar settings'),
-      B('Downloads folder', '#browserDownloadFolder',
-        'browser downloads folder settings'),
-      B('History', '#browserClearHistoryBtn',
-        'browser history clear settings'),
-      B('Ad block', '[data-plugin-key="browserAdBlock"]',
-        'browser ad block plugin settings'),
-      B('Password manager',
-        '[data-plugin-key="pluginPasswordManager"]',
-        'browser password manager plugin settings'),
-      B('Dark mode (pages)',
-        '[data-plugin-key="pluginDarkMode"]',
-        'browser dark mode pages plugin settings'),
-      B('Video download',
-        '[data-plugin-key="pluginVideoDownload"]',
-        'browser video download plugin settings'),
-      B('Screenshot',
-        '[data-plugin-key="pluginScreenshot"]',
-        'browser screenshot plugin settings'),
-      B('Translate',
-        '[data-plugin-key="pluginTranslate"]',
-        'browser translate plugin settings'),
-      B('PDF', '[data-plugin-key="pluginPdf"]',
-        'browser pdf plugin settings'),
-      B('Extensions', '#extensionFileBtn',
-        'browser extensions plugin settings'),
-      B('AI Chat — DeepSeek', '#deepseekExtToggle',
-        'ai chat deepseek extension browser settings'),
     ];
   }
   function dashSettingsMatches(query) {
@@ -7382,172 +7364,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     }
   };
 
-  // QR banana + scan. Link ek tap par MyDesk Browser me
-  // khulega (openPage), bahar ke browser me nahi.
-  let dashQrStream = null;
-  let dashQrScanTimer = null;
-  let dashQrResultText = '';
-  let dashQrSvg = '';
-  function dashQrStatus(m) {
-    const el = $('#dashQrStatus');
-    if (el) el.textContent = m;
-  }
-  function dashOpenQr() {
-    $('#dashQrOverlay').classList.remove('hidden');
-  }
-  function dashQrStopCamera() {
-    if (dashQrScanTimer) {
-      clearInterval(dashQrScanTimer);
-      dashQrScanTimer = null;
-    }
-    if (dashQrStream) {
-      dashQrStream.getTracks().forEach((t) => t.stop());
-      dashQrStream = null;
-    }
-    $('#dashQrVideo').classList.add('hidden');
-    $('#dashQrCamCloseBtn')?.classList.add('hidden');
-    $('#dashQrCameraBtn').textContent = 'Scan with Camera';
-  }
-  $('#dashQrClose').onclick = () => {
-    dashQrStopCamera();
-    $('#dashQrOverlay').classList.add('hidden');
-  };
-  $('#dashQrMakeBtn').onclick = async () => {
-    const text = $('#dashQrText').value.trim();
-    if (!text) {
-      dashQrStatus('Type text or a link first.');
-      return;
-    }
-    dashQrStatus('Making QR code…');
-    try {
-      const r = await post('/api/local/qr/generate',
-        { text });
-      if (!r.ok) {
-        dashQrStatus(r.error || 'QR could not be made.');
-        return;
-      }
-      dashQrSvg = r.svg;
-      const box = $('#dashQrBox');
-      box.innerHTML = r.svg;
-      box.classList.remove('hidden');
-      $('#dashQrDownloadBtn').classList.remove('hidden');
-      dashQrStatus('QR code ready ✓');
-    } catch (e) { dashQrStatus(e.message); }
-  };
-  $('#dashQrDownloadBtn').onclick = () => {
-    if (!dashQrSvg) return;
-    const url = URL.createObjectURL(new Blob(
-      [dashQrSvg], { type: 'image/svg+xml' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'MyDesk-QR.svg';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-  };
-  function dashQrShowResult(d) {
-    dashQrResultText = d.text || '';
-    $('#dashQrResult').classList.remove('hidden');
-    $('#dashQrResultText').textContent = dashQrResultText;
-    $('#dashQrOpenBtn').classList.toggle('hidden',
-      !d.isLink);
-    dashQrStatus(d.isLink
-      ? 'Link found ✓ — tap Open in MyDesk Browser.'
-      : 'QR text found ✓');
-  }
-  async function dashQrScanBlob(blob) {
-    const r = await fetch('/api/local/qr/scan', {
-      method: 'POST', body: blob,
-    });
-    return r.json().catch(() => ({}));
-  }
-  $('#dashQrImageBtn').onclick = () =>
-    $('#dashQrFile').click();
-  $('#dashQrFile').onchange = async () => {
-    const file = $('#dashQrFile').files &&
-      $('#dashQrFile').files[0];
-    $('#dashQrFile').value = '';
-    if (!file) return;
-    dashQrStatus('Scanning QR from image…');
-    try {
-      const d = await dashQrScanBlob(file);
-      if (d.ok) dashQrShowResult(d);
-      else dashQrStatus(d.error || 'No QR code found.');
-    } catch (e) { dashQrStatus(e.message); }
-  };
-  $('#dashQrCameraBtn').onclick = async () => {
-    if (dashQrStream) {
-      dashQrStopCamera();
-      dashQrStatus('Camera stopped.');
-      return;
-    }
-    if (!navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia) {
-      dashQrStatus('Camera is not available in this ' +
-        'window — use Scan from Image instead.');
-      return;
-    }
-    try {
-      dashQrStream = await navigator.mediaDevices
-        .getUserMedia({ video: { facingMode: 'environment' },
-          audio: false });
-    } catch (e) {
-      dashQrStatus('Camera could not open: ' + e.message +
-        ' — allow camera for MyDesk Plus in system ' +
-        'settings, or use Scan from Image.');
-      return;
-    }
-    const video = $('#dashQrVideo');
-    video.srcObject = dashQrStream;
-    video.classList.remove('hidden');
-    $('#dashQrCamCloseBtn')?.classList.remove('hidden');
-    $('#dashQrCameraBtn').textContent = 'Stop Camera';
-    dashQrStatus('Point the camera at a QR code…');
-    let busy = false;
-    dashQrScanTimer = setInterval(async () => {
-      if (busy || !dashQrStream ||
-          !video.videoWidth) return;
-      busy = true;
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        canvas.getContext('2d').drawImage(video, 0, 0);
-        const blob = await new Promise((resolve) =>
-          canvas.toBlob(resolve, 'image/jpeg', 0.9));
-        if (blob) {
-          const d = await dashQrScanBlob(blob);
-          if (d.ok) {
-            dashQrStopCamera();
-            dashQrShowResult(d);
-          }
-        }
-      } catch { /* agla frame try hoga */ }
-      busy = false;
-    }, 900);
-  };
-  const qrCamClose = $('#dashQrCamCloseBtn');
-  if (qrCamClose) qrCamClose.onclick = () => {
-    dashQrStopCamera();
-    dashQrStatus('Camera closed.');
-  };
-  $('#dashQrOpenBtn').onclick = () => {
-    if (!/^https?:\/\//i.test(dashQrResultText)) return;
-    dashQrStopCamera();
-    $('#dashQrOverlay').classList.add('hidden');
-    // MyDesk Browser ke andar hi khulega, bahar nahi.
-    showPage('browser');
-    openPage(dashQrResultText, { newTab: true });
-  };
-  $('#dashQrCopyBtn').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(dashQrResultText);
-      dashQrStatus('Copied ✓');
-    } catch {
-      dashQrStatus('Copy was blocked here — select the ' +
-        'text above and copy it.');
-    }
-  };
-
+  // QR Code tool delete (rn, 28 Dec 2026); pairing QR alag hai.
   // ---- category info sheet: Presentation Remote /
   // Hotspot Data / Do Not Disturb. Ye phone se chalte
   // hain; desktop par asal halat + saaf raasta dikhe,
@@ -7637,12 +7454,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     // Sab category me common entry: AI + Tools ke
     // PDF/Image + Devices ke phone-wale feature.
     const common = [
-      { cat: 'tools', i: '🌐', l: 'Browser',
-        fn: () => window.__mydeskOpenBrowser?.() },
-      { cat: 'tools', i: '🤖', l: 'AI Chat',
-        fn: dashOpenAiChat },
-      { cat: 'tools', i: '🎙️', l: 'Voice Control',
-        fn: () => $('#voiceCmdBtn')?.click() },
       { cat: 'tools', i: '📄', l: 'PDF Tool',
         fn: () => dashOpenTool('pdf') },
       { cat: 'tools', i: '🖼️', l: 'Image Tool',
@@ -7650,8 +7461,7 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       { cat: 'tools', i: '🔕', l: 'Do Not Disturb',
         fn: dashOpenDnd },
     ];
-    const social = socialShortcutControls()
-      .map((c) => ({ ...c, cat: 'social' }));
+    const social = []; // Social delete (rn, 28 Dec 2026)
     if (dashDevice === 'pc') {
       // Extend PC nahi (rn). PC connected nahi — sab
       // honest offline, click par saaf message.
@@ -7659,20 +7469,67 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
       // rn (27 Dec 2026): PC select par Dashboard
       // Shortcuts sirf ye chaar. Baaki cheezein apne
       // category tab me (Tools/Social/Files/AI/Devices).
+      // rn (28 Dec 2026): PC controls connected par
+      // asal me chalein (pehle sab offline the), aur
+      // Shutdown PC confirmation ke saath.
+      const pcOn = !!(state && state.pcConnected);
+      const peerCmd = async (action, data, label) => {
+        if (!pcOn) { pcOffline(); return; }
+        try {
+          const r = await post('/api/local/peer-command',
+            { action, data: data || {} });
+          dashToast(r.message || r.error ||
+            (label + (r.ok ? ' ✓' : ' failed')));
+        } catch (e) { dashToast(e.message); }
+        dashSig = ''; dashPaint();
+      };
+      const confirmPeer = (action, label) => {
+        if (!pcOn) { pcOffline(); return; }
+        if (window.confirm(label + ' ' + dashPeerName() +
+            '? It will ' +
+            (action.includes('restart')
+              ? 'restart' : 'shut down') +
+            ' in 5 seconds.'))
+          peerCmd(action, {}, label);
+      };
       const pcDash = [
-        ['📁', 'Send Files'],
-        ['🔒', 'Lock ' + dashPeerShort()],
-        ['⏻', 'Shutdown'],
-        ['🔄', 'Restart'],
-      ].map(([i, l]) =>
-        ({ i, l, cat: 'dashboard', dis: true,
-           fn: pcOffline }));
-      const pcList = [...pcDash,
-        { i: '🔊', l: 'Volume', cat: 'tools',
-          dis: true, fn: pcOffline },
-        { i: '🔇', l: 'Mute', cat: 'tools',
-          dis: true, fn: pcOffline },
+        { i: '📁', l: 'Send Files', cat: 'dashboard',
+          dis: !pcOn, fn: dashSendFiles },
+        { i: '🔒', l: 'Lock ' + dashPeerShort(),
+          cat: 'dashboard', dis: !pcOn,
+          fn: () => peerCmd('mac_lock', {}, 'Lock') },
+        { i: '🔇', l: 'Mute', cat: 'dashboard',
+          dis: !pcOn,
+          fn: () => peerCmd('mac_mute', {}, 'Mute') },
+        { i: '🔊', l: 'Volume', cat: 'dashboard',
+          dis: !pcOn,
+          fn: () => peerCmd('mac_volume',
+            { delta: 10 }, 'Volume') },
+        { i: '📶', l: 'Wi-Fi', cat: 'dashboard',
+          dis: !pcOn,
+          fn: () => {
+            if (window.confirm('Turn Wi-Fi OFF on ' +
+                dashPeerName() + '? It will disconnect ' +
+                'from MyDesk Plus.'))
+              peerCmd('mac_wifi', { on: false }, 'Wi-Fi');
+          } },
+        { i: '🔵', l: 'Bluetooth', cat: 'dashboard',
+          dis: !pcOn,
+          fn: () => peerCmd('mac_bluetooth',
+            { toggle: true }, 'Bluetooth') },
+        { i: '⏻', l: 'Shutdown ' + dashPeerShort(),
+          cat: 'dashboard', dis: !pcOn,
+          fn: () => confirmPeer(
+            dashIsWindows() ? 'mac_shutdown'
+                            : 'pc_shutdown',
+            'Shutdown') },
+        { i: '🔄', l: 'Restart', cat: 'dashboard',
+          dis: !pcOn,
+          fn: () => confirmPeer('pc_restart', 'Restart') },
+        { i: '📋', l: 'Clipboard', cat: 'dashboard',
+          dis: !pcOn, fn: dashOpenClipboard },
       ];
+      const pcList = [...pcDash];
       // Shelf is machine ka apna hai (rn, 1.0.9): peer
       // connected ho ya na ho chale; Settings se off
       // ho to shortcut hi hide.
@@ -7688,8 +7545,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
           fn: dashOpenNotes },
         { cat: 'tools', i: '🔤', l: 'OCR',
           fn: dashOpenOcr },
-        { cat: 'tools', i: '⬛', l: 'QR Code',
-          fn: dashOpenQr },
       );
       if (state && state.connected)
         pcList.push(
@@ -7750,8 +7605,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
         fn: dashOpenNotes },
       { cat: 'tools', i: '🔤', l: 'OCR',
         fn: dashOpenOcr },
-      { cat: 'tools', i: '⬛', l: 'QR Code',
-        fn: dashOpenQr },
       // Lock Phone gaya (rn).
     ];
     // rn: Dashboard = sirf phone ke 7 options;
@@ -7773,7 +7626,6 @@ $('#imageToolSavePhoneBtn').onclick = () => saveImageToolPending('phone');
     'dashClipOverlay', 'dashCamOverlay',
     'dashSearchOverlay', 'dashAiOverlay',
     'dashNotesOverlay', 'dashOcrOverlay',
-    'dashQrOverlay',
     'dashInfoOverlay',
     'dashDesktopOverlay', 'dashCallOverlay',
     'storageModal', 'mediaSection', 'notifCard',

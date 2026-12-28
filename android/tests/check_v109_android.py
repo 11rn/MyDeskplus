@@ -49,7 +49,7 @@ def check(name, cond):
 
 
 # Version nahi badla
-check("versionName 1.0.9", "versionName '1.0.10'" in gradle)
+check("versionName 1.0.13", "versionName '1.0.13'" in gradle)
 
 # Manifest XML valid + permissions/classes
 ET.parse(ROOT / "app/src/main/AndroidManifest.xml")
@@ -149,7 +149,10 @@ check("notes upsert/delete/list/request",
       all(x in notes for x in
           ('"note_upsert"', '"note_delete"',
            '"notes_list"', '"notes_request"')))
-check("notes no cloud text", "no cloud" in remote)
+check("notes redesign: no paragraph, sync logo + cards",
+      "Notes sync between this phone" not in remote
+      and "ic_sync" in remote
+      and "noteDateLabel" in remote)
 check("notes merge last-write-wins",
       "incoming.updatedAt > all[idx].updatedAt" in notes)
 
@@ -178,11 +181,16 @@ check("QR link opens in MyDesk Browser",
 check("QR phone tab no desktop ack",
       'source == "phone"' in main)
 
-# Tools cards
-for title in ("Presentation Remote", "Phone Camera",
-              "Notes", "Screenshot",
-              "OCR — Photo to Text", "QR Code"):
+# Tools cards (rn, 28 Dec 2026: Devices/Files/AI/
+# Social tab delete, sirf Tools category bachi)
+for title in ("Notes", "OCR — Photo & PDF to Text",
+              "PDF Tool", "Image Tool"):
     check(f"Tools card {title}", title in tools)
+for title in ("Presentation Remote", "Phone Camera",
+              "Screenshot", "Voice Control", "AI Chat",
+              "Find Phone", "Hotspot Data"):
+    check(f"deleted card absent {title}",
+          f'"{title}"' not in tools)
 
 # 11. DND sync teeno device + permission fallback
 check("DND policy access check",
@@ -221,81 +229,80 @@ check("AI third-party cookies off",
       and "setAcceptThirdPartyCookies(view, true)" not in browser)
 
 
-# 13. Main tab bar: 8 tab ek hi bar mein, andar alag
-# category tab nahi (rn badlav)
-tab_keys = ("dashboard", "tools", "browser", "ai",
-            "devices", "social", "files", "settings")
-tab_names = ("Dashboard", "Tools", "Browser", "AI",
-             "Devices", "Social", "Files", "Settings")
+# 13. Main tab bar (rn, 28 Dec 2026): sirf
+# Dashboard, Tools, Settings ek bar mein search
+# bar ke seedha neeche. Browser, AI, Devices,
+# Social, Files tab permanently delete.
+tab_keys = ("dashboard", "tools", "settings")
+tab_names = ("Dashboard", "Tools", "Settings")
 positions = [bottomnav.index(f'"{k}" to "{n}"')
              for k, n in zip(tab_keys, tab_names)]
-check("main tab bar 8 tabs order",
+check("main tab bar 3 tabs order",
       positions == sorted(positions)
-      and len(set(positions)) == 8)
-check("tab bar scrollable, naam cut nahi",
-      "HorizontalScrollView" in bottomnav
-      and "ellipsize = null" in bottomnav
-      and "maxLines = 1" in bottomnav
-      and "smoothScrollTo" in bottomnav)
-# Tabs ek hi line me (rn): bar HORIZONTAL wrap-content,
-# fillViewport false taaki bar screen me sikude nahi,
-# har tab singleLine, koi weight nahi (weight se tab
-# sikud kar naam cut/wrap hota), scroll poori chaudaai.
-check("tabs ek hi line, left-right scroll",
+      and len(set(positions)) == 3)
+for dead in ("browser", "ai", "devices", "social",
+             "files"):
+    check(f"deleted tab absent {dead}",
+          f'"{dead}" to "' not in bottomnav
+          and f'"{dead}" ->' not in tools)
+check("categories sirf tools",
+      'val CATEGORIES = listOf("tools")' in bottomnav)
+check("teen tab+search ek bar",
       "orientation = LinearLayout.HORIZONTAL" in bottomnav
-      and "isFillViewport = false" in bottomnav
-      and "setSingleLine(true)" in bottomnav
-      and "addView(bar, FrameLayout.LayoutParams(-2, -2))"
+      and "weights[key] ?: 1f" in bottomnav
+      and "searchView" in bottomnav
+      and "setPadding(dp(16), dp(6), dp(16), dp(8))"
           in bottomnav
-      and "LinearLayout.LayoutParams(-1, -2)" in bottomnav
-      and ", 1f)" not in bottomnav
-      and "LinearLayout.VERTICAL" not in bottomnav)
+      and "HorizontalScrollView" not in bottomnav)
+check("active tab saaf dikhe",
+      "val selected = key == active" in bottomnav
+      and '"#4F6BFF"' in bottomnav
+      and "DEFAULT_BOLD" in bottomnav)
 check("no inner category tab row in hub",
-      "tabRow" not in tools and "tabBtns" not in tools
-      and '"devices" to "Devices"' not in tools)
+      "tabRow" not in tools and "tabBtns" not in tools)
 check("hub category main tab se aati hai",
       'getStringExtra("category")' in tools
       and "BottomNav.CATEGORIES" in tools
       and "showCategory(key)" in tools)
-check("main category tab hub kholta hai",
+check("main Tools tab hub kholta hai",
       "else -> openCategory(key)" in main
       and '.putExtra("category", key)' in main)
-check("hub tab bar dashboard/browser/settings",
+check("hub tab bar dashboard/settings, browser nahi",
       '"dashboard" -> goDashboard()' in tools
-      and '"browser" -> goMain("open_browser")' in tools
-      and '"settings" -> goMain("open_settings")' in tools)
-check("browser par tab bar+header hide rule waisa hi",
+      and '"settings" -> goMain("open_settings")' in tools
+      and "open_browser" not in tools)
+check("tab+search ek bar (Main)",
+      "searchRow" not in main
+      and "searchBoxView) { key ->" in main
+      and main.index("header.addView(tabBarHost)")
+          < main.index("root.addView(header)"))
+check("tab bar Tools screen ke upar, bottom duplicate nahi",
+      tools.index("root.addView(navHost)")
+          < tools.index("root.addView(contentScroll")
+      and tools.count("BottomNav.build") == 1)
+check("browser par header+tab bar hide rule waisa hi",
       "val chromeVis = if (target == 2) View.GONE" in main
       and "headerView?.visibility = chromeVis" in main
-      and "bottomNavHost?.visibility = chromeVis" in main)
-# Har category ka content sirf usi branch mein, ek baar
-branches = {}
-for key in ("devices", "ai", "social", "files"):
-    branches[key] = tools.index(f'"{key}" -> {{')
-branches["tools"] = tools.index("else -> { // tools")
-order = [branches[k] for k in
-         ("devices", "ai", "social", "files", "tools")]
-check("category branches order", order == sorted(order))
-category_cards = {
-    "devices": ("Find Phone", "Phone Camera",
-                "Presentation Remote", "Hotspot Data",
-                "Do Not Disturb"),
-    "ai": ("AI Chat", "Voice Control"),
-    "social": ("WhatsApp", "Instagram", "Facebook",
-               "Notifications"),
-    "files": ("Shelf", "Screenshot"),
-    "tools": ("QR Code", "OCR — Photo to Text", "Notes",
-              "PDF Tool", "Image Tool"),
-}
-bounds = order + [len(tools)]
-for i, (key, titles) in enumerate(category_cards.items()):
-    segment = tools[bounds[i]:bounds[i + 1]]
-    for title in titles:
-        check(f"{key} card {title} once",
-              segment.count(f'"{title}"') == 1
-              and tools.count(f'"{title}"') >= 1)
-check("no duplicate social card on Dashboard",
-      "socialCard" not in main)
+      and "tabBarHost?.visibility = chromeVis" in main)
+check("received tab se Browser phir bhi khule",
+      "drainBrowserTabs()" in main
+      and "openReceivedTab" in main)
+# Swipe se window/tab change band (rn, 28 Dec 2026)
+check("swipe-nav delete Main+Tools",
+      "override fun dispatchTouchEvent" not in main
+      and "override fun dispatchTouchEvent" not in tools
+      and "swipeFired" not in main
+      and "swipeFired" not in tools)
+# Tools category ke card sirf ek baar
+for title in ("OCR — Photo & PDF to Text",
+              "Notes", "PDF Tool", "Image Tool"):
+    check(f"tools card {title} once",
+          tools.count(f'"{title}"') == 1)
+check("Voice Control entry kahin nahi",
+      '"Voice Control"' not in tools
+      and "Voice control —" not in browser
+      and "onVoice" not in browser
+      and "onVoice" not in main)
 check("no duplicate AI row in header",
       "aiVoiceRow" not in main)
 
@@ -322,60 +329,92 @@ check("Shelf send connected only",
 check("clipboard Send to Mac connected only",
       "if (AppState.connected) headerBtns.addView(" in main)
 
-# 15. Universal Search: Encrypted bar ke bagal ek hi
-# main search; Files category / results screen me
-# duplicate search bar nahi (rn)
-check("encrypted bar + main search ek row me",
-      "End-to-End Encrypted" in main
-      and "encryptedSearchRow" in main
-      and 'hint = "Universal Search"' in main
-      and main.index("End-to-End Encrypted")
-          < main.index('hint = "Universal Search"'))
-check("main search query results ko jaati hai",
+# 15. Header + search (rn, 28 Dec 2026, approved
+# preview): logo left, bold naam, neeche conn pill,
+# top-right Encrypted pill, full-width
+# "Search file & settings", round button delete,
+# tagline header se delete.
+_header = main[main.index("// Header (rn, 28 Dec 2026"):
+               main.index("val home = buildHome()")]
+check("header order logo<naam<conn<encrypted<search<tab",
+      _header.index("headerLogo = ImageView")
+          < _header.index('label("MyDesk Plus by RN", 14.5f')
+          < _header.index("connPill = label")
+          < _header.index("val encryptedPill = label(")
+          < _header.index('hint = "Search file & settings"')
+          < _header.index("header.addView(tabBarHost)"))
+check("tagline header me nahi",
+      "Phone + Computer + PC, One Desk" not in _header)
+check("search bar ke andar, hint naya naam",
+      'hint = "Search file & settings"' in main
+      and 'contentDescription = "Search file & settings"'
+          in main
+      and "searchRow" not in _header)
+check("round search button delete",
+      "universalSearchBtn" not in main
+      and "\\uD83D\\uDD0D" not in main)
+check("main search results isi window mein",
       "openUniversalSearch" in main
-      and '.putExtra("query", q)' in main
-      and 'getStringExtra("query")' in remote
-      and "runSearch(query)" in remote)
-check("Files category me duplicate search nahi",
-      '"Universal Search"' not in tools
-      and 'remote("search")' not in tools)
-# Live typing (rn naya): results screen par wahi
-# query wala live search box hai, type karte hi
-# debounce se results badalte hain, Enter required
-# nahi. Dashboard main search ek hi hai (upar).
-check("results screen live search box (rn naya)",
-      "onSearchTextChanged(" in remote
-      and "LiveSearch.DEBOUNCE_MS" in remote
-      and 'hint = "Universal Search"' in remote)
-check("encrypted pill compact, text saaf",
-      "LinearLayout.LayoutParams(-2, dp(20))" in main
-      and "setPadding(dp(8), dp(1), dp(8), dp(1))"
+      and "searchPanelView" in main
+      and "paintInlineSearch()" in main
+      and "runInlineSearch(q)" in main)
+check("results screen title+hint naya naam, live box",
+      'label("Search file & settings", 26f' in remote
+      and 'hint = "Search file & settings"' in remote
+      and "onSearchTextChanged(" in remote
+      and "LiveSearch.DEBOUNCE_MS" in remote)
+check("live typing header me waisi hi",
+      "universalSearchBox.addTextChangedListener" in main
+      and "openUniversalSearchLive(q)" in main)
+check("encrypted plain top-right, pill nahi",
+      "9.5f, GREEN, true" in main
+      and "topRow.addView(encryptedPill)" in main
+      and "End-to-End Encrypted" in _header)
+check("search ek hi, duplicate nahi",
+      main.count('hint = "Search file & settings"') == 1
+      and 'hint = "Universal Search"' not in main
+      and 'hint = "Universal Search"' not in remote)
+check("browser par header+bar hide",
+      "headerView?.visibility = chromeVis" in main
+      and "tabBarHost?.visibility = chromeVis" in main)
+# Settings badlav (rn, 28 Dec 2026)
+check("Theme Connected Devices ke upar",
+      main.index('settingRow("🌙", "Theme"')
+          < main.index('settingRow("🔗", "Connected Devices"')
+      and "reopen_settings" in main)
+check("Clipboard paragraph delete, row+switch bacha",
+      "On: clipboard copied on the Mac" not in main
+      and 'settingRow("📋", "Clipboard · Auto Sync"'
           in main
-      and "includeFontPadding = false" in main
-      and '10f, GREEN, true' in main)
-check("naam ke seedha neeche encrypted bar",
-      main.index('label("MyDesk Plus by RN", 10f')
-          < main.index("10f, GREEN, true")
-          < main.index('hint = "Universal Search"')
-      and main.index("header.addView(topRow)")
-          < main.index("header.addView(searchRow)"))
-check("dono text ek hi size 10sp, dono chhote",
-      'label("MyDesk Plus by RN", 10f, INK, true)'
-          in main
-      and '10f, GREEN, true' in main
-      and 'label("MyDesk Plus by RN", 20f' not in main
-      and '11f, GREEN, true' not in main)
-check("universal search ek hi, duplicate nahi",
-      main.count('hint = "Universal Search"') == 1)
-check("universal search bagal me waisa hi",
-      'hint = "Universal Search"' in main
-      and "setPadding(dp(12), dp(7), dp(12), dp(7))"
-          in main
-      and "LinearLayout.LayoutParams(0, -2, 1f)"
+      and "clipboardHistoryDialog()" in main)
+check("Voice Wake/Wake Phrase rows delete",
+      'settingRow("🎤", "Voice Wake"' not in main
+      and '"Wake Phrase"' not in main
+      and "private fun wakeEnabled(): Boolean = false"
           in main)
-check("browser par search row bhi hide",
-      "encryptedSearchRow?.visibility = chromeVis"
-          in main)
+check("wake pref band + service listener rukta hai",
+      "WakePhrase.PREF_ENABLED, false" in main
+      and "WakePhrase.PREF_ENABLED, false" in sync
+      and "wakeListener?.stop()" in sync
+      and "setWakeListening(false)" in sync)
+# Status box: label delete, file naam+source/
+# destination, tap par file khule (rn)
+check("Live Activity label delete",
+      '"● Live Activity"' not in main
+      and 'contentDescription = "Live Activity"'
+          not in main
+      and "liveBarTitleTv" not in main)
+check("received file naam+source, tap khule",
+      "(received from $sourceName)" in sync
+      and "setLiveFileStatus(" in sync
+      and "fun openLiveFile()" in main
+      and "FLAG_GRANT_READ_URI_PERMISSION" in main)
+check("sent file naam+destination (storage+shelf)",
+      "(sent to ${destName(dest)})" in sync
+      and '(sent to ${destName("mac")})' in sync
+      and "(sent to $destName)" in main)
+check("preview status file nahi banta",
+      "Preview sent to" in sync)
 
 # 16. Temp/Save: notch-right ek hi chhota switch,
 # active green; purana settings-row design nahi (rn)
@@ -420,22 +459,20 @@ check("purana Temp/Save design kahin nahi",
       and "tempBtn" not in browser
       and "saveBtn" not in browser)
 
-# 17. Title bar compact (rn): naam 10sp bold
-# saaf/kata nahi, encrypted bar seedha neeche
-check("title bar padding patla",
-      "setPadding(dp(16), dp(6), dp(16), dp(2))" in main
-      and "setPadding(dp(16), dp(14), dp(16), dp(8))"
-          not in main)
-check("title bar logo chhota",
-      "LinearLayout.LayoutParams(dp(32), dp(32))" in main)
-check("title naam saaf 10sp bold kata nahi",
-      'label("MyDesk Plus by RN", 10f, INK, true)' in main
-      and main.count("ellipsize = null") >= 2)
-check("title tagline+pill compact",
-      'label("Phone + Computer + PC, One Desk", 10f, MUTED)'
-          in main
-      and "setPadding(dp(8), dp(1), dp(8), dp(1))" in main
-      and ".apply { topMargin = dp(2) }" in main)
+# 17. Header size (rn, 28 Dec 2026 preview):
+# logo 40dp, naam 16sp bold ellipsize, conn pill
+# naam ke neeche, side padding 16dp.
+check("header padding 16dp side",
+      "setPadding(dp(16), dp(8), dp(16), dp(2))" in main)
+check("header logo 34dp",
+      "LinearLayout.LayoutParams(dp(34), dp(34))" in main)
+check("naam bold 14.5sp, kata nahi ellipsize",
+      'label("MyDesk Plus by RN", 14.5f, INK, true)' in main
+      and "TruncateAt.END" in main)
+check("conn plain naam ke neeche",
+      main.index('label("MyDesk Plus by RN", 14.5f')
+          < main.index("connPill = label")
+      and "● Mac offline · PC offline" in main)
 
 print()
 if fails:

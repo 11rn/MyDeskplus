@@ -37,8 +37,12 @@ fun main() {
         LiveSearch.isStale("", "r2"))
 
     // --- Settings index: asal options hi ---
-    check("index has 15 real options",
-        SettingsIndex.ENTRIES.size == 15)
+    check("index has 13 real options",
+        SettingsIndex.ENTRIES.size == 13)
+    check("theme first, above Connected Devices",
+        SettingsIndex.ENTRIES.first().title == "Theme" &&
+            SettingsIndex.ENTRIES[1].title ==
+                "Connected Devices")
     check("theme search", titles("theme") ==
         listOf("Theme"))
     check("dark search finds Theme",
@@ -94,12 +98,18 @@ fun main() {
         listOf("phone", "mac", "pc").all { src ->
             src !in dests(src, true, true) })
 
-    check("voice wake setting found",
+    // Voice Wake / Wake Phrase delete (rn,
+    // 28 Dec 2026): search mein bhi nahi aayein.
+    check("voice wake setting deleted",
         SettingsIndex.search("voice wake")
-            .any { it.title == "Voice Wake" })
-    check("wake phrase setting found",
+            .none { it.title == "Voice Wake" } &&
+            SettingsIndex.ENTRIES
+                .none { it.title == "Voice Wake" })
+    check("wake phrase setting deleted",
         SettingsIndex.search("wake phrase")
-            .any { it.title == "Wake Phrase" })
+            .none { it.title == "Wake Phrase" } &&
+            SettingsIndex.ENTRIES
+                .none { it.title == "Wake Phrase" })
 
     println()
     if (fails > 0) {

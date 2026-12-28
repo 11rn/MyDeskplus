@@ -78,6 +78,7 @@ class ImageToolActivity : Activity() {
     private lateinit var previewWrap: FrameLayout
     private lateinit var cropOverlay: CropOverlayView
     private lateinit var sizeToggle: Switch
+    private lateinit var dimRow: LinearLayout
     private lateinit var aspectBtn: Button
     private var sourceBitmap: Bitmap? = null
     private var cropRect = RectF(0f, 0f, 1f, 1f)
@@ -280,19 +281,7 @@ class ImageToolActivity : Activity() {
             contentDescription = "Enable size and DPI"
             setOnCheckedChangeListener { _, _ -> paint() }
         }
-        sizeHead.addView(sizeToggle)
-        sizeHead.addView(label("Size", 15f, ink, true).apply {
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
-                .apply { leftMargin = dp(6) }
-        })
-        sizeHead.addView(label("Pixel px", 13f, muted).apply {
-            background = rounded(AppTheme.pillBg(this@ImageToolActivity), 8,
-                AppTheme.stroke2(this@ImageToolActivity))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-                leftMargin = dp(10)
-            }
-        })
+        // Size options delete Android par (rn, 28 Dec 2026): toggle/label/Pixel nahi dikhenge.
         // Size ke right: Aspect Ratio presets only,
         // custom ratio nahi (rn v6.07).
         aspectBtn = Button(this).apply {
@@ -304,12 +293,11 @@ class ImageToolActivity : Activity() {
                 AppTheme.stroke2(this@ImageToolActivity))
             setPadding(dp(8), dp(4), dp(8), dp(4))
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                .apply { leftMargin = dp(10) }
             setOnClickListener { pickAspectRatio() }
         }
         sizeHead.addView(aspectBtn)
         col.addView(sizeHead)
-        val dimRow = LinearLayout(this).apply {
+        dimRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         heightEt = field("Height")
@@ -326,21 +314,12 @@ class ImageToolActivity : Activity() {
             }
             addView(label("Width", 13f, muted)); addView(widthEt)
         })
-        col.addView(dimRow)
+        dimRow.visibility = View.GONE // Height/Width delete (Android)
         // DPI 100 200 300 Custom (sketch)
-        col.addView(label("DPI", 15f, ink, true).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(12)
-            }
-        })
-        col.addView(chipRow(listOf("100" to "100", "200" to "200",
-            "300" to "300", "custom" to "Custom"), dpiBtns) { v ->
-            dpiChoice = if (v == "custom") -1 else v.toInt(); paint()
-        })
+        // DPI options bhi delete (Android Size ke saath).
         dpiCustomEt = field("Custom DPI").apply {
             visibility = View.GONE
         }
-        col.addView(dpiCustomEt)
         // Compress: sirf Custom KB (v4.22 rn, % bar gaya)
         col.addView(label("Compress", 15f, ink, true).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
@@ -507,13 +486,18 @@ class ImageToolActivity : Activity() {
                 else -> 1f
             }
         }
-        // Size toggle off = Height/Width + DPI disabled.
+        // Size switch off = Height/Width bilkul nahi
+        // dikhenge (rn 28 Dec 2026: hide, sirf disable
+        // nahi); on karne par hi aayenge. DPI disabled.
         if (::sizeToggle.isInitialized) {
             val on = sizeToggle.isChecked
+            if (::dimRow.isInitialized)
+                dimRow.visibility =
+                    if (on) View.VISIBLE else View.GONE
             heightEt.isEnabled = on; widthEt.isEnabled = on
             dpiCustomEt.isEnabled = on
-            heightEt.alpha = if (on) 1f else 0.45f
-            widthEt.alpha = if (on) 1f else 0.45f
+            heightEt.alpha = 1f
+            widthEt.alpha = 1f
             for ((_, b) in dpiBtns) {
                 b.isEnabled = on
                 b.alpha = if (on) 1f else 0.45f
@@ -522,7 +506,10 @@ class ImageToolActivity : Activity() {
         paintChips(dpiBtns, when (dpiChoice) {
             -1 -> "custom"; 0 -> ""; else -> dpiChoice.toString() })
         dpiCustomEt.visibility =
-            if (dpiChoice == -1) View.VISIBLE else View.GONE
+            if (dpiChoice == -1 &&
+                ::sizeToggle.isInitialized &&
+                sizeToggle.isChecked)
+                View.VISIBLE else View.GONE
         paintChips(formatBtns, saveFormat)
     }
 
@@ -1183,14 +1170,41 @@ class CropOverlayView(context: android.content.Context) :
     var imageAspect = 1f
     var targetAspect = 0f
     var onRectChanged: (() -> Unit)? = null
+    // rn (28 Dec 2026): crop controls dark/light dono
+    // theme mein aur photo ke upar saaf dikhne chahiye —
+    // kaali outline + safed/teal line, mote corner
+    // handle. Sirf safed patli line photo par ghul
+    // jaati thi.
+    private val dens = context.resources.displayMetrics.density
+    private val outlinePaint = Paint().apply {
+        color = Color.argb(220, 0, 0, 0)
+        style = Paint.Style.STROKE
+        strokeWidth = 7f * dens; isAntiAlias = true
+    }
     private val linePaint = Paint().apply {
-        color = Color.WHITE; style = Paint.Style.STROKE
-        strokeWidth = 3f; isAntiAlias = true
+        color = Color.parseColor("#2DD4BF")
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f * dens; isAntiAlias = true
+    }
+    private val gridPaint = Paint().apply {
+        color = Color.argb(150, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * dens; isAntiAlias = true
     }
     private val shadePaint = Paint().apply {
-        color = Color.argb(110, 0, 0, 0)
+        color = Color.argb(140, 0, 0, 0)
+    }
+    private val handleOutlinePaint = Paint().apply {
+        color = Color.argb(230, 0, 0, 0)
+        style = Paint.Style.FILL
+        isAntiAlias = true
     }
     private val handlePaint = Paint().apply {
+        color = Color.parseColor("#2DD4BF")
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    private val handleCorePaint = Paint().apply {
         color = Color.WHITE; style = Paint.Style.FILL
         isAntiAlias = true
     }
@@ -1242,13 +1256,32 @@ class CropOverlayView(context: android.content.Context) :
             r.bottom, shadePaint)
         canvas.drawRect(r.right, r.top, img.right,
             r.bottom, shadePaint)
+        // Thirds grid (halki safed, kaale shade par
+        // bhi dikhe) + dohari outline wali border.
+        for (f in listOf(1f / 3f, 2f / 3f)) {
+            val gx = r.left + r.width() * f
+            val gy = r.top + r.height() * f
+            canvas.drawLine(gx, r.top, gx, r.bottom,
+                gridPaint)
+            canvas.drawLine(r.left, gy, r.right, gy,
+                gridPaint)
+        }
+        canvas.drawRect(r, outlinePaint)
         canvas.drawRect(r, linePaint)
-        val hs = 14f
+        // Corner handle: kaala bada dabba, uspar teal,
+        // beech mein safed — har photo/theme par saaf.
+        val hs = 13f * dens
         for ((cx, cy) in listOf(
             r.left to r.top, r.right to r.top,
             r.left to r.bottom, r.right to r.bottom)) {
+            canvas.drawRect(cx - hs - 3f * dens,
+                cy - hs - 3f * dens, cx + hs + 3f * dens,
+                cy + hs + 3f * dens, handleOutlinePaint)
             canvas.drawRect(cx - hs, cy - hs, cx + hs,
                 cy + hs, handlePaint)
+            val cs = 5f * dens
+            canvas.drawRect(cx - cs, cy - cs, cx + cs,
+                cy + cs, handleCorePaint)
         }
     }
 

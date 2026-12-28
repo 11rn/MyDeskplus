@@ -6,79 +6,75 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 
 /**
- * Main tab bar (rn v1.0.9, order rn ne badla):
- * saari category ek hi tab bar mein — Dashboard,
- * Tools, Browser, AI, Devices, Social, Files,
- * Settings (8 tab, isi order mein).
- * Category ke andar alag tab row nahi hai.
+ * Main bar (rn final design, 28 Dec 2026): EK hi
+ * dark glass rounded bar mein Dashboard, Tools,
+ * Settings tab AUR right side inbuilt
+ * "Search file & settings" field. Alag search bar
+ * row nahi, round search button nahi, bottom bar
+ * nahi. Browser, AI,
+ * Devices, Social aur Files tab permanently
+ * delete hain; Browser feature received tab/QR se
+ * phir bhi khulta hai, bas uska tab option nahi.
  *
- * 8 naam chhoti screen par ek saath saaf nahi aate,
- * isliye bar horizontally scroll hoti hai: har tab
- * apni poori chaudaai leta hai, naam cut/ellipsize
- * nahi hota, aur active tab apne aap dikhai dene
- * wali jagah par scroll ho jata hai. Badi screen par
- * saare tab bina scroll ke aa jate hain.
- * Nav kabhi connection par nirbhar nahi.
+ * Teeno tab barabar chaudaai lete hain, side padding
+ * header jaisi 16dp hai taaki bar ke kinare search
+ * bar se align rahein. Active tab neela bhara hua
+ * saaf dikhta hai. Nav kabhi connection par
+ * nirbhar nahi.
  */
 object BottomNav {
     val TABS = listOf(
         "dashboard" to "Dashboard",
         "tools" to "Tools",
-        "browser" to "Browser",
-        "ai" to "AI",
-        "devices" to "Devices",
-        "social" to "Social",
-        "files" to "Files",
         "settings" to "Settings")
 
-    /** Category tab keys (ToolsHub ke content wale),
-     *  tab bar wale hi order mein. */
-    val CATEGORIES = listOf(
-        "tools", "ai", "devices", "social", "files")
+    /** Category tab keys (ToolsHub ke content wale).
+     *  Ab sirf Tools category bachi hai. */
+    val CATEGORIES = listOf("tools")
 
     fun build(activity: Activity, active: String,
+              searchView: View? = null,
               onTab: (String) -> Unit): View {
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         fun rounded(fill: Int, r: Int, stroke: Int) =
             GradientDrawable().apply {
                 setColor(fill); cornerRadius = dp(r).toFloat()
-                setStroke(dp(1), stroke)
+                if (stroke != 0) setStroke(dp(1), stroke)
             }
-        // Ek hi line (rn): bar hamesha HORIZONTAL aur
-        // wrap-content chaudaai ki — 8 tab screen se
-        // zyada chaudi hon to doosri line me nahi
-        // girti, HorizontalScrollView me left-right
-        // scroll hoti hai. Weight bilkul nahi, warna
-        // tab sikud kar naam cut/wrap ho jayega.
+        // rn final design photo: ek hi dark glass
+        // rounded bar; andar teen tab (active neeli
+        // pill, safed bold; baaki halka text, koi
+        // icon nahi) aur right mein gol inbuilt
+        // search field. 360dp par sab fit: tab text
+        // single line chhota, search field flex.
+        // Light theme mein bar halka card rang.
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(AppTheme.bg(activity))
-            setPadding(dp(12), dp(8), dp(12), dp(12))
-            layoutParams = FrameLayout.LayoutParams(-2, -2)
+            background = rounded(
+                AppTheme.panelBg(activity), 26,
+                AppTheme.strokeSoft(activity))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
-        var activeBtn: Button? = null
-        TABS.forEachIndexed { i, (key, text) ->
+        val weights = mapOf(
+            "dashboard" to 0.95f,
+            "tools" to 0.55f,
+            "settings" to 0.8f)
+        TABS.forEach { (key, text) ->
             val selected = key == active
             val btn = Button(activity).apply {
                 this.text = text; isAllCaps = false
-                // Naam poora dikhe: minWidth 0 par bhi
-                // padding ke saath wrap-content chaudaai,
-                // ek line, ellipsize nahi.
                 minWidth = 0; minimumWidth = 0
                 minHeight = 0; minimumHeight = 0
-                textSize = 12.5f
-                // Naam ek hi line me poora: singleLine
-                // ke baad ellipsize null, taaki naam
-                // na kate na doosri line me jaye.
+                textSize = 11.5f
                 setSingleLine(true); maxLines = 1
-                ellipsize = null
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
                 includeFontPadding = false
                 gravity = Gravity.CENTER
                 contentDescription = "$text tab"
@@ -88,39 +84,33 @@ object BottomNav {
                     android.graphics.Typeface.DEFAULT_BOLD
                 else android.graphics.Typeface.DEFAULT
                 background = if (selected)
-                    rounded(Color.parseColor("#3B82F6"), 12,
-                        Color.parseColor("#6366F1"))
-                else rounded(AppTheme.card(activity), 12,
-                    AppTheme.strokeSoft(activity))
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                    rounded(Color.parseColor("#4F6BFF"), 22, 0)
+                else rounded(Color.TRANSPARENT, 22, 0)
+                setPadding(dp(4), dp(11), dp(4), dp(11))
                 setOnClickListener { onTab(key) }
-                layoutParams = LinearLayout.LayoutParams(-2, -2)
-                    .apply { if (i > 0) leftMargin = dp(8) }
+                layoutParams = LinearLayout.LayoutParams(
+                    0, -2, weights[key] ?: 1f)
             }
-            if (selected) activeBtn = btn
             bar.addView(btn)
         }
-        val scroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            isVerticalScrollBarEnabled = false
-            // fillViewport false: bar ko screen ki
-            // chaudaai me sikoda nahi jayega; wo apni
-            // asal chaudaai legi aur scroll hogi.
-            isFillViewport = false
+        if (searchView != null) {
+            // Wahi EditText dobara paint par reparent:
+            // typed query/focus bana rehta hai.
+            (searchView.parent as? android.view.ViewGroup)
+                ?.removeView(searchView)
+            searchView.layoutParams =
+                LinearLayout.LayoutParams(0, -2, 1.95f)
+                    .apply { leftMargin = dp(4) }
+            bar.addView(searchView)
+        }
+        // Bahari host sirf side alignment (16dp,
+        // header jaisa); dikhne wali bar ek hi hai.
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(AppTheme.bg(activity))
-            layoutParams =
-                LinearLayout.LayoutParams(-1, -2)
-            addView(bar, FrameLayout.LayoutParams(-2, -2))
+            setPadding(dp(16), dp(6), dp(16), dp(8))
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+            addView(bar)
         }
-        // Active tab (jaise Settings/Browser taraf ka)
-        // scroll ke bahar na rahe: layout ke baad use
-        // beech mein le aao. Dashboard par scroll 0 hi
-        // rehta hai.
-        scroll.post {
-            val b = activeBtn ?: return@post
-            val target = (b.left - dp(12)).coerceAtLeast(0)
-            if (target > 0) scroll.smoothScrollTo(target, 0)
-        }
-        return scroll
     }
 }

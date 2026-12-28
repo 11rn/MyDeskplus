@@ -666,9 +666,8 @@ class SyncService : Service() {
                 return START_STICKY
             }
             "wake_refresh" -> {
-                // Voice Wake haalat badli (toggle/phrase/
-                // app foreground-background): service
-                // wala listener usi hisaab se chale/ruke.
+                // Voice Wake delete (rn, 28 Dec 2026):
+                // service wala listener hamesha rukta hai.
                 startInForeground()
                 refreshWakeListener()
                 return START_STICKY
@@ -759,10 +758,9 @@ class SyncService : Service() {
                 // band sirf tab jab koi pairing hi nahi.
                 val paired = Hub.hasValidPin(this@SyncService) ||
                     Hub.hasValidPcPin(this@SyncService)
-                val wakeOn = Hub.prefs(this@SyncService)
-                    .getBoolean(WakePhrase.PREF_ENABLED,
-                        false)
-                val busy = paired || wakeOn ||
+                // Wake delete hai: service ko zinda
+                // rakhne ki wajah kabhi wake nahi hai.
+                val busy = paired ||
                     AppState.connected ||
                     AppState.pcConnected ||
                     AppState.uiVisible ||
@@ -1328,74 +1326,23 @@ class SyncService : Service() {
         startLoop("connect-http") { connectHttpLoop() }
     }
 
-    // Voice Wake background mein (v1.0.10, rn "Hey
-    // Desk"): app saamne ho to MainActivity sunta hai;
-    // app band/background ho to ye service listener
-    // sunta hai (foreground service, microphone type
-    // manifest + startInForeground mein hai). Dono ek
-    // saath kabhi nahi — uiVisible par service rukta
-    // hai. Sach: ye hardware wake-word nahi hai;
-    // lagatar SpeechRecognizer battery zyada leta hai
-    // aur kuch phone screen-off par mic rok sakte
-    // hain. Speaker verification (sirf rn ki awaaz)
-    // ismein NAHI hai — Android SpeechRecognizer
-    // bolne wale ko pehchanta hi nahi, aur app mein
-    // koi voice-embedding model/dependency nahi hai;
-    // jhootha daava nahi kiya gaya.
+    // Voice Wake delete (rn, 28 Dec 2026): Settings
+    // rows aur saare entry point gaye, wake hamesha
+    // band hai. Pehle on raha ho to pref yahin false
+    // karke listener rok do — chhupa mic kabhi nahi
+    // sunta. WakeListener code dormant rakha hai
+    // (compile/protocol), yahan se kabhi start nahi
+    // hota.
     private var wakeListener: WakeListener? = null
 
     private fun refreshWakeListener() {
-        val enabled = Hub.prefs(this).getBoolean(
-            WakePhrase.PREF_ENABLED, false)
-        val micOk = hasPermission(
-            Manifest.permission.RECORD_AUDIO)
-        if (!enabled || !micOk || AppState.uiVisible) {
-            wakeListener?.stop()
-            if (!enabled) AppState.setWakeListening(false)
-            return
-        }
-        if (wakeListener == null) {
-            wakeListener = WakeListener(this,
-                onCommand = { heard ->
-                    // Command MainActivity chalaye
-                    // (voice_command extra wala purana
-                    // rasta). Background launch block
-                    // ho to live status mein saaf dikhe.
-                    val cmd = heard.firstNotNullOfOrNull {
-                        parseVoiceCommand(it) }
-                    if (cmd != null) {
-                        AppState.setLiveStatus(
-                            "Voice command: " +
-                                heard.firstOrNull()
-                                    .orEmpty())
-                        try {
-                            startActivity(
-                                mainActivityIntent(null)
-                                    .putExtra(
-                                        "voice_command",
-                                        cmd.kind.name)
-                                    .putExtra("voice_arg",
-                                        cmd.arg))
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Voice command " +
-                                "open blocked", e)
-                        }
-                    } else {
-                        AppState.setLiveStatus(
-                            voiceUnknownMessage(
-                                heard.firstOrNull()
-                                    .orEmpty()))
-                    }
-                    AppState.notifyChanged()
-                },
-                onState = { on ->
-                    AppState.setWakeListening(on) },
-                onMessage = { msg ->
-                    AppState.setLiveStatus(msg)
-                    AppState.notifyChanged()
-                })
-        }
-        wakeListener?.start()
+        try {
+            Hub.prefs(this).edit().putBoolean(
+                WakePhrase.PREF_ENABLED, false).apply()
+        } catch (_: Exception) {}
+        wakeListener?.stop()
+        wakeListener = null
+        AppState.setWakeListening(false)
     }
 
     private val macLoopsStarted = AtomicBoolean(false)
@@ -1439,6 +1386,9 @@ class SyncService : Service() {
      * hai. Storage/search ka jawab usi PC ko jaata
      * hai jisne maanga, Mac ko nahi.
      */
+    private var pcFailCountSvc = 0
+    private var pcLastOkSvc = 0L
+    private val pcLatencySvc = mutableListOf<Long>()
     private fun pcCommandLoop() {
         while (syncRunning.get()) {
             try {
@@ -1455,17 +1405,32 @@ class SyncService : Service() {
                     Hub.pcPort(this), code,
                     timeoutMs = 2000, lite = true)
                 if (!ok) {
-                    if (AppState.pcConnected) {
+                    pcFailCountSvc++
+                    if (AppState.pcConnected &&
+                        (pcFailCountSvc >= 3 ||
+                         System.currentTimeMillis() -
+                             pcLastOkSvc > 10_000)) {
                         AppState.pcConnected = false
                         AppState.pcLatencyMs = -1
+                        synchronized(pcLatencySvc) {
+                            pcLatencySvc.clear() }
                         AppState.notifyChanged()
                     }
                     sleepInterruptibly(3_000L)
                     continue
                 }
+                pcFailCountSvc = 0
+                pcLastOkSvc = System.currentTimeMillis()
                 AppState.pcConnected = true
-                AppState.pcLatencyMs =
-                    (System.nanoTime() - t0) / 1_000_000
+                synchronized(pcLatencySvc) {
+                    pcLatencySvc.add(
+                        (System.nanoTime() - t0) / 1_000_000)
+                    while (pcLatencySvc.size > 3)
+                        pcLatencySvc.removeAt(0)
+                    AppState.pcLatencyMs =
+                        pcLatencySvc.sorted()[
+                            pcLatencySvc.size / 2]
+                }
                 if (name.isNotBlank() && name != "Computer")
                     AppState.pcName = name
                 val commands = Hub.pollCommandsFrom(
@@ -1495,7 +1460,36 @@ class SyncService : Service() {
         when (action) {
             // Stats UI poll ka kaam hai; background
             // mein purane jawab chup-chaap chhodo.
-            "mac_status", "task_manager" -> {}
+            "mac_status", "task_manager" -> {
+                parsePct(data, "cpu")?.let {
+                    AppState.pcCpu = it }
+                parsePct(data, "gpu")?.let {
+                    AppState.pcGpu = it }
+                parsePct(data, "ram")?.let {
+                    AppState.pcRam = it }
+                parsePct(data, "battery")?.let {
+                    AppState.pcBattery = it }
+                if (!data.isNull("charging"))
+                    AppState.pcCharging =
+                        data.optBoolean("charging", false)
+                val st = data.optString("storage")
+                if (st.isNotBlank())
+                    AppState.pcStorage = st
+                parsePct(data, "disk")?.let {
+                    AppState.pcDiskPct = it
+                    AppState.pcStoragePct = it }
+                val u = data.optLong("storage_used", -1)
+                val t = data.optLong("storage_total", -1)
+                if (u >= 0 && t > 0)
+                    AppState.pcStoragePct =
+                        (u * 100 / t).toInt()
+                if (data.has("appVersion"))
+                    AppState.pcVersion =
+                        data.optString("appVersion")
+                AppState.pcStatusAt =
+                    System.currentTimeMillis()
+                AppState.notifyChanged()
+            }
             "phone_files_request" -> executor.execute {
                 sendPhoneStorageList(
                     stringField(data, "", "path"), "pc")
@@ -1507,6 +1501,18 @@ class SyncService : Service() {
                         "fileName"),
                     data.optBoolean("preview", false),
                     "pc")
+            }
+            // PC control ka asal result (rn PC bug):
+            // pehle desktop_result PC se aakar ignore
+            // ho jaata tha, phone jhoothi success
+            // dikhata tha. Ab asal message dikhega.
+            "desktop_result" -> {
+                val message = stringField(data, "",
+                    "message", "text")
+                    .ifBlank { "Done on Windows PC" }
+                AppState.setLiveStatus(message)
+                AppState.notifyChanged()
+                toast(message)
             }
             "second_monitor_open" ->
                 openSecondMonitorOnPhone("pc")
@@ -2961,11 +2967,21 @@ class SyncService : Service() {
             return
         }
         try {
-            val savedName = saveStreamToDownloads(relPath, temp)
-            val message = "Saved to Downloads: $savedName"
-            AppState.setLiveStatus(message)
+            val (savedName, savedUri) =
+                saveStreamToDownloads(relPath, temp)
+            // Status box (rn, 28 Dec 2026): file naam
+            // + asal source, tap par file khulti hai.
+            // Notification mein saaf jagah wali baat
+            // waisi hi rehti hai.
+            val sourceName = AppState.macName
+                .ifBlank { "MacBook" }
+            AppState.setLiveFileStatus(
+                "$savedName (received from $sourceName)",
+                savedName, savedUri, "Downloads")
             AppState.notifyChanged()
-            showSimpleNotification(FILE_NOTIFICATION_ID, "File received", message)
+            showSimpleNotification(FILE_NOTIFICATION_ID,
+                "File received",
+                "Saved to Downloads: $savedName")
         } catch (e: Exception) {
             Log.e(TAG, "Saving $fileName to Downloads failed", e)
             val message = "File $fileName could not be saved to Downloads: " +
@@ -2981,9 +2997,12 @@ class SyncService : Service() {
     /**
      * Stream-copy the downloaded temp file straight into the public
      * Downloads folder (no subfolder, never whole file in RAM).
-     * Partial copies are deleted on error. Returns the display name.
+     * Partial copies are deleted on error. Returns
+     * display name to uri/path (status box tap par
+     * file kholne ke liye).
      */
-    private fun saveStreamToDownloads(relPath: String, temp: File): String {
+    private fun saveStreamToDownloads(relPath: String,
+            temp: File): Pair<String, String> {
         val fileName = relPath.substringAfterLast('/')
         val relDir = relPath.substringBeforeLast('/', "")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -3018,7 +3037,8 @@ class SyncService : Service() {
                 try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 throw e
             }
-            return queryDisplayName(uri) ?: fileName
+            return (queryDisplayName(uri) ?: fileName) to
+                uri.toString()
         }
         if (!hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
             throw SecurityException(
@@ -3057,7 +3077,44 @@ class SyncService : Service() {
             try { target.delete() } catch (_: Exception) {}
             throw e
         }
-        return target.name
+        return target.name to
+            Uri.fromFile(target).toString()
+    }
+
+    /** Local file ki MediaStore content uri (status
+     *  box tap par file kholne ke liye); na mile to
+     *  file path uri, MainActivity phir jagah batata
+     *  hai. */
+    private fun mediaUriForFile(file: File): String {
+        try {
+            val external = MediaStore.Files
+                .getContentUri("external")
+            contentResolver.query(external,
+                arrayOf(MediaStore.MediaColumns._ID),
+                MediaStore.MediaColumns.DATA + " = ?",
+                arrayOf(file.absolutePath), null)
+                ?.use { c ->
+                    if (c.moveToFirst())
+                        return Uri.withAppendedPath(
+                            external,
+                            c.getLong(0).toString())
+                            .toString()
+                }
+            contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID),
+                MediaStore.Downloads.DISPLAY_NAME + " = ?",
+                arrayOf(file.name),
+                MediaStore.Downloads.DATE_MODIFIED +
+                    " DESC")?.use { c ->
+                if (c.moveToFirst())
+                    return Uri.withAppendedPath(
+                        MediaStore.Downloads
+                            .EXTERNAL_CONTENT_URI,
+                        c.getLong(0).toString()).toString()
+            }
+        } catch (_: Exception) {}
+        return Uri.fromFile(file).toString()
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -3273,6 +3330,13 @@ class SyncService : Service() {
     private fun destLabel(dest: String) =
         if (dest == "pc") "Windows PC" else "MacBook"
 
+    /** Asal destination naam (status box ke liye),
+     *  naam na aaya ho to aam label. */
+    private fun destName(dest: String) =
+        if (dest == "pc") AppState.pcName
+            .ifBlank { "Windows PC" }
+        else AppState.macName.ifBlank { "MacBook" }
+
     private fun sendPhoneStorageFile(relPath: String,
             name: String, preview: Boolean = false, dest: String = "mac") {
         val file = if (relPath.isNotBlank()) storageFile(relPath)
@@ -3310,12 +3374,20 @@ class SyncService : Service() {
             }
         if (result is Hub.Result.Ok) {
             fileReadyToDest(dest, fileName)
-            AppState.setLiveStatus(
-                if (preview)
+            if (preview) {
+                // Preview status box file nahi banta.
+                AppState.setLiveStatus(
                     "Preview sent to ${destLabel(dest)}: " +
-                        "${file.name} ✓"
-                else "Sent to ${destLabel(dest)} " +
-                    "Downloads: $fileName ✓")
+                        "${file.name} ✓")
+            } else {
+                // Naam + kahan bheji (rn); tap par
+                // phone wali asal file khulti hai.
+                AppState.setLiveFileStatus(
+                    "$fileName (sent to ${destName(dest)})",
+                    fileName, mediaUriForFile(file),
+                    file.parent.orEmpty()
+                        .ifBlank { "this phone" })
+            }
         } else {
             val message = "File $fileName could not be sent to " +
                 "the ${destLabel(dest)}" +
@@ -3484,7 +3556,17 @@ class SyncService : Service() {
                 "file_ready",
                 JSONObject().put("name", fileName)
             )
-            AppState.setLiveStatus("Sent to MacBook: $fileName")
+            // Naam + kahan bheji (rn); tap par
+            // Downloads wali asal file khulti hai.
+            val localFile = File(
+                Environment
+                    .getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS),
+                fileName)
+            AppState.setLiveFileStatus(
+                "$fileName (sent to ${destName("mac")})",
+                fileName, mediaUriForFile(localFile),
+                "Downloads")
         } else {
             val message = "File $fileName could not be sent to the MacBook" +
                 ((result as? Hub.Result.Err)?.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ".")
@@ -3755,6 +3837,14 @@ class SyncService : Service() {
                 json.optBoolean("charging", false)
         val stor = json.optString("storage")
         if (stor.isNotBlank()) AppState.macStorage = stor
+        parsePct(json, "disk")?.let {
+            AppState.macDiskPct = it
+            AppState.macStoragePct = it }
+        val usedB = json.optLong("storage_used", -1)
+        val totalB = json.optLong("storage_total", -1)
+        if (usedB >= 0 && totalB > 0)
+            AppState.macStoragePct =
+                (usedB * 100 / totalB).toInt()
         // Mac Wi-Fi/Bluetooth asal haalat live sync (rn):
         // symbol rang Mac ki asal state se badle.
         val radioPrefs = Hub.prefs(this).edit()
@@ -3788,6 +3878,21 @@ class SyncService : Service() {
      *  bhejta hai; jawab isi action se aata hai. */
     private fun handleTaskManager(json: JSONObject?) {
         if (json == null) return
+        parsePct(json, "battery")?.let {
+            AppState.macBattery = it }
+        if (!json.isNull("charging"))
+            AppState.macCharging =
+                json.optBoolean("charging", false)
+        val stor2 = json.optString("storage")
+        if (stor2.isNotBlank()) AppState.macStorage = stor2
+        parsePct(json, "disk")?.let {
+            AppState.macDiskPct = it
+            AppState.macStoragePct = it }
+        val used2 = json.optLong("storage_used", -1)
+        val total2 = json.optLong("storage_total", -1)
+        if (used2 >= 0 && total2 > 0)
+            AppState.macStoragePct =
+                (used2 * 100 / total2).toInt()
         parsePct(json, "cpu")?.let { AppState.macCpu = it }
         parsePct(json, "gpu")?.let { AppState.macGpu = it }
         parsePct(json, "ram")?.let { AppState.macRam = it }
